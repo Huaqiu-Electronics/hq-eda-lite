@@ -133,10 +133,21 @@ function projectSingleSmd(pad: AllegroPad, copper: number, mirror: boolean): All
   const slots = pad.layerGeometries.filter(g => g.layerIndex >= 0);
   if (slots.length !== 1 || !slots[0]!.figType) return;
   const index = slots[0]!.layerIndex;
-  if (index !== 0 && index !== copper - 1) return;
+  if (index !== 0 && index !== copper - 1) {
+    // 有起层声明的单槽可以在内层。仅按放置反转一次，阻焊面不能覆盖物理铜层。
+    if (!slots[0]!.singleCopperSlot || index < 0 || index >= copper) return;
+    return { ...(mirror ? reverseStackLayers(pad,copper) : pad), onBottom:false, copperSideResolved:true };
+  }
   const end = index === copper - 1;
   const local = end ? reverseStackLayers(pad, copper) : pad;
   return { ...local, onBottom: end !== mirror, copperSideResolved:true };
+}
+
+/** 引脚和焊盘栈使用同一个物理层。外层单面栈仍按已解析的放置面写入。 */
+function pinLayer(pad: AllegroPad, bottom: number): number {
+  if (pad.onBottom) return bottom;
+  const slot = pad.layerGeometries.find(g => g.layerIndex >= 0);
+  return pad.copperSideResolved && slot?.singleCopperSlot ? slot.layerIndex : 0;
 }
 
 function stackKeyOf(pad: AllegroPad): string {
@@ -407,9 +418,9 @@ function ensureStack(
             : index === copper - 1
               ? "End"
               : `Inner_${index}`;
-        // Null REGULAR-PAD（figType=0 / size≈0）：不写 pad_use_type=1，同 AllegroStackJob。
+        // 空普通槽没有尺寸。合法的微小铜盘保留源直径，不按最小显示宽度删除。
         const regular = Math.max(source.sizeXMm, source.sizeYMm);
-        if (regular > 0.01 && !source.suppressRegular) {
+        if (regular > 0 && !source.suppressRegular) {
           writeGeom(boardIndex, scope, source);
           // 与外层 PIN 共用实例变换和局部轮廓，装配层不参与铜区连通。
           if (ctx.src.assemblyPinLayers?.has(boardIndex)) {
@@ -593,15 +604,15 @@ export function writePads(ctx: WriteCtx): void {
       const net = resolveNetName(ctx.nets, pad.netName);
       const pinId = ctx.edit.nextId("component_pin", TableId.ComponentPin);
       // 铜皮层：双面封装跟 sided.onBottom；单面仍跟器件镜像。
-      const copperBot = thru ? false : !!pad.onBottom;
+      const layer = pinLayer(pad, bot);
       ctx.edit.table("component_pin").add({
         id: pinId,
         symbol_pin_def_id: pinDefIds[i]!,
         net_id: String(net.id || 0),
         abs_x_mm: String(positionDbu(ctx.src.units, world.x, onGrid)),
         abs_y_mm: String(positionDbu(ctx.src.units, world.y, onGrid)),
-        layer_from_id: String(thru ? top : copperBot ? bot : top),
-        layer_to_id: String(thru ? bot : copperBot ? bot : top),
+        layer_from_id: String(thru ? top : layer),
+        layer_to_id: String(thru ? bot : layer),
         is_mechanical: pad.isMechanical ? "1" : "0",
       });
       ctx.edit.addNode(pinId, compNode);
@@ -651,8 +662,8 @@ export function writePads(ctx: WriteCtx): void {
       symbol_pin_def_id: pinDefId,
       abs_x_mm: String(positionDbu(ctx.src.units, pad.xMm)),
       abs_y_mm: String(positionDbu(ctx.src.units, pad.yMm)),
-      layer_from_id: String(thru ? top : stacked.onBottom ? bot : top),
-      layer_to_id: String(thru ? bot : stacked.onBottom ? bot : top),
+      layer_from_id: String(thru ? top : pinLayer(stacked, bot)),
+      layer_to_id: String(thru ? bot : pinLayer(stacked, bot)),
       is_mechanical: "1",
     });
     ctx.edit.addNode(pinId);

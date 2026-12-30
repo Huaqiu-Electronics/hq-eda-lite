@@ -1,3 +1,4 @@
+import { emptyPt } from "./types.js";
 import { isLayout25 } from "./layout25.js";
 /** 17.x padstack geometry (AllegroPadGeom.cpp, kCuBaseOld=0x3fc, stride 0x90). */
 
@@ -23,6 +24,27 @@ const kFigShape = 22;
 const kFigDonut = 25;
 const kMagicMask = 0xffffff00;
 const kPadLayout15 = 0x00150000;
+
+/** 17.2 类型 27 在高字中按左下、右下、右上、左上声明圆角。 */
+function roundedSlot(layer:AllegroPadLayer, mask:number, radius:number): void {
+  const w=layer.sizeXMm/2, h=layer.sizeYMm/2;
+  // 圆角在短边中点相切时没有直线，不能生成反向短边。
+  const r=Math.min(radius,w,h);
+  const out:AllegroPt[]=[];
+  for (let i=0;i<4;i++) {
+    const sx=i===0 || i===3 ? -1 : 1, sy=i<2 ? -1 : 1;
+    const d=mask & (1<<i) ? r : 0;
+    const xMm=sx*(w-(i%2 ? d : 0)), yMm=sy*(h-(i%2 ? 0 : d));
+    const last=out.at(-1);
+    if (!last || last.xMm!==xMm || last.yMm!==yMm) out.push({...emptyPt(),xMm,yMm});
+    // 原生弧的数据属于到达点，镜像与旋转由引脚放置统一处理。
+    if (d) out.push({...emptyPt(),isArc:true,clockwise:false,radiusMm:d,
+      cxMm:sx*(w-d),cyMm:sy*(h-d),xMm:sx*(w-(i%2 ? 0 : d)),yMm:sy*(h-(i%2 ? d : 0))});
+  }
+  layer.figType=kFigShape;
+  layer.sourceFigType=27;
+  layer.outline=out;
+}
 
 function isCopperFig(type: number): boolean {
   return (
@@ -104,14 +126,24 @@ function readSlot(
 ): { w: number; h: number; figType: number; figKey: number; offsetX: number; offsetY: number } | null {
   const base = padOff + slot;
   if (base < 0 || base + 16 > data.length) return null;
-  const type = i32(data, base);
-  if (!isCopperFig(type)) return null;
+  const rawType = i32(data, base);
+  // 角位只在完整的 17.2 固定导体槽内解释，工艺槽及其他布局不受影响。
+  const fixedRegular = u32(data, 0) === 0x140400 && (u32(data, padOff) & 65535) === 0x1c &&
+    slot >= kCuBase && (slot - kCuBase) % kCuStride === 0 && base + 36 <= data.length &&
+    !u32(data, base + 4) && i32(data, base + 8) > 0 && i32(data, base + 12) > 0;
+  // 带四角位的矩形仍为直角，只有类型 27 使用半径及逐角掩码。
+  const type = fixedRegular && rawType === 0x000f0006 ? 6 : rawType;
+  const rounded = fixedRegular && (type & 65535) === 27 && (type >>> 16) > 0 &&
+    (type >>> 16) <= 15 && i32(data, base + 16) > 0;
+  if (!isCopperFig(type) && !rounded) return null;
   const a = i32(data, base + 4);
   const b = i32(data, base + 8);
   const c = i32(data, base + 12);
   let width = 0;
   let height = 0;
-  if (a === 0 && dbuOk(b, units, minMm) && dbuOk(c, units, minMm)) {
+  // 17.2 的 0x1c 固定槽用零哨兵和正尺寸直接描述图元，不受旧候选的 127 mm 限制。
+  const fixed = u32(data,0) === 0x140400 && (u32(data,padOff) & 65535) === 0x1c;
+  if (a === 0 && ((fixed && b > 0 && c > 0) || (dbuOk(b, units, minMm) && dbuOk(c, units, minMm)))) {
     width = b;
     height = c;
   } else if (dbuOk(a, units, minMm) && dbuOk(b, units, minMm) && (c === 0 || !dbuOk(c, units, minMm))) {
@@ -184,7 +216,9 @@ export function readPadGeom17(
   const copperBase = copperBaseForMagic(magic);
   let drillMm = 0;
   const rawDrill = i32(data, padOff + kOffDrill);
-  if (dbuOk(rawDrill, units)) drillMm = units.rawToMm(Math.abs(rawDrill));
+  // 与铜槽分开读取固定孔径，不能由盘径反推钻孔。
+  const fixed = u32(data,0) === 0x140400 && (u32(data,padOff) & 65535) === 0x1c;
+  if ((fixed && rawDrill > 0) || dbuOk(rawDrill, units)) drillMm = units.rawToMm(Math.abs(rawDrill));
 
   const layers: AllegroPadLayer[] = [];
   let outW = 0;
@@ -195,7 +229,9 @@ export function readPadGeom17(
   const single = (magic === 0x00140400 || isLayout25(magic)) && padOff+68 <= data.length &&
     u32(data,padOff+44) === 1 && rawDrill === 0;
   if (single && first >= copperCount) return null;
-  const layerTotal = single ? 1 : Math.max(1, copperCount);
+  // 有钻孔且声明零导体槽时，后续字节属于别的对象，不能按板层数继续寻址。
+  const drillOnly = fixed && rawDrill>0 && u32(data,padOff+44)===0;
+  const layerTotal = drillOnly ? 0 : single ? 1 : Math.max(1, copperCount);
   for (let layerIndex = 0; layerIndex < layerTotal; layerIndex++) {
     const slot = readSlot(data, padOff, copperBase + layerIndex * kCuStride, units);
     if (!slot) continue;
@@ -217,6 +253,9 @@ export function readPadGeom17(
       layer.figType = kFigOblong2;
     }
     const layerOff = copperBase + layerIndex * kCuStride;
+    if ((slot.figType & 65535)===27) {
+      roundedSlot(layer,slot.figType>>>16,units.rawToMm(i32(data,padOff+layerOff+16)));
+    }
     normalizeDonutLayer(data, padOff + layerOff, units, layer);
     // 17.2 每层四槽依次为 AntiPad、Thermal、Regular、保留槽。
     // AntiPad 与 Thermal 位于本层 Regular 之前，+0x48 已是下一层的 AntiPad。

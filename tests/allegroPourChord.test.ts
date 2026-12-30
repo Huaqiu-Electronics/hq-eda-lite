@@ -58,3 +58,32 @@ test("铜片描边圆保留圆心、直径、笔宽和所属层", () => {
     assert.equal(row.origin_y_mm,"-3000000");
   }
 });
+
+// 两条长圆切线及其端帽。偏离整格的圆心不能因为距离很小就被移回直径上。
+test("轴向直径共用端点的纳米值，非半圆保留独立圆心", () => {
+  let id = 0;
+  const segments: Record<string,string>[] = [];
+  const edit = {
+    nextId: () => String(++id), addNode: () => String(++id),
+    table: (name: string) => ({add: (row: Record<string,string>) => {
+      if (name === "copper_pour_segment" && row.segment_type === "2") segments.push(row);
+    }}),
+  };
+  const units = new AllegroUnits(1,10000);
+  const pt = (x: number, y: number) => ({xMm:units.rawToMm(x),yMm:units.rawToMm(y),isArc:false});
+  const cap = (x: number, y: number, cy: number) => ({
+    ...pt(x,y), isArc:true, clockwise:true, radiusMm:units.rawToMm(150002),
+    cxMm:units.rawToMm(60341900), cyMm:cy*units.rawToMm(1),
+  });
+  const pts = [pt(60191898,11025905),cap(60491902,11025905,11025905),
+    pt(60491902,10625905),cap(60191898,10625905,10625904),pt(60191898,11025905)];
+  const src = {units,outlines:[],filmOutlines:[],pours:[{layerIndex:0, netName:"", pts, holes:[]}]};
+  writePours({edit, src, copper:2, stats:{notes:[]}} as unknown as WriteCtx);
+  assert.equal(segments.length,4);
+  for (let i=0; i<segments.length; i+=2) {
+    assert.equal(segments[i]!.cy,segments[i]!.y1);
+    assert.equal(segments[i]!.sweep_angle_deg,"-180");
+    assert.notEqual(segments[i+1]!.cy,segments[i+1]!.y1);
+    assert.notEqual(segments[i+1]!.sweep_angle_deg,"-180");
+  }
+});

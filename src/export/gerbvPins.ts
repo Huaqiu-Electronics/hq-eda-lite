@@ -68,6 +68,28 @@ export function renderGerbvPins(
     maskAsPoly,
     drillForSpan,
   } = context;
+  // 组合焊盘可由无孔铜盘和同心的独立金属化孔组成。按工程 DBU、网络和
+  // 过孔实际起止层查找孔壁。只为无孔盘查一次索引，过孔不与自身形成连接。
+  let barrels: Map<string, number> | undefined;
+  function onBarrel(layer: string, net: string, x: number, y: number, diameter: number) {
+    if (!(Number(net) > 0 && diameter > 0)) return false;
+    if (!barrels) {
+      barrels = new Map();
+      for (const via of proj.rows("via")) {
+        const drill = pins.holes.get(via.padstackdef_id);
+        if (!drill || drill <= 0 || !pins.holePlated.get(via.padstackdef_id)) continue;
+        const from = normalizeCopperLayerId(via.layer_from_id), to = normalizeCopperLayerId(via.layer_to_id);
+        if (!copperOrder.includes(from) || !copperOrder.includes(to)) continue;
+        const key = [via.net_id, cellNum(via, "x_mm"), cellNum(via, "y_mm")].join("/");
+        for (const lid of copperSpan(copperOrder, from, to)) {
+          const slot = lid + "/" + key;
+          barrels.set(slot, Math.min(drill, barrels.get(slot) ?? Infinity));
+        }
+      }
+    }
+    // 圆形孔壁完全位于同心铜盘内时才有连续的接触环。
+    return (barrels.get([layer, net, x, y].join("/")) ?? Infinity) < diameter;
+  }
   const renderThermal = thermalRegions(proj);
   // 信号层负片只消费导入时已逐实例确定的开窗槽。
   const renderResolved = context.exportProfile.vendor === "allegro" && planeNegLayerIds.size
@@ -415,11 +437,12 @@ export function renderGerbvPins(
       // 有 pour 时必须抑制（24 L3），禁止整层放开。
       // 外层 pad 仍不走此门：外层无 pour 时连通判定过严会误杀金标仍闪的 SMD/通孔盘。
       // 注意：不可对全部通孔（hole>0）豁免抑制——14/24/48 会 liteOnly 过闪数百 mm²。
-      // 正片内层只检查跨层焊盘。单层元件焊盘自身就是有效导体，不参加去盘。
+      // 正片内层只检查跨层盘。无孔并不等于有连接，独立孔壁也能连接分层铜盘。
       if (context.midCopper) {
         if (context.pinSuppressLayerIds.has(padLid) && !outerCopperKeys.has(layerKey) &&
             pads.some(q => q.layer !== p.layer && copperOrder.includes(normalizeCopperLayerId(q.layer))) &&
-            !context.midCopper.connected(padLid,pinNet,p)) continue;
+            !context.midCopper.connected(padLid,pinNet,p) &&
+            !(hole === 0 && onBarrel(layerKey, pinNet, p.x, p.y, Math.min(p.w, p.h)))) continue;
       } else if (
         viaSuppressLayerIds.has(padLid) &&
         !dynamicSuppressLayerIds.has(padLid) &&

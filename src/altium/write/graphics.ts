@@ -479,15 +479,15 @@ export function writeBodies(ctx: WriteCtx, src: AltiumBoard): void {
       skipped++;
       continue;
     }
-    const layerId = mapAltiumLayerId(body.altiumLayer, copper, stackCu);
+    // ComponentBody 的 TOP/BOTTOM 描述安装面，器件体投影归入装配图。
+    const layerId = body.altiumLayer === 1 ? LayerType.AssemblyTop
+      : body.altiumLayer === 32 ? LayerType.AssemblyBottom
+      : mapAltiumLayerId(body.altiumLayer, copper, stackCu);
     if (layerId == null) {
       skipped++;
       continue;
     }
-    const onBottom =
-      body.compIndex >= 0 &&
-      body.compIndex < src.comps.length &&
-      src.comps[body.compIndex]!.onBottom;
+    const onBottom = src.comps[body.compIndex]?.onBottom ?? (body.altiumLayer === 32);
     const parent = ctx.compNodeByIndex.get(body.compIndex);
     const name = body.name?.trim() || `body_${i}`;
     const h3d = body.heightMm > 1e-4 ? body.heightMm : 1.0;

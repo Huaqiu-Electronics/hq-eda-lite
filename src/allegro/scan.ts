@@ -220,6 +220,10 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   // Graphics and text share the completed layer map from either source layout.
   const film = native16 ? silkFilm16(data, objectStart, board, widths, films) : undefined;
   board.gfx = readGfx(board, data, widths, film?.silkFaces);
+  // 17.2 的零笔宽铜字取当前铜胶片的未定义线宽，不能套用丝印或其它层的制片笔。
+  if (masked === 0x140400) films.forEach((film,layer) => {
+    if (film) widths.set(`ETCH/${layer}`, film.width / units.unitsDiv);
+  });
   readTexts(board, data, widths);
   if (explicitPins) projectFilms172(data,objectStart,board,films);
   // 板级 OUTLINE 标签单独验证完整源链，按胶片明确选择的层写入。

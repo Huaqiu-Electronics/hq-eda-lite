@@ -55,8 +55,19 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
     if (edge.isArc && edge.radiusMm > 0) {
       row.segment_type = "2";
       // 相对圆心必须使用实际段起点，闭合弧也从最后一个顶点起算。
-      row.cx = String(arcCenterDbu(ctx.src.units, a.xMm, edge.cxMm));
-      row.cy = String(arcCenterDbu(ctx.src.units, a.yMm, edge.cyMm));
+      // 轴向直径的两端和圆心共享一个源坐标，必须共用端点的纳米值。
+      const units = ctx.src.units;
+      const center = (from: number, to: number, value: number) => {
+        if (from === to) {
+          // 原生整数与浮点圆心可分别按整值或单位步长换算，只接受完全相同的源格。
+          const raw = units.mmToRaw(from);
+          const exact = (mm: number) => mm === units.rawToMm(raw) || mm === raw * units.rawToMm(1);
+          if (value === from || (exact(from) && exact(value))) return mmToStore(from);
+        }
+        return arcCenterDbu(units, from, value);
+      };
+      row.cx = String(center(a.xMm, end.xMm, edge.cxMm));
+      row.cy = String(center(a.yMm, end.yMm, edge.cyMm));
       row.radius = String(mmToStore(edge.radiusMm));
       row.sweep_angle_deg = arcSweep(row, edge.clockwise);
     }

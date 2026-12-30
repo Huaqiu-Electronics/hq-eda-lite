@@ -274,3 +274,67 @@ test("两个独立源形之间只保留原有分段，静态直边不改写原�
     assert.ok(!b.notes.some(t=>t.includes("裁圆孔")));
   }
 });
+
+/** 贯穿两圆的狭缝。两个独立窗口分别由上下直线段和两侧圆弧围合。 */
+function pairedWindows() {
+  const h=[point(-3,-0.6),point(-3,0.6),point(3,0.6),point(3,-0.6),point(-3,-0.6)];
+  const b=fixture(h);
+  Object.assign(b,{units:{rawToMm:(v:number)=>v/1000}});
+  b.pours[0]!.sourceBaseKey=3;
+  b.pours[1]!.holes=[disk(1,-1.5),disk(1,1.5)];
+  return b;
+}
+
+test("同网岛对开窗取交，保留多个弧线闭环和各自 BASE，不依赖输入顺序",()=>{
+  for (const reverse of [false,true]) {
+    const b=pairedWindows(), [owner,other]=b.pours;
+    const original=b.pours.map(p=>p.holes);
+    if(reverse) b.pours.reverse();
+    normalizeCoveredAllegroVoids(b);
+    for (const [i,p] of [owner!,other!].entries()) {
+      assert.equal(p.sourceHoles,original[i]);
+      assert.equal(p.holes.length,2);
+      for(const [j,h] of p.holes.entries()) {
+        assert.deepEqual(h[0],h.at(-1));
+        const edges=h.slice(1);
+        assert.equal(edges.filter(q=>!q.isArc).length,2);
+        assert.ok(edges.filter(q=>q.isArc).every(q=>q.radiusMm===1 && q.cxMm===(j ? 1.5 : -1.5)));
+        assert.ok(edges.every(q=>Math.abs(q.yMm)<=0.6));
+        const ends=edges.filter(q=>Math.abs(q.yMm)===0.6).map(q=>Math.round(10*q.xMm));
+        assert.deepEqual(ends.sort((x,y)=>x-y),j ? [7,7,23,23] : [-23,-23,-7,-7]);
+      }
+    }
+  }
+});
+
+test("负片、异网、缺少动态关联、带笔宽或覆盖不完整时不对公共窗口求交",()=>{
+  for (const mode of ["negative","foreign","unlinked","stroke","partial","two"]) {
+    const b=pairedWindows(), [p,q]=b.pours;
+    if(mode==="negative") b.plotNegByLayer[0]=true;
+    if(mode==="foreign") q!.netName="VCC";
+    if(mode==="unlinked") p!.sourceBaseKey=undefined;
+    if(mode==="stroke") p!.holes[0]![1]!.widthMm=0.1;
+    if(mode==="partial") q!.pts=box(2);
+    if(mode==="two") b.pours.push({...q!,sourceKey:4});
+    const before=p!.holes[0];
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(p!.holes.length,1,mode);
+    assert.equal(p!.holes[0],before,mode);
+  }
+});
+
+test("同心孔的邻孔外包重叠时按真实圆弧判定，保留相交的第二窗口",()=>{
+  for(const x of [1.8,1.6]) {
+    const b=fixture(disk(2)),[p,q]=b.pours;
+    p!.sourceBaseKey=3;
+    Object.assign(b,{units:{rawToMm:(v:number)=>v/1000}});
+    // x=y=1.8 时中心距大于半径和，x=y=1.6 时有两个真交点。
+    const near=disk(0.4,x).map(p=>({...p,cyMm:x,yMm:p.yMm+x}));
+    q!.holes=[disk(1),near];
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(p!.holes.length,x===1.8 ? 1 : 2);
+    assert.ok(p!.holes[0]!.every(h=>h.radiusMm===1));
+    if(x===1.6) assert.deepEqual([...new Set(p!.holes[1]!.map(h=>h.radiusMm))].sort(),[0.4,2]);
+    assert.equal(p!.sourceHoles![0]![0]!.radiusMm,2);
+  }
+});

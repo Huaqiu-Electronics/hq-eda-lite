@@ -16,7 +16,7 @@ function legs(data: Buffer, segs: readonly AllegroSeg[]) {
   const known = new Map(segs.filter(s => !s.isArc).map(s => [s.sourceKey,s]));
   for (let at=0;at+44<=data.length;at+=4) {
     const tag = u32(data,at), key = u32(data,at+4);
-    const index = (tag&0xffffff)===0x60005 && at+68<=data.length ? paths :
+    const index = ((tag&0xffffff)===0x60005 || ((tag&0xffffff)===0x60205 && u32(data,0)===0x140400)) && at+68<=data.length ? paths :
       (tag&~0x200)>=21 && (tag&~0x200)<=23 && known.has(key) ? edges : undefined;
     if (index && key) index.set(key,index.has(key) ? -1 : at);
   }

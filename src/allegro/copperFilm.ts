@@ -87,7 +87,9 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
       if (target) pending.set(target,pending.has(target)?undefined:i32(data,at+offset));
     }
     // 铜片至少声明本层 ETCH。PIN 与 VIA CLASS 可以缺席，但不能指向其它层。
-    const copper = codes.filter(c => [6,12,18].includes(c & 255));
+    // 17.2 FILMMASKBOTTOM 是工艺子类，不是第 249 个导体。独立铜层仍须唯一。
+    const filmMask = (c:number) => magic === 0x140400 && (c === 0xf80c || c === 0xf812);
+    const copper = codes.filter(c => [6,12,18].includes(c & 255) && !filmMask(c));
     const layer = copper[0]! >>> 8;
     const kinds = copper.map(c => c & 255);
     if (!copper.length || !kinds.includes(6) || new Set(kinds).size !== kinds.length ||
@@ -103,7 +105,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     });
     const anti = codes.filter(skipAnti).length;
     const formats = extras.length &&
-      codes.length === copper.length + extras.length + Number(codes.includes(0xfd01)) + anti
+      codes.length === copper.length + codes.filter(filmMask).length + extras.length + Number(codes.includes(0xfd01)) + anti
       ? extras : undefined;
     // 只读与当前 FILM 双向互指的完整组，成员不得重叠标志字段。
     // +45 控制其他选项，不能把 +44 整个字当作布尔值。

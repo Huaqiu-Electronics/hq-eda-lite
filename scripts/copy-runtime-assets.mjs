@@ -377,6 +377,8 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       const backendFiles = [
         // 只供显式调用的 AD 板框兼容验收，默认出片不加载。
         "altium-profile-comparison.js",
+        // add-text.js 的嵌入 SFNT 字面读取器。
+        "sfnt-collection.js",
         "backend/export-rs274x.js",
         // 多轮廓光圈的预览与 RS-274X 使用相同的正式外环。
         "backend/export-png.js",

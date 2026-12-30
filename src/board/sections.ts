@@ -43,15 +43,35 @@ export function parseSections(text: string): BoardSections {
   return doc;
 }
 
-export function serializeSections(doc: BoardSections) {
-  const output: string[] = [];
+// 以完整行拼接，注释、表顺序和末尾是否带换行均沿用原文件。
+function* sectionLines(doc: BoardSections) {
   for (const line of doc.lines) {
-    if (typeof line === "string") output.push(line);
+    if (typeof line === "string") yield line;
     else {
-      output.push(line.header);
-      for (const row of line.rows) output.push(row);
-      output.push(line.end);
+      yield line.header;
+      yield* line.rows;
+      yield line.end;
     }
   }
-  return output.join(doc.newline);
+}
+
+/** 按块提供与原序列化相同的 UTF-16 文本，单块不会拆开一条记录。 */
+export function* sectionChunks(doc: BoardSections, capacity = 1024 * 1024) {
+  let batch: string[] = [];
+  let size = 0;
+  for (const line of sectionLines(doc)) {
+    batch.push(line);
+    size += line.length + doc.newline.length;
+    if (size >= capacity) {
+      // 文档只有行之间的分隔符，最后一个块不得补换行。
+      yield batch.join(doc.newline);
+      batch = [];
+      size = 0;
+    }
+  }
+  if (batch.length) yield batch.join(doc.newline);
+}
+
+export function serializeSections(doc: BoardSections) {
+  return Array.from(sectionChunks(doc)).join(doc.newline);
 }

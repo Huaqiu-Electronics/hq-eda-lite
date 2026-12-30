@@ -187,10 +187,10 @@ export function flushAsciiTracks(
     // 非铜层中只有正反丝印 Track 使用同一绘图坐标，其余保留工程坐标。
     const plot = cu >= 0 || track.altiumLayer === 33 || track.altiumLayer === 34;
     // D01 先扣图纸原点，再与 D03 闪点共用相对毫米换算。
-    const x1Mm = origin ? auToMmFromOrigin(track.x1Au, origin.xAu, origin.xMm) : auToMmTrack(track.x1Au);
-    const y1Mm = origin ? auToMmFromOrigin(track.y1Au, origin.yAu, origin.yMm) : auToMmTrack(track.y1Au);
-    const x2Mm = origin ? auToMmFromOrigin(track.x2Au, origin.xAu, origin.xMm) : auToMmTrack(track.x2Au);
-    const y2Mm = origin ? auToMmFromOrigin(track.y2Au, origin.yAu, origin.yMm) : auToMmTrack(track.y2Au);
+    const x1Mm = origin ? auToMmFromOrigin(track.x1Au, origin.xAu, origin.xMm, origin.gridNm) : auToMmTrack(track.x1Au);
+    const y1Mm = origin ? auToMmFromOrigin(track.y1Au, origin.yAu, origin.yMm, origin.gridNm) : auToMmTrack(track.y1Au);
+    const x2Mm = origin ? auToMmFromOrigin(track.x2Au, origin.xAu, origin.xMm, origin.gridNm) : auToMmTrack(track.x2Au);
+    const y2Mm = origin ? auToMmFromOrigin(track.y2Au, origin.yAu, origin.yMm, origin.gridNm) : auToMmTrack(track.y2Au);
     if (cu >= 0 || (track.altiumLayer === 74 && !track.keepout)) {
       appendTrack(segs, {
         x1Mm,
@@ -417,7 +417,8 @@ export function commitAsciiPad(
 
   pad.thruHole =
     pad.drillMm > 1e-9 || layerName.trim().toUpperCase().includes("MULTI");
-  if (pad.thruHole && pad.altiumLayer !== 74) pad.altiumLayer = 74;
+  // 钻孔属性不能将阻焊、锡膏或丝印图元改成全层铜盘。
+  if (pad.thruHole && !(pad.altiumLayer >= 33 && pad.altiumLayer <= 38)) pad.altiumLayer = 74;
   // 正式字段 PLATED（缺省 TRUE）；FALSE → NPTH，供 PadIsPlated 平面规则。
   {
     const raw = (props.get("PLATED") ?? "TRUE").trim().toUpperCase();

@@ -62,15 +62,19 @@ export function scanTrackKeys17(
   const subclassByKey = new Map<number, number>();
   const netByTrack = new Map<number, string>();
   for (let i = 0; i + kTrackSize <= data.length; i++) {
-    if (data[i] !== kTypeTrack || data[i + 1] !== 0) continue;
+    if (data[i] !== kTypeTrack) continue;
+    // 17.2 还存在置 0x200 的板级 TRACK，子段仍从 +56 的链首按父键归属。
+    if (data[i+1] !== 0 && !(data[i+1] === 2 && i%4 === 0 && u32(data,0) === 0x140400)) continue;
     if (data[i + 2] !== kClassEtch) continue;
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax) continue;
     const subclass = data[i + 3]!;
     const layer = etchSubclassLayer(subclass);
     if (layer == null) continue;
-    subclassByKey.set(key, layer);
+    // 17.2 的 TRACK 与 LINE 一样可以归属封装定义。定义内的局部走线不能在板原点再次成像。
     const branch = u32(data, i + kTrackBranchOff);
+    if (u32(data,0) === 0x140400 && fpDefKeys.has(branch)) continue;
+    subclassByKey.set(key, layer);
     const net = netByBranch.get(branch);
     if (net) netByTrack.set(key, net);
   }
@@ -134,7 +138,7 @@ function trackLinks172(data: Buffer, heads: Map<number,number>) {
   for (let i = 0; i + 16 <= data.length; i += 4) {
     const tag = u32(data,i), kind = tag & 0x00ffffff;
     let index: Map<number,number>;
-    if (kind === 0x060005 && i+kTrackSize <= data.length) index = tracks;
+    if ((kind === 0x060005 || (kind === 0x060205 && u32(data,0) === 0x140400)) && i+kTrackSize <= data.length) index = tracks;
     else if (kind === 0x060009 && i+contactSize <= data.length) index = contacts;
     else if (kind === 0x060028 || kind === 0x060228) index = shapes;
     else if (kind === 0x0c0032 || kind === 0x0c0232) index = pins;
@@ -311,9 +315,10 @@ function appendTrackArcs17(
   let written = 0;
   // 17.2/25.1 ARC 按四字节对齐，圆参数后还有四个包围盒坐标。
   for (let i = 0; i + 84 <= data.length; i += 4) {
-    // ARC 完整记录头只允许方向位。文本和色表中的低字 01 不具有走线身份。
+    // 17.2 的 0x200 是段状态位，弧的顺逆仍由 0x40000000 单独声明。
     const head = u32(data,i);
-    if ((head & ~0x40000000) !== kTypeArc) continue;
+    const mask = u32(data,0) === 0x140400 ? 0x40000200 : 0x40000000;
+    if ((head & ~mask) !== kTypeArc) continue;
     const key = u32(data, i + 4);
     const parent = u32(data, i + 12);
     if (key === 0 || key > kKeyMax || seen.has(key)) continue;

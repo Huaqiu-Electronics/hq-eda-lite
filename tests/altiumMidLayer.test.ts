@@ -3,6 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { commitAsciiPad } from "../src/altium/asciiPrim";
+import { auToMmTrack, auToMmFromOrigin } from "../src/altium/util";
+import { LayerType } from "../src/altium/layers";
 import { projectSuppressMid, suppressMidPads } from "../src/altium/plot";
 import { emptyAltiumBoard, type AltiumRegion, type AltiumStackCu } from "../src/altium/types";
 import { pushAltiumToBoard } from "../src/altium/write/push";
@@ -68,6 +71,87 @@ test("binary and ASCII bind to the same fabrication settings, allowing an indepe
     fs.writeFileSync(path.join(dir, "sample_ASCII.PrjPcb"), task.replaceAll("sample.", "sample_ASCII.").replace("False", "True"));
     assert.equal(projectSuppressMid(src.sourcePath), false);
   } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+test("through pins use physical outer faces while vias keep logical face slots", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "altium-physical-"));
+  try {
+    fs.writeFileSync(path.join(dir, "sample.PrjPcb"), task);
+    const src = board();
+    src.sourcePath = path.join(dir, "sample.PcbDoc");
+    // 链首尾均为普通信号槽，顶底面是中间两个导体。槽名不参与判定。
+    src.stack.copper = [3, 1, 32, 9].map((altiumIndex, n) => ({
+      altiumIndex, name: "n" + n, isPlane: false, netName: "",
+    } as AltiumStackCu));
+    const layers = reopen(src).rows("layer_stack");
+    assert.deepEqual(layers.filter(r => +r.pin_suppressed === 1).map(r => r.layer_name), ["n1", "n2"]);
+    assert.ok(layers.every(r => +r.via_suppressed !== 1));
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+test("an undrilled inner pad requires contact with a plated barrel of the same net and span", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "altium-undrilled-"));
+  try {
+    fs.writeFileSync(path.join(dir, "sample.PrjPcb"), task);
+    const src = board();
+    src.sourcePath = path.join(dir, "sample.PcbDoc");
+    // 首个内层导体对应 MID3。MID 缺铜不能覆盖各槽的独立尺寸。
+    const props = new Map(Object.entries({ LAYER: "MULTILAYER", PADMODE: "2",
+      TOPXSIZE: "40mil", TOPYSIZE: "40mil", BOTXSIZE: "0mil", BOTYSIZE: "0mil",
+      MIDXSIZE: "0mil", MIDYSIZE: "0mil", MID3XSIZE: "40mil", MID3YSIZE: "40mil", HOLESIZE: "0mil" }));
+    assert.ok(commitAsciiPad(props, [], src.pads, { maxMidIdx: 0, hasBottom: false }));
+    src.nets.push({ index: 0, name: "SIG" }, { index: 1, name: "OTHER" });
+    const pad = src.pads[0]!;
+    pad.netName = "SIG";
+    const film = () => {
+      const project = reopen(src) as unknown as ProjectTables;
+      const output = projectToGerberFiles(project, { vendor: "altium" });
+      return String(output.files.find(f => f.name.endsWith(".G1"))?.data);
+    };
+    assert.doesNotMatch(film(), /D03\*/);
+    const via = { xMm: pad.xMm, yMm: pad.yMm, drillMm: 0.2, sizeMm: 0.5,
+      netName: "OTHER", startAltiumLayer: 1, endAltiumLayer: 32,
+      tentTop: false, tentBot: false, solderExpMm: 0, solderFromRule: false };
+    src.vias.push(via);
+    assert.doesNotMatch(film(), /D03\*/);
+    via.netName = "SIG";
+    assert.match(film(), /D03\*/);
+    via.startAltiumLayer = 41;
+    assert.doesNotMatch(film(), /D03\*/);
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+test("2.5 inch coordinate words are signed and relative to the source origin", () => {
+  for (const [au, word] of [[69015748, 690158], [130984252, 1309842], [16584646, 165847]] as const) {
+    const mm = word * 0.000254;
+    assert.equal(auToMmTrack(au, 254), mm);
+    assert.equal(auToMmTrack(-au, 254), -mm);
+    assert.equal(auToMmFromOrigin(au + 12503, 12503, 12, 254), mm + 12);
+  }
+});
+
+test("component placement faces retain package geometry outside copper", () => {
+  const src = board();
+  const pts = rect(1, 12).map(e => ({ xMm: e.x1, yMm: e.y1, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false }));
+  for (const altiumLayer of [1, 32]) {
+    src.bodies.push({ altiumLayer, pts, name: "", compIndex: -1, heightMm: 2 } as typeof src.bodies[number]);
+  }
+  const saved = reopen(src);
+  const layers = saved.rows("area_figure").filter(r => +r.figure_type === 5).map(r => +r.layer_id);
+  assert.deepEqual(layers, [LayerType.AssemblyTop, LayerType.AssemblyBottom]);
+});
+
+test("a drill does not turn a solder mask pad into an all-layer copper pad", () => {
+  for (const layer of ["TOPSOLDER", "BOTTOMSOLDER"]) {
+    const src = board();
+    const props = new Map(Object.entries({ LAYER: layer, XSIZE: "40mil", YSIZE: "40mil", HOLESIZE: "20mil" }));
+    assert.ok(commitAsciiPad(props, [], src.pads, { maxMidIdx: 0, hasBottom: false }));
+    const pad = src.pads[0]!;
+    assert.equal(pad.altiumLayer, layer === "TOPSOLDER" ? 37 : 38);
+    assert.ok(pad.thruHole && pad.drillMm > 0);
+    const layers = reopen(src).rows("pad_geometry").map(p => Number(p.layer_id));
+    assert.ok(layers.length > 0 && layers.every(l => l >= LayerType.SoldermaskTop));
+  }
 });
 
 function rect(a: number, b: number) {

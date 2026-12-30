@@ -1,5 +1,6 @@
 import { pinGeometry } from "../src/board/pinGeometry";
 import { commitAsciiPad } from "../src/altium/asciiPrim";
+import { parseVias } from "../src/altium/scan";
 import { parseAltiumPads } from "../src/altium/primScan";
 import { pushAltiumToBoard } from "../src/altium/write/push";
 import type { AltiumPad } from "../src/altium/types";
@@ -14,6 +15,44 @@ import { writeVias } from "../src/altium/write/vias";
 import { thermalRegions } from "../src/export/gerbvThermal";
 import { createGerbvPadFlash } from "../src/export/gerbvPadFlash";
 import type { ProjectTables } from "../orm";
+
+test("Vias6 separates the open face override from the length-prefixed hole-edge field", () => {
+  const read = (length: number, block: number, flags: number, mode = 1, edge = 1) => {
+    const raw = Buffer.alloc(length + 5);
+    raw[0] = 3;
+    raw.writeUInt32LE(length, 1);
+    const t = raw.subarray(5);
+    t[1] = flags;
+    t.writeInt32LE(220000, 21);
+    t.writeInt32LE(100000, 25);
+    t.writeInt32LE(20000, 54);
+    t[66] = mode;
+    if (length > 258) {
+      t.writeUInt32LE(block, 254);
+      t[258] = edge;
+    }
+    const dst = emptyAltiumBoard();
+    parseVias(raw, [], dst.vias, [], 2);
+    return dst.vias[0]!;
+  };
+  // 老记录保留 CSEV=Rule。仅单面盖油时另一面由 CSE 指定。
+  for (const flags of [0x20, 0x40]) {
+    const via = read(209, 0, flags);
+    assert.equal(via.solderFromRule, false);
+    assert.equal(via.solderExpMm, 0.0508);
+  }
+  assert.equal(read(209, 0, 0).solderFromRule, true);
+  assert.equal(read(209, 0, 0x60).solderFromRule, true);
+  assert.equal(read(209, 0, 0, 2).solderFromRule, false);
+  // 以块长为界，允许完整字段之后还有其它扩展。
+  for (const block of [33, 41, 42, 45]) {
+    assert.ok(read(258 + block, block, 0).solderFromHoleEdge);
+    assert.ok(!read(257 + block, block, 0).solderFromHoleEdge);
+  }
+  assert.ok(read(321, 42, 0).solderFromHoleEdge);
+  assert.ok(!read(308, 0x80000400, 0).solderFromHoleEdge);
+  assert.ok(!read(321, 42, 0, 1, 2).solderFromHoleEdge);
+});
 
 const fields = { CCS: "Relief", CPL: "512", CCW: "5mil", CAG: "10mil",
   CEN: "4", CPC: "8mil", CPR: "5mil" };

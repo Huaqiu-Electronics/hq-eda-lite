@@ -3,6 +3,8 @@
  * 表结构权威在 generated/；本文件只做装载编排。
  */
 import fs from "fs";
+import { constants } from "node:buffer";
+import { textLines } from "./codec/textLines";
 import path from "path";
 import {
   splitPipe,
@@ -110,7 +112,9 @@ function bindNetReferences(lines: NetLine[], classes: NetRecord[], spaces: NetRe
  */
 function loadHqpcbx(filePath: string): ProjectTables {
   const abs = path.resolve(filePath);
-  const text = fs.readFileSync(abs, "utf8");
+  // 单个 V8 字符串无法表示的大型工程保持同一列解析语义，只改为分块读行。
+  const lines = fs.statSync(abs).size > constants.MAX_STRING_LENGTH
+    ? textLines(abs) : fs.readFileSync(abs, "utf8").split(/\r?\n/);
   const bag = new Map<string, Record<string, string>[]>();
   const steps = new Map<string, Buffer>();
 
@@ -119,7 +123,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
   let sawBegin = false;
   const netLines: NetLine[] = [];
 
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of lines) {
     if (!raw) continue;
     if (raw.startsWith("begin:")) {
       sawBegin = true;

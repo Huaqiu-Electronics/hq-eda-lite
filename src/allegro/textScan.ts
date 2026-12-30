@@ -604,7 +604,8 @@ function collectEtchTexts(
       strokeFromZero: metrics.strokeFromZero,
       align: metrics.align,
       mirror: metrics.mirror,
-      angleDeg: metrics.angleDeg,
+      // 17.2 板级 ETCH 包装的角度在锚点之后，+36 仍是引用区。
+      angleDeg: magic === 0x140400 ? i32(data,i+52)/1000 : metrics.angleDeg,
       onBottom: false,
       use: "etch",
       copperLayer: sub,

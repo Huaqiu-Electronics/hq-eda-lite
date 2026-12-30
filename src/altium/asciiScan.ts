@@ -317,7 +317,7 @@ function commitRecord(
     rawTracks: AsciiTrackRaw[];
     rulesByKey: Map<string, AltiumRule>;
     asciiDir: string;
-    state: { maxMidIdx: number; hasBottom: boolean; nativeGrid: boolean };
+    state: { maxMidIdx: number; hasBottom: boolean; gridNm: number };
     stats: Record<string, number>;
   },
 ): void {
@@ -325,8 +325,8 @@ function commitRecord(
   if (t === "board") {
     for (const [k, v] of props) ctx.boardProps.set(k.toUpperCase(), v);
     // 同二进制入口，未绑定输出工程时保留原有毫米换算。
-    ctx.state.nativeGrid = ctx.boardProps.has("ORIGINX") && ctx.boardProps.has("ORIGINY")
-      && projectPlotSettings(ctx.board.sourcePath).gridNm > 0;
+    ctx.state.gridNm = ctx.boardProps.has("ORIGINX") && ctx.boardProps.has("ORIGINY")
+      ? projectPlotSettings(ctx.board.sourcePath).gridNm : 0;
     return;
   }
   // 按出现顺序维护供后续图元引用的网络索引。
@@ -386,13 +386,13 @@ function commitRecord(
   }
   // 暂存整数端点，待读到完整的层叠和图纸原点再投影。
   if (t === "track") {
-    if (commitAsciiTrack(props, ctx.netNames, ctx.rawTracks, ctx.state, ctx.state.nativeGrid)) {
+    if (commitAsciiTrack(props, ctx.netNames, ctx.rawTracks, ctx.state, ctx.state.gridNm > 0)) {
       ctx.stats.trackN++;
     }
     return;
   }
   if (t === "pad") {
-    if (commitAsciiPad(props, ctx.netNames, ctx.board.pads, ctx.state, ctx.state.nativeGrid)) {
+    if (commitAsciiPad(props, ctx.netNames, ctx.board.pads, ctx.state, ctx.state.gridNm > 0)) {
       ctx.stats.padN++;
     }
     return;
@@ -403,7 +403,7 @@ function commitRecord(
     return;
   }
   if (t === "arc") {
-    if (commitAsciiArc(props, ctx.netNames, ctx.board.arcs, ctx.state.nativeGrid)) ctx.stats.arcN++;
+    if (commitAsciiArc(props, ctx.netNames, ctx.board.arcs, ctx.state.gridNm > 0)) ctx.stats.arcN++;
     return;
   }
   if (t === "fill") {
@@ -415,6 +415,9 @@ function commitRecord(
     // 保留源槽位。搁置只阻止本对象及其子岛发布，不改变下一条的 POLYGON 下标。
     if (ctx.shelf.check(ctx.board.sourcePath, ctx.boardProps, props, ctx.board.polys.length, ctx.board.notes)) {
       props.set("SHELVED", "TRUE");
+    } else if (asciiBool(props.get("SHELVED") ?? "")) {
+      // 独立 ASCII 的显式搁置同样抑制缓存子岛。
+      ctx.shelf.omitted.add(ctx.board.polys.length);
     }
     if (commitAsciiPolygon(props, ctx.netNames, ctx.board.polys, ctx.state)) {
       ctx.stats.polyN++;
@@ -477,7 +480,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   // 原始走线与输出段分开，避免在不知道铜层数时提前分层。
   const rawTracks: AsciiTrackRaw[] = [];
   const rulesByKey = new Map<string, AltiumRule>();
-  const state = { maxMidIdx: -1, hasBottom: false, nativeGrid: false };
+  const state = { maxMidIdx: -1, hasBottom: false, gridNm: 0 };
   const stats = {
     textCount: 0,
     skippedEmpty: 0,
@@ -578,7 +581,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
     board.segs,
     board.lines,
     board.stack.copper,
-    altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm),
+    altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm, state.gridNm),
   );
   // 内电层网络和内缩量依赖同一套物理层映射。
   fillAltiumPlanePullback(boardProps, board);
@@ -666,7 +669,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   if (board.sheet.valid) {
     const sx = board.sheet.xMm;
     const sy = board.sheet.yMm;
-    const designOrigin = altiumOriginQuant(boardProps, sx, sy);
+    const designOrigin = altiumOriginQuant(boardProps, sx, sy, state.gridNm);
     // 阻焊与锡膏继承正式盘心，形状和长宽不改变坐标。
     alignAltiumPadCenters(board.pads, designOrigin);
     // 过孔各层共用同一中心，铜盘、孔与开窗同步定位。

@@ -111,10 +111,10 @@ test("import allegro 02 RF-1-to-16 to hqpcbx", () => {
   assert.ok(stats.pourWritten >= 200, "pourWritten " + stats.pourWritten);
   assert.ok(stats.viaWritten >= 1000, "viaWritten " + stats.viaWritten);
   assert.ok(stats.placeWritten >= 250, "placeWritten " + stats.placeWritten);
-  assert.ok(stats.padWritten >= 150 && stats.padWritten < 400, "padWritten " + stats.padWritten);
-
+  // TOP 有 1680 次暗闪，BOTTOM 的 1032 个贯通孔两面共用。余下 648 个全为顶层引脚。
+  assert.equal(stats.padWritten, 648);
   const proj = loadProject(out);
-  assert.ok(proj.rows("component_pin").length >= 150 && proj.rows("component_pin").length < 400);
+  assert.equal(proj.rows("component_pin").length, 648);
   assert.ok(proj.rows("via").length >= 1000);
   assert.equal(
     proj.rows("layer").filter((row) => Number(row.is_conductor)).length,
@@ -167,6 +167,25 @@ test("import allegro 02 RF-1-to-16 to hqpcbx", () => {
     .filter(g => Number(g.layer_id) === 9100 && g.layer_scope === "SolderPad_Top")
     .map(g => parents.get(g.id)));
   const defs = proj.rows("symbol_pin_def");
+  // 同目录参考图使用英寸 3.6。D15 只有 8 微英寸，逐点核对，保留同坐标的重复实例。
+  const top = fs.readFileSync(path.join(path.dirname(SAMPLE02), "Gerber/01_TOP.gbr"), "utf8");
+  assert.ok(top.includes("%FSLAX36Y36*MOIN*%") && top.includes("%ADD15C,.000008*%"));
+  const flashes: string[] = [];
+  let x = "", y = "";
+  for (const match of top.split("G54D15*")[1]!.split("G54")[0]!.matchAll(/(?:X(-?\d+))?(?:Y(-?\d+))?D03\*/g)) {
+    x = match[1] ?? x;
+    y = match[2] ?? y;
+    flashes.push([x,y].join(","));
+  }
+  const raw = (mm: number) => scanned.units.mmToRaw(mm);
+  // 从写回后的焊盘几何沿对象节点找到引脚定义，再核对实例的绝对坐标。
+  const tinyStacks = new Set(proj.rows("pad_geometry").filter(g => g.layer_scope === "Begin" &&
+    Number(g.pad_use_type) === 1 && Number(g.diameter_mm) === 203).map(g => parents.get(g.id)));
+  const tinyDefs = new Set(defs.filter(d => tinyStacks.has(d.padstack_def_id)).map(d => d.id));
+  const centers = proj.rows("component_pin").filter(pin => tinyDefs.has(pin.symbol_pin_def_id))
+    .map(pin => [raw(Number(pin.abs_x_mm) / 1e6),raw(Number(pin.abs_y_mm) / 1e6)].join(","));
+  assert.equal(flashes.length, 460);
+  assert.deepEqual(centers.sort(), flashes.sort());
   // 02 既无附加引脚规则，也无需重复保存尺寸、位置或胶片标志。
   assert.ok(defs.every(r => !r.raw_pin_obj));
   assert.equal(defs.filter(r => stacks.has(r.padstack_def_id)).length, 81);

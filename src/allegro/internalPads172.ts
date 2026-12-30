@@ -17,7 +17,7 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
   const pins = new Map<number,Index>();
   for (let at = start; at+16 <= data.length; at += 4) {
     const tag = u32(data,at), type = tag & 0xffffff, key = u32(data,at+4);
-    if (type === 0x060005 && at+68 <= data.length) add(tracks,key,at);
+    if ((type === 0x060005 || type === 0x060205) && at+68 <= data.length) add(tracks,key,at);
     else if (type === 0x060009 && at+48 <= data.length) add(contacts,key,at);
     else if ((tag & 0xff) === 0x2d && data[at+1]! <= 2 && at+68 <= data.length) add(placements,key,at);
     else if ((tag & 65535) === 0x30 || ((tag & 65535) === 3 && at+24 <= data.length && !u32(data,at+20)))

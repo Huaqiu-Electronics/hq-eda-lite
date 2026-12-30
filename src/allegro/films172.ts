@@ -185,6 +185,9 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     // 仅承认有明确定义的 class/subclass 对，未知成员仍阻止整组发布。
     if (!newer && [0xf909, 0xfc09, 0xfd09, 0xfd0a, 0xfb0b, 0xfc0b, 0xfd0b,
       0xfc0d, 0xfd0d, 0xfd0e].includes(code)) return true;
+    // ROUTE / VIA KEEPOUT 既可选 ALL，也可逐一列出明确的物理铜层。
+    if (u32(data,0) === 0x140400 && (kind === 15 || kind === 19))
+      return sub === 0xfd || sub < board.copperCount;
     if (kind === 9) return !!board.packageSubNames?.[sub];
     return false;
   };

@@ -54,8 +54,8 @@ export function alignAltiumPadCenters(
     const x = Math.round(pad.xMm * 10000 / 0.0254);
     const y = Math.round(pad.yMm * 10000 / 0.0254);
     // 光圈尺寸独立于闪点坐标，不能随盘心一起量化。
-    pad.xMm = origin.xMm + auToMmTrack(x - origin.xAu);
-    pad.yMm = origin.yMm + auToMmTrack(y - origin.yAu);
+    pad.xMm = origin.xMm + auToMmTrack(x - origin.xAu, origin.gridNm);
+    pad.yMm = origin.yMm + auToMmTrack(y - origin.yAu, origin.gridNm);
   }
 }
 
@@ -85,8 +85,14 @@ export function auToMmRegion(au: number): number {
   return roundPlotMm(altiumPlotMmFromAu(au));
 }
 
-/** 走线端点和闪点先以双精度毫米取五位小数。区域点仍按定点换算。 */
-export function auToMmTrack(au: number): number {
+/** 走线端点和闪点按同一制片单位投影，区域轮廓仍按定点换算。 */
+export function auToMmTrack(au: number, gridNm = 0): number {
+  // 相对英制 2.5 的中间坐标以微英寸表示。1 微英寸为 10 AU。
+  if (gridNm === 254) {
+    const ticks = Math.floor((Math.abs(au) + 5) / 10);
+    const inch = Math.fround(ticks / 1e6);
+    return Math.sign(au) * Math.round(inch * 1e5) * 0.000254;
+  }
   // 非半格时两者一致。半格直接转十进制，避免乘 1e5 二次舍入。
   if (Math.abs(au) % 500 !== 250) return auToMmRegion(au);
   return roundPlotMm(Number((au * 0.0254 / 10000).toFixed(5)));
@@ -98,8 +104,8 @@ function roundPlotMm(mm: number): number {
 }
 
 /** 图纸原点仅在相对坐标完成换算后加回。 */
-export function auToMmFromOrigin(au: number, originAu: number, originMm: number): number {
-  return auToMmTrack(au - originAu) + originMm;
+export function auToMmFromOrigin(au: number, originAu: number, originMm: number, gridNm = 0): number {
+  return auToMmTrack(au - originAu, gridNm) + originMm;
 }
 
 /** 长度属性 → Altium AU（1/10000 mil）。无法解析为 0。 */
@@ -118,6 +124,7 @@ export function parseLenAu(text: string): number {
 }
 
 export type AltiumOriginQuant = {
+  gridNm?: number;
   xAu: number;
   yAu: number;
   xMm: number;
@@ -129,9 +136,11 @@ export function altiumOriginQuant(
   boardProps: PropMap,
   sheetXMm: number,
   sheetYMm: number,
+  gridNm = 0,
 ): AltiumOriginQuant | null {
   if (!boardProps.has("ORIGINX") || !boardProps.has("ORIGINY")) return null;
   return {
+    ...(gridNm ? { gridNm } : {}),
     xAu: parseLenAu(boardProps.get("ORIGINX") ?? ""),
     yAu: parseLenAu(boardProps.get("ORIGINY") ?? ""),
     xMm: sheetXMm,

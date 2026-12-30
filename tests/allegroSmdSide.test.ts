@@ -12,13 +12,15 @@ function slot(layerIndex: number): AllegroPadLayer {
 }
 
 // Two components share the exact same local library stacks, including opposite face pads.
-function place(segLayout16: boolean, bothFaces = true, free = false, drilled = false) {
+function place(segLayout16: boolean, bothFaces = true, free = false, drilled = false, inner = false) {
   const edit = new BoardEdit(buildEmptyHqpcbx(6));
   const comps = [false, true].map((onBottom, i) => ({
     key: 1 + i, definitionKey: 1, refdes: "J" + i, packageName: "test",
     xMm: 0, yMm: 0, angleDeg: 0, onBottom, flipLocalX: false, layerIndex: onBottom ? 5 : 0,
   }));
-  const local = [[0,-1,-3], [5,-2,-4]].map(indices => indices.map(slot));
+  const original = inner ? [[2,-2,-4]] : [[0,-1,-3], [5,-2,-4]];
+  const local = original.map(indices => indices.map(slot));
+  if (inner) local[0]![0]!.singleCopperSlot = true;
   const pads = comps.flatMap(c => local.slice(0, bothFaces ? 2 : 1).map((layers, i): AllegroPad => ({
     refdes: c.refdes, number: String(i + 1), xMm: 1, yMm: 0, angleDeg: 0,
     sizeXMm: 0.5, sizeYMm: 2, drillMm: 0, figType: 6, layerGeometries: layers,
@@ -42,7 +44,7 @@ function place(segLayout16: boolean, bothFaces = true, free = false, drilled = f
   const src = { comps, pads, segLayout16, copperCount: 6, units: new AllegroUnits() } as AllegroBoard;
   writePads({ edit, board: edit, src, copper: 6, nets: { netIdByName: new Map() }, stats: emptyStats() });
   // A mirrored instance must leave the source arrays untouched for the next placement.
-  assert.deepEqual(local.map(ls => ls.map(g => g.layerIndex)), [[0,-1,-3], [5,-2,-4]]);
+  assert.deepEqual(local.map(ls => ls.map(g => g.layerIndex)), original);
   return edit;
 }
 
@@ -89,5 +91,15 @@ test("无位号通孔镜像后栈摘要与引脚均跨越顶底", () => {
     const rows=edit.rows(t);
     assert.equal(rows.length,2);
     for (const row of rows) assert.deepEqual([+row.layer_from_id,+row.layer_to_id],[0,5]);
+  }
+});
+
+test("17.2 单槽内层 SMD 不受外层工艺槽影响，底面只镜像一次", () => {
+  for (const free of [false,true]) {
+    const edit = place(false,true,free,false,true);
+    for (const t of ["padstack_def","component_pin"]) {
+      assert.deepEqual(edit.rows(t).map(r => [+r.layer_from_id,+r.layer_to_id]),[[2,2],[3,3]]);
+    }
+    assert.deepEqual(edit.rows("pad_geometry").map(g => +g.layer_id),[2,1001,1003,3,1000,1002]);
   }
 });

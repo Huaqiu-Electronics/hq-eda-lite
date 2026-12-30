@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { sectionChunks } from "../board/sections.js";
 import { BoardEdit } from "../board/boardEdit.js";
 import { buildEmptyHqpcbx } from "../kicad/skeleton.js";
 import type { ImportStats } from "../kicad/types.js";
@@ -35,12 +36,24 @@ export function convertAltiumPcbToHqpcbx(
   const skeleton = buildEmptyHqpcbx(board.copperCount);
   const edit = new BoardEdit(skeleton);
   const stats = pushAltiumToBoard(board, edit);
-  const data = edit.serialize();
+  // 大型阻焊轮廓的正式表可能超出 V8 单字符串上限。逐块写入同一临时文件。
+  const sections = edit.toSections();
 
   fs.mkdirSync(path.dirname(hqpcbxPath), { recursive: true });
   const tmp = hqpcbxPath + "." + randomUUID() + ".tmp";
   try {
-    fs.writeFileSync(tmp, data, { encoding: "utf8", flag: "wx" });
+    const fd = fs.openSync(tmp, "wx");
+    try {
+      let first = true;
+      for (const text of sectionChunks(sections)) {
+        // 分块位置不改变原始行尾，包括最后一个空行。
+        if (!first) fs.writeFileSync(fd, sections.newline, "utf8");
+        fs.writeFileSync(fd, text, "utf8");
+        first = false;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, hqpcbxPath);
   } finally {
     try {

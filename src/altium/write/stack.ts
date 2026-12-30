@@ -34,7 +34,7 @@ export function writeStack(ctx: WriteCtx): number {
     thick: number,
     material = "",
     diel = "",
-    unused = false,
+    unusedSlot = 0,
     signalRole = "",
   ) => {
     ctx.board.table("layer_stack").add({
@@ -48,7 +48,9 @@ export function writeStack(ctx: WriteCtx): number {
       thickness: thick > 0 ? String(thick) : "",
       dielectric: diel,
       loss_tangent: "",
-      ...(unused ? { pin_suppressed: "1", via_suppressed: "1" } : {}),
+      ...(unusedSlot ? { pin_suppressed: "1" } : {}),
+      // 过孔有独立的起止层，逻辑顶底层仍是其外层盘径及保留槽。
+      ...(unusedSlot >= 2 && unusedSlot <= 31 ? { via_suppressed: "1" } : {}),
     });
   };
 
@@ -103,7 +105,7 @@ export function writeStack(ctx: WriteCtx): number {
         cu.dielConst > 0 ? String(cu.dielConst) : "",
       );
     }
-    // 物理外层和负片有单独的成像语义，内层去盘仅适用于中间信号槽。
+    // 通孔焊盘跨物理全栈。逻辑 TOP/BOTTOM 也可能位于两层导体之间。
     const thick =
       cu.hasCopper && cu.copperMm > 0 ? cu.copperMm : kCuThickMm;
     addRow(
@@ -111,7 +113,7 @@ export function writeStack(ctx: WriteCtx): number {
       cu.isPlane ? "plane" : "signal",
       thick, "", "",
       suppress && i > 0 && i + 1 < cuRows.length && !cu.isPlane &&
-        cu.altiumIndex >= 2 && cu.altiumIndex <= 31,
+        cu.altiumIndex >= 1 && cu.altiumIndex <= 32 ? cu.altiumIndex : 0,
       !explicitFaces ? "" : i === top ? "Top Signal" : i === bottom ? "Bottom Signal" : "",
     );
   }

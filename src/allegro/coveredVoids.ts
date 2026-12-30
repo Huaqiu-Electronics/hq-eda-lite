@@ -1,4 +1,5 @@
 /** 按同层同网独立实铜的完整覆盖关系归一 ACTUAL 矩形和长圆开窗。 */
+import { ringContainsPin } from "./thermalConnection.js";
 import { voidCirclePoint } from "./ring16.js";
 import { mmToStore } from "./layers.js";
 import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
@@ -6,7 +7,7 @@ import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
 type Pt = { x: number; y: number };
 type Box = { left: number; bottom: number; right: number; top: number };
 type Disk = { index: number; ring: AllegroPt[] };
-type Material = { linked:boolean; ring: AllegroPt[]; key: number; outer: Pt[]; box: Box; holeCount: number; excluded: Box[]; disks: Map<string, Disk[]> };
+type Material = { windows:AllegroPt[][]; linked:boolean; ring: AllegroPt[]; key: number; outer: Pt[]; box: Box; holeCount: number; excluded: Box[]; disks: Map<string, Disk[]> };
 
 function bounds(pts: readonly Pt[]): Box {
   const first = pts[0]!;
@@ -110,11 +111,11 @@ function diskKey(ring: AllegroPt[]): string | undefined {
   return [a.cxMm, a.cyMm, a.widthMm].join(":");
 }
 
-/** 除指定的同心内孔，任何可能与目标接触的孔或支撑圆都会阻止覆盖证明。 */
-function covers(cover: Material, target: Box, skip = -1): boolean {
+/** 默认排除其余孔及所有支撑圆。只证外环时，调用者必须另外逐孔求交。 */
+function covers(cover: Material, target: Box, skip = -1, outerOnly = false): boolean {
   const b = cover.box;
   if (target.left <= b.left || target.right >= b.right || target.bottom <= b.bottom ||
-      target.top >= b.top || cover.excluded.some((box,i) => i !== skip && intersects(box, target))) return false;
+      target.top >= b.top || cover.excluded.some((box,i) => (!outerOnly || i>=cover.holeCount) && i !== skip && intersects(box, target))) return false;
   let inside = false;
   // No boundary can intersect the rectangle. One interior corner proves full coverage.
   for (let i = 0; i < cover.outer.length; i++) {
@@ -387,7 +388,7 @@ function materialFor(p: AllegroPoly): Material | undefined {
     disks.set(key,list);
   });
   const linked=!!p.sourceBaseKey && p.sourceBaseKey!==p.sourceKey;
-  return { linked, ring:p.pts, key: p.sourceKey, outer, box: bounds(outer), holeCount:p.holes.length, excluded: holes as Box[], disks };
+  return { windows:p.holes, linked, ring:p.pts, key: p.sourceKey, outer, box: bounds(outer), holeCount:p.holes.length, excluded: holes as Box[], disks };
 }
 
 /** 同网材料取并集时，完整覆盖环带的两个同心开窗取交集。仍保留中心无铜区。 */
@@ -404,6 +405,127 @@ function intersectDisks(hole: AllegroPt[], owner: number, group: Material[]) {
     }
   }
   return result === hole ? hole : result.map(p => ({...p}));
+}
+
+type Ring = AllegroPt[];
+type Piece = { a:AllegroPt; b:AllegroPt; edge:AllegroPt };
+type Cut = { at:number; point:AllegroPt };
+
+/** 交点仅限两条有限边的内部。与已有外环裁剪共用有向弧及支撑圆解析式。 */
+function mutualCuts(a:Ring,b:Ring,grid:number) {
+  const cuts:Cut[][][]=[a.map(()=>[]),b.map(()=>[])];
+  const order=(p:AllegroPt,q:AllegroPt,t:XY)=>q.isArc ? travel(p,q,t)/travel(p,q,q) :
+    Math.abs(q.xMm-p.xMm)>Math.abs(q.yMm-p.yMm) ? (t.xMm-p.xMm)/(q.xMm-p.xMm) : (t.yMm-p.yMm)/(q.yMm-p.yMm);
+  for(let i=1;i<a.length;i++) for(let j=1;j<b.length;j++) {
+    const p=a[i-1]!,q=a[i]!,s=b[j-1]!,t=b[j]!;
+    let roots:XY[];
+    if (t.isArc) roots=crossings(p,q,t);
+    else if (q.isArc) roots=crossings(s,t,q);
+    else {
+      const x=q.xMm-p.xMm,y=q.yMm-p.yMm,u=t.xMm-s.xMm,v=t.yMm-s.yMm;
+      const d=x*v-y*u;
+      if (!d) continue;
+      const r=((s.xMm-p.xMm)*v-(s.yMm-p.yMm)*u)/d;
+      roots=[{xMm:p.xMm+r*x,yMm:p.yMm+r*y}];
+    }
+    for(const h of roots) {
+      const m=order(p,q,h),n=order(s,t,h);
+      if (!(m>0 && m<1 && n>0 && n<1)) continue;
+      const point={...q,...location(h,grid)};
+      if ([p,q,s,t].some(k=>same(k,point,grid))) return;
+      cuts[0]![i]!.push({at:m,point});
+      cuts[1]![j]!.push({at:n,point});
+    }
+  }
+  return cuts;
+}
+
+/** 仅保留位于对方开窗内部的边。每个端点重新验算一次奇偶性。 */
+function interiorEdges(ring:Ring,other:Ring,cuts:Cut[][],pieces:Piece[]) {
+  const inside=(p:AllegroPt)=>ringContainsPin(other,mmToStore(p.xMm),mmToStore(p.yMm));
+  let keep=inside(ring[0]!);
+  if (keep===undefined) return false;
+  for(let i=1;i<ring.length;i++) {
+    let a=ring[i-1]!;
+    const edge=ring[i]!;
+    for(const {point:b} of cuts[i]!.sort((p,q)=>p.at-q.at)) {
+      if (keep) pieces.push({a,b,edge});
+      a=b;
+      keep=!keep;
+    }
+    if (keep!==inside(edge)) return false;
+    if (keep) pieces.push({a,b:edge,edge});
+  }
+  return true;
+}
+
+/** 每个顶点必须恰有两条边；原生圆孔与任意绕向的 VOID 可产生多个独立闭环。 */
+function joinPieces(pieces:Piece[],grid:number) {
+  const result:Ring[]=[];
+  const graph=new Map<string,Piece[]>();
+  const key=(p:XY)=>Math.round(p.xMm/grid)+"/"+Math.round(p.yMm/grid);
+  for(const e of pieces) {
+    if (key(e.a)===key(e.b)) return;
+    for(const p of [e.a,e.b]) {
+      const list=graph.get(key(p)) ?? [];
+      list.push(e);
+      graph.set(key(p),list);
+    }
+  }
+  if ([...graph.values()].some(list=>list.length!==2)) return;
+  const used=new Set<Piece>();
+  for(const start of pieces) {
+    if (used.has(start)) continue;
+    const loop:Ring=[];
+    let p=start.a;
+    do {
+      const e=graph.get(key(p))!.find(k=>!used.has(k));
+      if (!e) return;
+      used.add(e);
+      const reverse=key(p)===key(e.b);
+      p=reverse ? e.a : e.b;
+      loop.push({...e.edge,xMm:p.xMm,yMm:p.yMm,
+        clockwise:reverse && e.edge.isArc ? !e.edge.clockwise : e.edge.clockwise});
+    } while (key(p)!==key(start.a));
+    if (loop.length<2 || (loop.length===2 && !loop.some(p=>p.isArc))) return;
+    result.push([loop.at(-1)!,...loop]);
+  }
+  return result;
+}
+
+/** 在兄弟岛外环完全覆盖本孔的区域，实铜取并等价于两套 VOID 取交。 */
+function commonWindows(hole:Ring,owner:number,peers:Material[],grid:number) {
+  if (!(grid>0) || !peers.length) return;
+  const box=holeBounds(hole);
+  if (!box) return;
+  let answer:Ring[]|undefined;
+  const closed=(r:Ring)=>r.length>2 && r[0]!.xMm===r.at(-1)!.xMm && r[0]!.yMm===r.at(-1)!.yMm &&
+    r.every(p=>!p.widthMm);
+  if (!closed(hole)) return;
+  const center=diskKey(hole);
+  for(const m of peers) {
+    if (m.key===owner || !m.holeCount || !covers(m,box,-1,true)) continue;
+    const rings:Ring[]=[];
+    let crossed=false,ok=true;
+    for(let j=0;j<m.holeCount;j++) {
+      if (!intersects(box,m.excluded[j]!)) continue;
+      const other=m.windows[j]!;
+      if (!closed(other)) {ok=false;break;}
+      const cuts=mutualCuts(hole,other,grid);
+      const edges:Piece[]=[];
+      if (!cuts || !interiorEdges(hole,other,cuts[0]!,edges) || !interiorEdges(other,hole,cuts[1]!,edges)) {ok=false;break;}
+      const loops=joinPieces(edges,grid);
+      if (!loops) {ok=false;break;}
+      if (cuts[0]!.some(e=>e.length)) crossed=true;
+      rings.push(...loops);
+    }
+    // 同心圆之间没有交点。其余孔的外包与大圆相交时，仍要逐个验证真实边界。
+    const smaller=center && m.disks.get(center)?.some(d=>d.ring[0]!.radiusMm<hole[0]!.radiusMm);
+    if (!ok || (!crossed && !smaller) || !rings.length) continue;
+    if (answer) return;
+    answer=rings;
+  }
+  return answer;
 }
 
 export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
@@ -439,7 +561,9 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
       p.sourceOuter ??= p.pts;
       p.pts=contour;
     }
-    const normalized = p.holes.map(hole => {
+    // 同层同网的 ACTUAL 在共同覆盖区只保留双方共有的开窗。
+    const windows = p.holes.flatMap(hole=>commonWindows(hole,p.sourceKey!,dynamic,grid) ?? [hole]);
+    const normalized = windows.map(hole => {
       const result = intersectDisks(hole, p.sourceKey!, group);
       if (result !== hole) reduced++;
       return result;

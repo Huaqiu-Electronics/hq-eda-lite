@@ -158,7 +158,7 @@ function parseTracks(
   stackCopper?: readonly { altiumIndex: number }[] | null,
   /** Tracks6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
   maskModesByStreamIdx?: Map<number, number>,
-  origin?: { xAu: number; yAu: number; xMm: number; yMm: number } | null,
+  origin?: { gridNm?: number; xAu: number; yAu: number; xMm: number; yMm: number } | null,
   nativeGrid = false,
 ): void {
   if (!data.length) return;
@@ -197,16 +197,16 @@ function parseTracks(
     const plotTrack = cu >= 0 || multi || layer === 33 || layer === 34;
     // D01 先扣图纸原点，再与 D03 闪点共用相对毫米换算。
     const x1Mm = plotTrack && origin
-      ? auToMmFromOrigin(x1Au, origin.xAu, origin.xMm)
+      ? auToMmFromOrigin(x1Au, origin.xAu, origin.xMm, origin.gridNm)
       : plotTrack ? auToMmTrack(x1Au) : auToMm(x1Au);
     const y1Mm = plotTrack && origin
-      ? auToMmFromOrigin(y1Au, origin.yAu, origin.yMm)
+      ? auToMmFromOrigin(y1Au, origin.yAu, origin.yMm, origin.gridNm)
       : plotTrack ? auToMmTrack(y1Au) : auToMm(y1Au);
     const x2Mm = plotTrack && origin
-      ? auToMmFromOrigin(x2Au, origin.xAu, origin.xMm)
+      ? auToMmFromOrigin(x2Au, origin.xAu, origin.xMm, origin.gridNm)
       : plotTrack ? auToMmTrack(x2Au) : auToMm(x2Au);
     const y2Mm = plotTrack && origin
-      ? auToMmFromOrigin(y2Au, origin.yAu, origin.yMm)
+      ? auToMmFromOrigin(y2Au, origin.yAu, origin.yMm, origin.gridNm)
       : plotTrack ? auToMmTrack(y2Au) : auToMm(y2Au);
     if (cu >= 0 || multi) {
       const seg: AltiumSeg = {
@@ -292,7 +292,7 @@ function applyViaBinaryLayerSizes(
 }
 
 // 先解析孔心和孔径，层间几何共用同一个过孔对象。
-function parseVias(
+export function parseVias(
   data: Buffer,
   netNames: string[],
   vias: AltiumBoard["vias"],
@@ -352,11 +352,16 @@ function parseVias(
     // mode@102 / man@90；AD044 Manual+CSE → 开窗=size+2×CSE，勿套板规）。
     if (b.length >= 58) {
       via.solderExpMm = auToMm(rdI32(b, 54));
-      via.solderFromRule = b[66] !== 2;
+      // 单面盖油是逐面覆盖。另一面的开窗取该孔的 CSE，包括零值。
+      // 旧版仍保留全局 CSEV，转为 ASCII 时已展开成 Manual。
+      const sideOverride = via.tentTop !== via.tentBot;
+      via.solderFromRule = b[66] !== 2 && !sideOverride;
     }
-    // Vias6 316/321-byte layout: body[258] is the 0/1 FromHoleEdge flag.
-    // 308-byte records use this offset for other data (AD046: 40/67/242).
-    if (b.length >= 316 && b[258] === 1) via.solderFromHoleEdge = true;
+    // Vias6 偏移 254 为扩展块的字节数，首字段是孔边外扩布尔值。
+    // 同一记录长度可能使用不同布局。只解析有完整已知扩展块的记录。
+    const extra = b.length > 258 ? rd32(b, 254) : 0;
+    if ((extra === 33 || extra === 41 || extra === 42 || extra === 45) &&
+        extra <= b.length - 258 && b[258] === 1) via.solderFromHoleEdge = true;
     vias.push(via);
     pos += 5 + subLen;
   }
@@ -451,8 +456,9 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
   // 轨迹两端必须采用同一对原点，避免直线端点错位。
   // 原点与工程输出配置共同决定能否保留原始光圈精度。
-  const nativeGrid = boardProps.has("ORIGINX") && boardProps.has("ORIGINY")
-    && projectPlotSettings(absolute).gridNm > 0;
+  const gridNm = boardProps.has("ORIGINX") && boardProps.has("ORIGINY")
+    ? projectPlotSettings(absolute).gridNm : 0;
+  const nativeGrid = gridNm > 0;
   parseTracks(
     tracksData,
     netNames,
@@ -462,7 +468,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes,
     board.stack.copper,
     trackMaskModes,
-    altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm),
+    altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm, gridNm),
     nativeGrid,
   );
   parseVias(
@@ -619,7 +625,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   if (board.sheet.valid) {
     const sx = board.sheet.xMm;
     const sy = board.sheet.yMm;
-    const designOrigin = altiumOriginQuant(boardProps, sx, sy);
+    const designOrigin = altiumOriginQuant(boardProps, sx, sy, gridNm);
     // 阻焊与锡膏继承正式盘心，形状和长宽不改变坐标。
     alignAltiumPadCenters(board.pads, designOrigin);
     // 过孔各层共用同一中心，铜盘、孔与开窗同步定位。
