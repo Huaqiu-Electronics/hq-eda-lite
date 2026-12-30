@@ -18,6 +18,12 @@ export class StraightStroke {
     // 原矩形按负方向构建后 reverseRing，反向仍从 a + n 开始。退化情况交给通用路径。
     const body = [a.x + nx, a.y + ny, a.x - nx, a.y - ny,
       b.x - nx, b.y - ny, b.x + nx, b.y + ny].map(engineeringRound);
+    const start = this.disk(a, width), end = this.disk(b, width);
+    if (start && end) return [body, start, end];
+  }
+
+  disk(center: CurvePoint, width: number) {
+    if (width < 16) return;
     let offsets = this.caps.get(width);
     if (!offsets) {
       const sweep = 2 * Math.PI, count = engineeringArcCount(width, sweep, this.error);
@@ -31,16 +37,14 @@ export class StraightStroke {
       if (this.caps.size === 128) this.caps.delete(this.caps.keys().next().value!);
       this.caps.set(width, offsets);
     }
-    const result = [body];
-    for (const center of [a, b]) {
-      const cap: number[] = [];
-      for (let i = 0; i < offsets.length; i += 2)
-        cap.push(engineeringRound(center.x + offsets[i]), engineeringRound(center.y + offsets[i + 1]));
-      if (cap[0] !== cap[cap.length - 2] || cap[1] !== cap[cap.length - 1]) return;
-      cap.length -= 2;
-      result.push(cap);
-    }
-    return result;
+    const cap: number[] = [];
+    for (let i = 0; i < offsets.length; i += 2)
+      cap.push(engineeringRound(center.x + offsets[i]), engineeringRound(center.y + offsets[i + 1]));
+    if (cap[0] !== cap[cap.length - 2] || cap[1] !== cap[cap.length - 1]) return;
+    cap.length -= 2;
+    for (let j = 2; j < cap.length; j += 2)
+      if (cap[j] === cap[j - 2] && cap[j + 1] === cap[j - 1]) return;
+    return cap;
   }
 }
 
@@ -58,7 +62,8 @@ export function engineeringStroke(edge: CurveEdge, width: number, error = ENGINE
 }
 
 /** V5 EngStroke：解析扩宽段带、圆接头及独立端帽，然后一次求并。 */
-export function engineeringPathStroke(path: StrokePath, width: number, error = ENGINEERING_ERROR_DBU): CurveSet {
+export function engineeringPathStroke(path: StrokePath, width: number, error = ENGINEERING_ERROR_DBU,
+  output?: { caps: StraightStroke; paths: number[][] }): CurveSet {
   const math = new CurveMath(), parts: CurveSet = [];
   const trace = (center: CurvePoint, radius: number, angle: number, sweep: number, outside: boolean) => {
     const count = engineeringArcCount(radius, sweep, error);
@@ -75,7 +80,17 @@ export function engineeringPathStroke(path: StrokePath, width: number, error = E
     if (unique.length < 3) return;
     const outer = math.lines(unique);
     const area = signedDoubleArea(outer);
-    if (area) parts.push({ outer: area > 0n ? outer : math.reverseRing(outer), holes: [] });
+    if (!area) return;
+    if (!output) parts.push({ outer: area > 0n ? outer : math.reverseRing(outer), holes: [] });
+    else {
+      // 与 reverseRing 相同，负环反向后仍从原首点起步。
+      const xy = [unique[0].x, unique[0].y];
+      for (let i = 1; i < unique.length; i++) {
+        const p = unique[area > 0n ? i : unique.length - i];
+        xy.push(p.x, p.y);
+      }
+      output.paths.push(xy);
+    }
   };
   const line = (a: CurvePoint, b: CurvePoint, radius: number) => {
     const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
@@ -87,6 +102,8 @@ export function engineeringPathStroke(path: StrokePath, width: number, error = E
     return { x, y };
   };
   const disk = (point: CurvePoint, radius: number) => {
+    const cap = output?.caps.disk(point, radius);
+    if (cap) { output!.paths.push(cap); return; }
     if (radius > 0) polygon(trace(point, radius, 0, 2 * Math.PI, true));
   };
   const cap = (end: CurvePoint, normal: CurvePoint, kind: StrokePath["startCap"]) => {

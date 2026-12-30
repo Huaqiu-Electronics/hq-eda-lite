@@ -47,11 +47,11 @@ function ends(ring: CurveRing, radius: number) {
 }
 
 export function trimAltiumNecks(clip: ClipRegionBool, eroded: CurveSet, copper: CurveSet,
-  radius: number, anchors: CurveSet, meetsArea?: (ring: CurveRing) => boolean): CurveSet {
+  radius: number, anchors: CurveSet, meetsArea?: (ring: CurveRing) => boolean, anchorIndex?: BoxIndex): CurveSet {
   if (!copper.length || radius <= clip.curveError) return copper;
   const tips = eroded.flatMap(r => [r.outer, ...r.holes].flatMap(ring => ends(ring, radius)));
   if (!tips.length) return copper;
-  const roots = new BoxIndex(anchors.map(r => math.ringBox(r.outer)));
+  const roots = anchorIndex ?? new BoxIndex(anchors.map(r => math.ringBox(r.outer)));
   const cuts = tips.map(tip => {
     const { center, normal, depth } = tip;
     const len = Math.hypot(normal.x, normal.y), x = normal.x / len, y = normal.y / len;
@@ -90,7 +90,7 @@ export function trimAltiumNecks(clip: ClipRegionBool, eroded: CurveSet, copper: 
   for (const region of copper) for (const ring of [region.outer, ...region.holes]) {
     for (let first = 0; first < ring.length; first += 16) {
       const end = Math.min(first + 16, ring.length);
-      const bounds = math.ringBox(ring.slice(first, end));
+      const bounds = math.ringBox(ring, first, end);
       const hits = index.query(bounds);
       if (!hits.length) continue;
       for (let i = first; i < end; i++) {

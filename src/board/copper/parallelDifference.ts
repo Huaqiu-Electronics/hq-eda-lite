@@ -3,7 +3,7 @@ import { freemem } from "node:os";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import { ClipperRuntime } from "../../geometry/clipperRuntime";
 import type { CurveSet } from "../../geometry/curveTypes";
-import { packOffset, unpackOffset } from "./packedOffset";
+import { packOffset } from "./packedOffset";
 
 export async function differenceJob(data: Float64Array, error: number) {
   await ClipperRuntime.load();
@@ -44,7 +44,7 @@ export function startDifference(slots: Int32Array, clip: ClipRegionBool, base: C
         if (!value) return;
         for (const key of Object.keys(clip.profile) as (keyof typeof clip.profile)[])
           clip.profile[key] += value.profile[key];
-        return unpackOffset(value.result);
+        return value.result as Float64Array;
       } finally { close(); }
     };
   } catch {

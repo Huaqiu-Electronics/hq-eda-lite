@@ -94,6 +94,41 @@ export class ClipRegionBool {
     return this.execute("difference", left, right);
   }
 
+  /** 辅助线程的完整直线差集仅用于求交。按原始环序读取，不展开成逐边对象。 */
+  intersectionTarget(data: Float64Array) {
+    const right: IntegerPath[] = [];
+    let count = 0;
+    for (let i = 0; i < data.length;) {
+      count++;
+      const holes = data[i++];
+      for (let h = 0; h <= holes; h++) {
+        const end = i + 1 + 2 * data[i];
+        const ring = data.subarray(i + 1, end);
+        i = end;
+        if (ring.length < 6) throw new Error("geom.clip_too_small");
+        // 与 clean 一样检查坐标和重复点。只对干净环直接复用缓冲区。
+        let clean = true;
+        for (let j = 0, k = ring.length - 2; j < ring.length; k = j, j += 2) {
+          const x = ring[j], y = ring[j + 1];
+          if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) clean = false;
+          if (Math.abs(x) > 0x7fffffff || Math.abs(y) > 0x7fffffff) throw new Error("geom.clip_coordinate");
+          if (x === ring[k] && y === ring[k + 1]) clean = false;
+        }
+        if (!clean) {
+          const points = [];
+          for (let j = 0; j < ring.length; j += 2) points.push({ x: ring[j], y: ring[j + 1] });
+          right.push(this.ring(this.math.lines(points), h === 0));
+        } else if (this.positive(ring) === (h === 0)) right.push(ring);
+        else {
+          const reverse: number[] = [];
+          for (let j = ring.length - 2; j >= 0; j -= 2) reverse.push(ring[j], ring[j + 1]);
+          right.push(reverse);
+        }
+      }
+    }
+    return { count, intersect: (left: CurveSet) => this.execute("intersection", this.rings(left), right) };
+  }
+
   private straight?: StraightStroke;
   /** 中心线圆头描边；输入和半径均使用 DBU。 */
   stroke(edge: CurveEdge, radius: number): CurveSet {
@@ -108,7 +143,11 @@ export class ClipRegionBool {
       throw new Error("geom.clip_radius");
     if (path.edges.length === 1 && !path.closed && path.startCap === "round" && path.endCap === "round")
       return this.stroke(path.edges[0], radius);
-    return this.run("union", engineeringPathStroke(path, radius, this.curveError));
+    const paths: number[][] = [];
+    engineeringPathStroke(path, radius, this.curveError, {
+      caps: this.straight ??= new StraightStroke(this.curveError), paths,
+    });
+    return this.execute("union", paths, []);
   }
 
   private offsetSource?: { input: CurveSet; normalized?: CurveSet; path?: Paths64 };
@@ -254,8 +293,10 @@ export class ClipRegionBool {
   private execute(op: Exclude<CurveOp, "positive">, left: IntegerPath[], right: IntegerPath[]): CurveSet {
     if (op === "intersection" && (!left.length || !right.length)) return [];
     const coordinates = (sum: number, ring: IntegerPath) => sum + ring.length;
+    // 单岛与中等数量障碍求差通常只剩少量环。直接建原生树，避免先求路径后整次重算。
+    const threshold = op === "difference" && left.length === 1 && right.length >= 512 ? 220000 : 50000;
     const indexed = left.length + right.length >= 128 &&
-      left.reduce(coordinates, 0) + right.reduce(coordinates, 0) >= 2 * 50000;
+      left.reduce(coordinates, 0) + right.reduce(coordinates, 0) >= 2 * threshold;
     const subject = this.paths(left);
     let clip: Paths64 | undefined;
     try {
@@ -322,7 +363,7 @@ export class ClipRegionBool {
   private words = new Int32Array(0);
   private makePath(ring: IntegerPath): Path64 {
     const m = ClipperRuntime.get();
-    if (!littleEndian || ring.length > 262144 || ring.length % 2) return m.MakePath64(Array.from(ring));
+    if (!littleEndian || ring.length > 2097152 || ring.length % 2) return m.MakePath64(Array.from(ring));
     const length = ring.length * 3;
     if (this.words.length < length) this.words = new Int32Array(Math.max(1024, 2 ** Math.ceil(Math.log2(length))));
     const words = this.words;
@@ -371,7 +412,11 @@ export class ClipRegionBool {
   private rings(set: CurveSet): number[][] {
     const hit = this.inputCache?.sets.get(set);
     if (hit) { this.profile.input_set_hits++; return hit; }
-    const result = set.flatMap(({ outer, holes }) => [this.ring(outer, true), ...holes.map(hole => this.ring(hole, false))]);
+    const result: number[][] = [];
+    for (const { outer, holes } of set) {
+      result.push(this.ring(outer, true));
+      for (const hole of holes) result.push(this.ring(hole, false));
+    }
     this.inputCache?.sets.set(set, result);
     return result;
   }
@@ -427,30 +472,23 @@ export class ClipRegionBool {
     return result;
   }
 
-  // 以首点为原点作三角剖分。任一乘积或部分和超出精确整数范围时，
-  // 从头用 BigInt 计算，避免大坐标或细长环发生方向误判。
-  private positive(points: number[]): boolean {
-    let sum = 0;
+  // 以首点为原点作三角剖分，按短边向量计算，溢出前分段精确累加。
+  private positive(points: IntegerPath): boolean {
+    let sum = 0, high = 0n;
     for (let i = 4; i < points.length; i += 2) {
-      const p = (points[i - 2] - points[0]) * (points[i + 1] - points[1]);
-      const q = (points[i - 1] - points[1]) * (points[i] - points[0]);
+      const x = points[i - 2], y = points[i - 1];
+      const p = (x - points[0]) * (points[i + 1] - y);
+      const q = (y - points[1]) * (points[i] - x);
       const term = p - q;
+      if (!Number.isSafeInteger(p) || !Number.isSafeInteger(q) || !Number.isSafeInteger(term)) {
+        high += BigInt(x - points[0]) * BigInt(points[i + 1] - y)
+          - BigInt(y - points[1]) * BigInt(points[i] - x);
+        continue;
+      }
+      if (!Number.isSafeInteger(sum + term)) { high += BigInt(sum); sum = 0; }
       sum += term;
-      if (!Number.isSafeInteger(p) || !Number.isSafeInteger(q) ||
-          !Number.isSafeInteger(term) || !Number.isSafeInteger(sum)) return this.positiveBig(points);
     }
-    return sum > 0;
-  }
-
-  private positiveBig(points: number[]): boolean {
-    // 相邻边共用顶点，只做一次整数转换；包含末点回到首点的闭合边。
-    let area = 0n, ax = BigInt(points[points.length - 2]), ay = BigInt(points[points.length - 1]);
-    for (let i = 0; i < points.length; i += 2) {
-      const bx = BigInt(points[i]), by = BigInt(points[i + 1]);
-      area += ax * by - bx * ay;
-      ax = bx; ay = by;
-    }
-    return area > 0n;
+    return high === 0n ? sum > 0 : high + BigInt(sum) > 0n;
   }
 
   private convertRing(ring: CurveRing, outer: boolean): number[] {

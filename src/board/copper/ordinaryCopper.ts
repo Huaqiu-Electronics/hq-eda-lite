@@ -5,16 +5,19 @@ import { RegionDifference } from "../../geometry/regionDifference";
 import { RingRestore } from "../../geometry/ringRestore";
 import { CurveMath } from "../../geometry/curveMath";
 import { LocalMaterial } from "../../geometry/localMaterial";
+import type { BoxIndex } from "../../geometry/boxIndex";
 import { trimAltiumNecks } from "./altiumNecks";
 import { startDifference } from "./parallelDifference";
 import { roundSharp } from "./corners";
 
 /** 同次计算固定准备域；几何同步只读借用，不保存上轮恢复后的铜作为输入。 */
 export type OrdinaryDomain = {
+  frozenLayer?: boolean;
   sharpRadius?: number; nominalIsolation?: CurveSet;
   safe: CurveSet; eroded: CurveSet; blockers: CurveSet; openedBlockers: CurveSet;
   thermalOpenings: CurveSet; narrowSource: CurveSet; radius: number; guard: number;
   neckAnchors?: CurveSet;
+  anchorIndex?: BoxIndex;
   cacheRecovery?: boolean;
   meetsArea?: (ring: CurveRing) => boolean;
 };
@@ -69,7 +72,9 @@ export class OrdinaryCopper {
     }
     // 整批展开成功才登记，异常不能留下部分更新的来源账本。
     const additions = objects.map(source => {
-      const object = structuredClone(source), gap = object.clearance + this.fixed.guard;
+      // 层任务独占冻结快照。独立调用仍需防止调用方随后修改原始接触对象。
+      const object = this.fixed.frozenLayer ? source : structuredClone(source);
+      const gap = object.clearance + this.fixed.guard;
       // 同一来源三种半径独立展开，仅复用偏移前的规范化输入。
       if (object.trackPath) {
         const path = object.trackPath;
@@ -176,22 +181,24 @@ export class OrdinaryCopper {
     const blocked = this.sources.flatMap(s => s.blocked);
     const phase = complete ? "publish_" : "prepare_";
     // 只并行完整发布。固定障碍和所有轮次新增的 Full 避让按原序一起提交，不分段求差。
-    const take = helpers && complete && d.radius && d.blockers.length >= 2000 &&
-      d.blockers.reduce((n, r) => n + r.outer.length + r.holes.reduce((m, h) => m + h.length, 0), 0) >= 300000
+    const take = helpers && complete && d.radius && !d.narrowSource.length && d.blockers.length >= 2000 &&
+      d.blockers.reduce((n, r) => n + r.outer.length + r.holes.reduce((m, h) => m + h.length, 0), 0) >= 140000
       ? startDifference(helpers, this.clip, d.safe, blocked.length ? d.blockers.concat(blocked) : d.blockers) : undefined;
     let opening: ReturnType<OrdinaryCopper["openMaterial"]> | undefined, failure: unknown;
     if (take) {
       try { opening = this.openMaterial(complete, phase); }
       catch (error) { failure = error; }
     }
+    let packed: ReturnType<ClipRegionBool["intersectionTarget"]> | undefined;
     const safe = this.measure(phase + "safe_ms", () => {
       const result = take?.();
-      if (result) { this.parallelHits++; return result; }
+      if (result) { this.parallelHits++; packed = this.clip.intersectionTarget(result); return []; }
       return complete ? this.publishDifference(this.safeParts, d.safe, d.blockers, blocked)
         : this.safeParts.material(blocked);
     });
-    if (complete) this.publication = { safe_regions: safe.length, eroded_regions: 0, restored_regions: 0, output_regions: 0 };
-    if (!safe.length) return safe;
+    const safeCount = packed?.count ?? safe.length;
+    if (complete) this.publication = { safe_regions: safeCount, eroded_regions: 0, restored_regions: 0, output_regions: 0 };
+    if (!safeCount) return [];
     if (!d.radius) {
       const output = this.measure(phase + "thermal_ms", () => this.clip.run("difference", safe, d.thermalOpenings));
       if (complete) this.publication = { safe_regions: safe.length, eroded_regions: safe.length,
@@ -201,17 +208,18 @@ export class OrdinaryCopper {
     // 安全域为空时沿用串行路径的提前返回。否则继续传播内缩或恢复错误。
     if (take && !opening) throw failure;
     const { eroded, restored } = opening ?? this.openMaterial(complete, phase);
-    let output = this.measure(phase + "intersection_ms", () => this.clip.run("intersection", restored, safe));
+    let output = this.measure(phase + "intersection_ms", () => packed
+      ? packed.intersect(restored) : this.clip.run("intersection", restored, safe));
     // 局部预筛仍使用恢复域上界。每次完整发布时修剪，随后执行原有的同网连接审核。
     if (complete && d.neckAnchors) output = this.measure("neck_trim_ms", () =>
-      trimAltiumNecks(this.clip, eroded, output, d.radius, d.neckAnchors, d.meetsArea));
+      trimAltiumNecks(this.clip, eroded, output, d.radius, d.neckAnchors, d.meetsArea, d.anchorIndex));
     // KiCad 已有填充证明整个小 BASE 是有意材料；只豁免该分量自身的开运算，仍服从所有实际障碍和热隔离。
     if (d.narrowSource.length) {
       let retained = this.clip.run("intersection", safe, d.narrowSource);
       if (d.thermalOpenings.length) retained = this.clip.run("difference", retained, d.thermalOpenings);
       if (retained.length) output = this.clip.run("union", output, retained);
     }
-    if (complete) this.publication = { safe_regions: safe.length, eroded_regions: eroded.length,
+    if (complete) this.publication = { safe_regions: safeCount, eroded_regions: eroded.length,
       restored_regions: restored.length, output_regions: output.length };
     return output;
   }

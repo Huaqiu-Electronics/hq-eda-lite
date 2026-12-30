@@ -1,4 +1,5 @@
 import { Worker, parentPort } from "node:worker_threads";
+import { freemem } from "node:os";
 import { packOffset, unpackOffset } from "../../board/copper/packedOffset";
 import { ClipperRuntime } from "../../geometry/clipperRuntime";
 import { CLIP_CHORD_DBU, CLIP_CLEAR_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
@@ -7,6 +8,75 @@ import type { CurveBox, CurveSet } from "../../geometry/curveTypes";
 import { BoxIndex } from "../../geometry/boxIndex";
 import { CurveMath } from "../../geometry/curveMath";
 import { CopperFillSvc, type CopperPrepared } from "./fillService";
+
+export function warmTail(sources: CopperPrepared[]) {
+  const last = sources.at(-1)!;
+  new CopperNativeRun().warmStatic(last.plan);
+}
+
+// 未拆分的大层也可在上游计算期间展开末区的走线。只传原始走线和精确半径，
+// 按来源下标绑定回本层对象。任何未完成的值均由正常计算补齐。
+export async function trackJob(tracks: CopperPlan["tracks"], width: number) {
+  await ClipperRuntime.load();
+  const clip = new ClipRegionBool();
+  const extra = width ? Math.max(1, Math.floor(width / 2)) : 0;
+  const data = new Float64Array(2 * 1024 * 1024);
+  let n = 0;
+  for (const t of tracks) {
+    const radius = t.radius + clip.constructionGuard;
+    for (const d of extra ? [radius, radius + extra] : [radius]) {
+      const curves = t.path ? clip.strokePath(t.path, d) : clip.stroke(t.edge, d);
+      const packed = packOffset(curves, (data.length - n - 2) * 8);
+      if (!packed) return data.subarray(0, n);
+      data[n++] = d;
+      data[n++] = packed.length;
+      data.set(packed, n);
+      n += packed.length;
+    }
+  }
+  return data.subarray(0, n);
+}
+
+function stageTracks(layer: CopperPrepared[], helpers: Int32Array) {
+  const target = layer.at(-1)!;
+  const { tracks, minWidth } = target.plan;
+  if (layer.length < 6 || target.higher.length < 5 || tracks.length < 2000 ||
+      !target.rules.mode || target.plan.thermals?.length || freemem() < 6 * 1024 ** 3) return;
+  const n = Atomics.load(helpers, 0);
+  if (n < 2 || Atomics.compareExchange(helpers, 0, n, n - 1) !== n) return;
+  let worker: Worker;
+  const work = new Promise<Float64Array | undefined>(resolve => {
+    worker = new Worker(`
+      const {workerData:w, parentPort}=require("node:worker_threads");
+      if (w.file.endsWith(".ts")) require("tsx/cjs");
+      require(w.file).trackJob(w.tracks,w.minWidth).then(data=>parentPort.postMessage(data,[data.buffer]));`,
+      { eval: true, workerData: { file: __filename, tracks, minWidth } });
+    worker.once("message", resolve);
+    worker.once("error", () => resolve(undefined));
+    worker.once("exit", () => resolve(undefined));
+  }).catch(() => undefined).finally(() => Atomics.add(helpers, 0, 1));
+  return {
+    target,
+    close: () => void worker?.terminate(),
+    ready: work.then(data => {
+      if (!data) return;
+      const offsets: NonNullable<CopperPlan["staticOffsets"]> = new WeakMap();
+      let i = 0;
+      for (const track of tracks) {
+        if (i === data.length) break;
+        const values = new Map<number, CurveSet>();
+        for (let j = 0; j < (minWidth ? 2 : 1) && i < data.length; j++) {
+          const radius = data[i++], size = data[i++];
+          values.set(radius, unpackOffset(data.subarray(i, i + size)));
+          i += size;
+        }
+        offsets.set(track, values);
+      }
+      // 相同身份的只读走线还可供较早的铜区使用，半径不匹配时仍走正常展开。
+      for (const { plan } of layer) plan.staticOffsets = offsets;
+    }),
+  };
+}
 
 export function consumerBands(sources: CopperPrepared[]) {
   // 偏移缓存供整层复用，必须包含所有消费同一高区的 BASE。热桥许可可能越出 BASE。
@@ -43,10 +113,14 @@ export async function computeCopperLayer(sources: CopperPrepared[], existing: Ma
   new CopperNativeRun().indexLayer(layer.map(source => source.plan));
   const results: { id: string; output: ReturnType<CopperFillSvc["fill"]> }[] = [];
   const seen = new Set<CurveSet>(), helper = new OffsetWorker();
+  const staged = helpers && !upstream && !exportOffsets && layer.length ? stageTracks(layer, helpers) : undefined;
   try {
+    if (helpers && Atomics.load(helpers, 0) && freemem() >= 6 * 1024 ** 3 &&
+        layer.length >= 6 && layer.some(s => s.higher.length && s.plan.obstacles.length >= 2000)) helper.start();
     for (const source of layer) {
       try {
         if (helpers) await prepareHigher(source, completed, existing, seen, helpers, helper);
+        if (staged?.target === source) await staged.ready;
         const output = service.fill(source, completed);
         delete source.plan.preparedHigher;
         completed.set(source.id, output.curves);
@@ -58,7 +132,7 @@ export async function computeCopperLayer(sources: CopperPrepared[], existing: Ma
         throw error;
       }
     }
-  } finally { helper.close(); }
+  } finally { helper.close(); staged?.close(); }
   return results;
 }
 
@@ -66,14 +140,22 @@ export async function computeCopperLayer(sources: CopperPrepared[], existing: Ma
 class OffsetWorker {
   private worker?: Worker;
   close() { void this.worker?.terminate(); }
-  grow(input: CurveSet, delta: number) {
-    const data = packOffset(input, Infinity)!;
-    const worker = this.worker ??= new Worker(`
-      const {workerData:file, parentPort}=require("node:worker_threads");
+  start() {
+    if (this.worker) return this.worker;
+    const worker = this.worker = new Worker(`
+      const {workerData:{file,runtime}, parentPort}=require("node:worker_threads");
       if (file.endsWith(".ts")) require("tsx/cjs");
       const {growJob}=require(file);
+      require(runtime).ClipperRuntime.load().catch(()=>{});
       parentPort.on("message", job => growJob(job).catch(error => {throw error}));`,
-      { eval: true, workerData: __filename });
+      { eval: true, workerData: { file: __filename, runtime: require.resolve("../../geometry/clipperRuntime") } });
+    worker.on("error", () => { if (this.worker === worker) this.worker = undefined; });
+    worker.on("exit", () => { if (this.worker === worker) this.worker = undefined; });
+    return worker;
+  }
+  grow(input: CurveSet, delta: number) {
+    const data = packOffset(input, Infinity)!;
+    const worker = this.start();
     return new Promise<Float64Array>((resolve, reject) => {
       const exited = () => reject(new Error("copper.offset_worker_exit"));
       worker.once("exit", exited);

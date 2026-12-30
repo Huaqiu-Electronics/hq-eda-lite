@@ -64,7 +64,11 @@ export class RegionDifference {
     this.values = source.map(() => []);
     this.cuts = source.map(() => undefined);
     this.consumed = source.map(() => 0);
-    this.fixedParts = source.map(region => this.local.near(fixed, [region]));
+    // 单岛只查询一次。顺序遍历和 near 的闭包围盒判断相同，无需为整板障碍建树再排序。
+    if (source.length === 1) {
+      const bounds = this.math.ringBox(source[0].outer);
+      this.fixedParts = [fixed.filter(r => this.math.overlap(bounds, this.math.ringBox(r.outer)))];
+    } else this.fixedParts = source.map(region => this.local.near(fixed, [region]));
     this.exactInput = source.length === 1 && this.fixedParts[0].length === fixed.length
       && fixed.every((region, i) => region === this.fixedParts[0][i]);
     source.forEach((_, i) => this.dirty.add(i));

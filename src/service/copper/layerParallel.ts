@@ -28,13 +28,23 @@ function acquire() {
   }
   const code = `const {parentPort,workerData}=require('node:worker_threads');
     if (workerData.module.endsWith('.ts')) require('tsx/cjs');
-    parentPort.on('message', async ({sources, existing, helpers, bands, upstream, offsets}) => {
+    const {computeCopperLayer,warmTail}=require(workerData.module);
+    const {packOffset}=require(workerData.codec);
+    const {ClipperRuntime}=require(workerData.runtime);
+    ClipperRuntime.load().catch(()=>{});
+    let staged;
+    parentPort.on('message', async ({sources, existing, helpers, bands, upstream, offsets, warm}) => {
       const loaded = performance.now();
       try {
-        const {computeCopperLayer}=require(workerData.module);
-        const {packOffset}=require(workerData.codec);
-        await require(workerData.runtime).ClipperRuntime.load();
+        await ClipperRuntime.load();
         const start = performance.now();
+        if (warm) {
+          warmTail(sources);
+          staged = sources;
+          parentPort.postMessage({ok:true});
+          return;
+        }
+        if (!sources) { sources = staged; staged = undefined; }
         const exchange = bands && !upstream ? {remaining: 8 * 1024 * 1024, data: new Map()} : undefined;
         const result = await computeCopperLayer(sources,existing,helpers,bands,upstream,offsets,exchange);
         const buffers = [];
@@ -50,7 +60,9 @@ function acquire() {
         parentPort.postMessage({ok:false,message:String(error && error.message || error),status:error && error.status});
       }
     });`;
-  const worker = new Worker(code, { eval: true, workerData: { module: require.resolve("./layerCompute"),
+  const worker = new Worker(code, { eval: true,
+    resourceLimits: freemem() > 6 * 1024 ** 3 ? { maxYoungGenerationSizeMb: 96 } : undefined,
+    workerData: { module: require.resolve("./layerCompute"),
     codec: require.resolve("../../board/copper/packedOffset"), runtime: require.resolve("../../geometry/clipperRuntime") } });
   worker.on("exit", () => discard(worker));
   worker.on("error", () => discard(worker));
@@ -171,11 +183,28 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
   // 多个大面积内电层串行消费高区。先发这类任务，避免等待外层走线和对象快照传输。
   const plane = (layer: CopperPrepared[]) => layer.length >= 4 &&
     layer.every(s => !s.plan.tracks.length) && layer.some(s => s.plan.obstacles.length >= 2000);
-  layers.sort((a, b) => Number(plane(b)) - Number(plane(a)));
+  // 同层优先级不变。重走线层先发送，避免末尾只剩一个大任务。
+  const cost = (layer: CopperPrepared[]) => {
+    let tracks = 0, obstacles = 0;
+    for (const { plan } of layer) {
+      tracks = Math.max(tracks, plan.tracks.length);
+      obstacles = Math.max(obstacles, plan.obstacles.length);
+    }
+    return tracks * 2 + obstacles + Math.min(layer.length, 12) * 500;
+  };
+  layers.sort((a, b) => Number(plane(b)) - Number(plane(a)) || cost(b) - cost(a));
   const splits = new Map<CopperPrepared[], NonNullable<ReturnType<typeof splitPrefix>>>();
   if (spare && freemem() >= 4 * 1024 ** 3) for (const layer of layers) {
     const split = splitPrefix(layer, spare + 1);
     if (split) { splits.set(layer, split); spare -= split.prefix.length - 1; if (!spare) break; }
+  }
+  // 包含最多上游依赖的分支先启动。轻分支和预热稍后发送。
+  const dependencies = (part: CopperPrepared[]) => Math.max(...part.map(s => s.higher.length));
+  for (const split of splits.values()) split.prefix.sort((a, b) => dependencies(b) - dependencies(a));
+  if (splits.size) {
+    const rank = (layer: CopperPrepared[]) => splits.has(layer) ? 1 :
+      layer.length >= 12 && layer.some(s => s.plan.tracks.length >= 2000) ? 2 : 0;
+    layers.sort((a, b) => rank(b) - rank(a));
   }
   const workers = new Set<Worker>();
   let next = 0;
@@ -184,13 +213,39 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
   const parallel = layers.length + [...splits.values()].reduce((n, split) => n + split.prefix.length - 1, 0);
   helpers[0] = Math.min(8, Math.max(0, availableParallelism() - Math.min(MAX_PARALLEL_LAYERS, parallel)));
   const batchStart = performance.now();
-  const run = (layer: CopperPrepared[], bands?: ReturnType<typeof consumerBands>,
-    offsets?: Map<string, Map<number, Float64Array>>, upstream?: Map<string, Float64Array>,
-    inputs = existing) => new Promise<LayerOutput>((resolve, reject) => {
-    const sources = workerSources(layer);
-    const sent = performance.now();
+  // 大型汇合区提前传一次。它只在专用线程中读取自己的冻结图元，等待分支完成后再接收 ACTUAL。
+  const warm = async (tail: CopperPrepared[]) => {
+    const last = tail.at(-1);
+    if (!last || !last.rules.mode || last.plan.tracks.length < 2000 || last.plan.thermals?.length ||
+        freemem() < 6 * 1024 ** 3) return;
+    const free = Atomics.load(helpers, 0);
+    if (!free || Atomics.compareExchange(helpers, 0, free, free - 1) !== free) return;
     const worker = acquire();
     workers.add(worker);
+    try {
+      const ready = await new Promise<boolean>(resolve => {
+        const failed = () => resolve(false);
+        worker.once("exit", failed);
+        worker.once("error", failed);
+        worker.once("message", value => {
+          worker.off("exit", failed);
+          worker.off("error", failed);
+          resolve(value.ok);
+        });
+        worker.postMessage({ warm: true, sources: workerSources(tail) });
+      });
+      if (ready) return worker;
+      workers.delete(worker);
+      void worker.terminate();
+    } finally { Atomics.add(helpers, 0, 1); }
+  };
+  const run = (layer: CopperPrepared[], bands?: ReturnType<typeof consumerBands>,
+    offsets?: Map<string, Map<number, Float64Array>>, upstream?: Map<string, Float64Array>,
+    inputs = existing, staged?: Worker) => new Promise<LayerOutput>((resolve, reject) => {
+    const worker = staged ?? acquire();
+    workers.add(worker);
+    const sources = staged ? undefined : workerSources(layer);
+    const sent = performance.now();
     const failed = (code: number) => reject(new Error("copper.worker_exit: " + code));
     worker.once("error", reject);
     worker.once("exit", failed);
@@ -227,7 +282,17 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
     const split = splits.get(layer);
     if (!split) return run(layer);
     const offsets = new Map<string, Map<number, Float64Array>>();
-    const rows = (await Promise.all(split.prefix.map(part => run(part, split.bands, offsets)))).flat();
+    const [parts, staged] = await Promise.all([
+      Promise.all(split.prefix.map(async (part, i) => {
+        if (i) await Promise.resolve();
+        return run(part, split.bands, offsets);
+      })), Promise.resolve().then(() => warm(split.tail)),
+    ]);
+    const rows = parts.flat();
+    const fallback = () => {
+      if (staged) { workers.delete(staged); void staged.terminate(); }
+      return run(layer);
+    };
     const upstream = new Map<string, Float64Array>();
     let inputs = existing;
     for (const { id, output } of rows) {
@@ -235,17 +300,17 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
       // 禁止绑定默认精度的缓存。分组若曾裁减依赖，仍回退原整层计算。
       if ("chord_error_dbu" in output.report && output.report.chord_error_dbu !== CLIP_CHORD_DBU) {
         if (split.prefix.some(part => part.some(s => !layer.includes(s))) ||
-            split.tail.some(s => !layer.includes(s))) return run(layer);
+            split.tail.some(s => !layer.includes(s))) return fallback();
         if (inputs === existing) inputs = new Map(existing);
         inputs.set(id, output.curves);
         offsets.delete(id);
         continue;
       }
       const data = packOffset(output.curves, Infinity);
-      if (!data) return run(layer);
+      if (!data) return fallback();
       upstream.set(id, data);
     }
-    return split.tail.length ? rows.concat(await run(split.tail, split.bands, offsets, upstream, inputs)) : rows;
+    return split.tail.length ? rows.concat(await run(split.tail, split.bands, offsets, upstream, inputs, staged)) : rows;
   };
   try {
     await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_LAYERS, layers.length) }, async () => {
