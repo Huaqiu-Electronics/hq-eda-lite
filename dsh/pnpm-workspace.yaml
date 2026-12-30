@@ -7,4 +7,4 @@ allowBuilds:
   esbuild: true
   '@scarf/scarf': false
 minimumReleaseAgeExclude:
-  - '@huaqiu/js-gerbv@0.2.22 || 0.2.25'
+  - '@huaqiu/js-gerbv@0.2.22 || 0.2.25 || 0.2.37'
