@@ -45,6 +45,7 @@ import { DrcSettingsService } from "../service/drc/DrcSettingsService";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
 import { CopperBatch } from "../service/copper/batch";
 import { computeCopperLayers } from "../service/copper/layerParallel";
+import { VERSION } from "./version";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -164,7 +165,6 @@ import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch, convertKicadSymToHqsch
 import { convertAltiumPcbToHqpcbx, convertAltiumSchToHqsch } from "../altium";
 import { convertAllegroBrdToHqpcbx } from "../allegro";
 
-const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
 const DEFAULT_PORT = 18760;
 

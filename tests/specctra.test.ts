@@ -91,8 +91,23 @@ test("DSN 支持草稿下载、路径导出，发布包接口和运行时一致"
   const { dir, file, sessions, session, post, base } = await setup(t);
   const live = await (await fetch(base + "/openapi.json")).json();
   const saved = JSON.parse(fs.readFileSync(path.join(__dirname, "../openapi.json"), "utf8"));
-  for (const route of ["/api/pcb/dsn", "/api/pcb/import/ses"])
+  const version = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8")).version;
+  assert.equal(live.info.version, version);
+  assert.equal(saved.info.version, version);
+  const ids = new Set<string>();
+  for (const route of ["/api/pcb/dsn", "/api/pcb/export/dsn", "/api/pcb/import/ses"]) {
     assert.deepEqual(live.paths[route], saved.paths[route]);
+    for (const method of route.endsWith("/dsn") ? ["get", "post"] : ["post"]) {
+      const op = live.paths[route][method];
+      assert.ok(op.responses["500"].content["application/json"].schema.required.includes("error"));
+      assert.ok(op.operationId && !ids.has(op.operationId));
+      ids.add(op.operationId);
+    }
+  }
+  // Make file creation fail deterministically, even when running as root.
+  const failure = await post("/api/pcb/export/dsn", { path: file, out: path.join(file, "bad.dsn") }, 500);
+  assert.equal(failure.ok, false);
+  assert.equal(typeof failure.error, "string");
   sessions.documents.edit(file, board => { board.rows("component_instance")[0].x_mm = "12500000"; });
   const res = await fetch(base + "/api/pcb/dsn?session=" + session);
   assert.equal(res.status, 200);
@@ -146,4 +161,44 @@ test("SES 在一个事务中追加走线和过孔，可整批撤销、重做、�
   const reopened = new BoardEdit(fs.readFileSync(file, "utf8"));
   for (const name of ["trace_path", "trace_segment", "object_node", "via", "padstack_def", "drill_geometry"])
     assert.deepEqual(reopened.rows(name), board.rows(name));
+});
+
+test("HTTP SES 大字体工程可编辑、撤销、重做、保存及重开，BLOB 字节和原始拼写不变", async t => {
+  const { file, sessions, session, post, base } = await setup(t);
+  // A deterministic multi-MiB payload without redistributing a real font.
+  const font = Buffer.alloc(6 * 1024 * 1024 + 7);
+  for (let i = 0; i < font.length; i++) font[i] = i & 255;
+  const line = "1|Test|Test|ttf||0|0|400|0|\\b" + font.toString("base64") + " ";
+  const original = sample.replace("end:project_font", line + "\nend:project_font");
+  fs.writeFileSync(file, original);
+  const checkFont = () => sessions.documents.readDatabase(file, db => {
+    const bytes = db.prepare("SELECT data_blob FROM project_font WHERE id = 1").get()!.data_blob;
+    assert.ok(bytes instanceof Uint8Array && font.equals(bytes));
+  });
+  const before = new BoardEdit(sample).rows("trace_segment").length;
+  const result = await post("/api/pcb/import/ses", { session, text: ses });
+  assert.equal(result.segmentCount, 4);
+  checkFont();
+  assert.ok(fs.readFileSync(file, "utf8") === original);
+  const action = (op: string) => post("/api/session/" + session + "/" + op, {});
+  await action("undo");
+  checkFont();
+  assert.ok(sessions.documents.get(file)!.database.exportText() === original);
+  await action("redo");
+  checkFont();
+  const download = await fetch(base + "/api/pcb/export/dsn?session=" + session);
+  assert.equal(download.status, 200);
+  assert.match(await download.text(), /\(place R1 /);
+  await action("save");
+  sessions.close(session, "test");
+  sessions.documents.discard(file);
+  assert.ok(fs.readFileSync(file, "utf8").includes(line + "\n"));
+  const next = sessions.create(file, {}).id;
+  checkFont();
+  sessions.documents.readDatabase(file, db => {
+    assert.equal(Number(db.prepare("SELECT count(*) AS n FROM trace_segment").get()!.n), before + 4);
+  });
+  const reopened = await fetch(base + "/api/pcb/dsn?session=" + next);
+  assert.equal(reopened.status, 200);
+  await reopened.text();
 });

@@ -6,10 +6,14 @@ const json = (schema: object) => ({ "application/json": { schema } });
 const errors = {
   "400": { description: "参数、板框、器件、SES 几何或导体层无效" },
   "404": { description: "会话或文件不存在" },
+  "500": { description: "服务器读写文件或处理工程时发生内部错误", content: json({
+    type: "object", required: ["ok", "error"],
+    properties: { ok: { type: "boolean", enum: [false] }, error: { type: "string" } },
+  }) },
 };
 const dsn = {
   tags: ["pcb"], summary: "导出 Specctra DSN",
-  description: "用 session 导出当前草稿或用 path 导出磁盘工程。按 PCB_V5 的双面模型导出板框、已放置器件、引脚和网络，不含已有布线。别名 /api/pcb/export/dsn。",
+  description: "用 session 导出当前草稿或用 path 导出磁盘工程。按 PCB_V5 的双面模型导出板框、已放置器件、引脚和网络，不含已有布线。/api/pcb/dsn 和 /api/pcb/export/dsn 等效。",
   responses: {
     "200": { description: "UTF-8 DSN 文件，指定 out 时返回写盘结果", content: {
       "text/plain": { schema: { type: "string" } },
@@ -23,14 +27,18 @@ const dsn = {
 const count = { type: "integer", minimum: 0 };
 const file = { type: "string", description: "服务端 .ses 文件路径" };
 
-// POST 支持 URL 中的会话，保持和走线编辑接口相同的调用方式。
-export const specctraPaths = {
-  "/api/pcb/dsn": {
-    get: { ...dsn, operationId: "export_dsn",
-      parameters: Object.entries({ session, path, out }).map(([name, schema]) => ({ name, in: "query", schema })) },
-    post: { ...dsn, operationId: "export_dsn_post",
+function dsnPath(operation: string) {
+  const parameters = Object.entries({ session, path, out }).map(([name, schema]) => ({ name, in: "query", schema }));
+  return {
+    get: { ...dsn, operationId: operation, parameters },
+    post: { ...dsn, operationId: operation + "_post",
       requestBody: { content: json({ type: "object", properties: { session, path, out } }) } },
-  },
+  };
+}
+
+export const specctraPaths = {
+  "/api/pcb/dsn": dsnPath("export_dsn"),
+  "/api/pcb/export/dsn": dsnPath("export_dsn_alias"),
   "/api/pcb/import/ses": {
     post: {
       tags: ["pcb"], operationId: "import_ses", summary: "向 PCB 会话追加 Specctra SES 走线与过孔",

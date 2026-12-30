@@ -1,7 +1,7 @@
 /**
  * 本机独立兑现浏览器 plugin host op。
  */
-const VERSION = "0.1.0";
+import { VERSION } from "./version";
 
 /**
  * @param {string} op

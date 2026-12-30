@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 SAMPLE_BOARD = "samples/04_all_basics.hqpcbx"
 SAMPLE_SCH = "samples/music.HQSch"
 OPENAPI_TITLE = "hqpcb-lite"
-OPENAPI_VERSION = "0.1.0"
+OPENAPI_VERSION = "0.1.1.20261214"
 
 
 class HqpcbLiteError(RuntimeError):
@@ -725,12 +725,12 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
-    def post_api_pcb_drc_run(self, session: str, **kwargs: Any) -> Any:
-        """执行 DRC（当前仅：异网络导体间距 Different net clearance） (POST /api/pcb/drc/run)."""
+    def post_api_pcb_drc_run(self, session: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """执行 DRC（统一 33 规则 AI 路由 + 兼容 V5 Settings 模式） (POST /api/pcb/drc/run)."""
         path = "/api/pcb/drc/run"
         q: Dict[str, str] = {}
         q["session"] = str(session)
-        payload = None
+        payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, query=q, json_body=payload, **kwargs)
 
     def export_gerber(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, vendor: Optional[str] = None, **kwargs: Any) -> Any:
@@ -925,6 +925,25 @@ class HqpcbLiteClient:
     def export_dsn_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导出 Specctra DSN (POST /api/pcb/dsn)."""
         path = "/api/pcb/dsn"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def export_dsn_alias(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, **kwargs: Any) -> Any:
+        """导出 Specctra DSN (GET /api/pcb/export/dsn)."""
+        endpoint = "/api/pcb/export/dsn"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if out is not None:
+            q["out"] = str(out)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def export_dsn_alias_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 Specctra DSN (POST /api/pcb/export/dsn)."""
+        path = "/api/pcb/export/dsn"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

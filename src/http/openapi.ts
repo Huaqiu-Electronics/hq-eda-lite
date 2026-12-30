@@ -2,6 +2,7 @@
  * hqpcb-lite OpenAPI 3.0（Swagger 示例默认用 samples/04_all_basics.hqpcbx）。
  */
 import { boardObjectPaths, footprintSchemas } from "./boardObjectApi";
+import { VERSION } from "./version";
 import { specctraPaths } from "./specctraApi";
 import { copperPaths, copperSchemas } from "./copperApi";
 import fs from "fs";
@@ -94,7 +95,7 @@ function gerberError(description: string, error: string) {
  */
 function buildOpenApi(opts) {
   opts = opts || {};
-  const version = String(opts.version || "0.1.0");
+  const version = String(opts.version || VERSION);
   const sessionMode = String(opts.sessionMode || "multi");
   const sample =
     String(opts.sampleBoard || "").trim() || sampleBoardPath();
