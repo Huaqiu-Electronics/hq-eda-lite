@@ -1,22 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CopperRingCodec } from "../src/board/copper/ringCodec";
+import { CopperCurveCodec } from "../src/board/copper/curveCodec";
 import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CurveMath } from "../src/geometry/curveMath";
 import { RingRestore } from "../src/geometry/ringRestore";
 
-test("PCBRING1 bytes match the 64-bit reference checksum and detect a flipped coordinate", () => {
-  const codec = new CopperRingCodec();
+test("long ordered contours retain integer coordinates and reject a displaced endpoint", () => {
+  const codec = new CopperCurveCodec();
   const points = Array.from({ length: 513 }, (_, i) => ({ x: 2147483647 - i * 8191, y: -2147483647 + i }));
-  const data = codec.encode(points);
-  let reference = 14695981039346656037n;
-  for (let i = 0; i < data.length; i++) if (i < 16 || i >= 24)
-    reference = BigInt.asUintN(64, (reference ^ BigInt(data[i])) * 1099511628211n);
-  assert.equal(data.readBigUInt64LE(16), reference);
-  assert.deepEqual(codec.decode(data), points);
-  data[24] ^= 4;
-  assert.throws(() => codec.decode(data), /checksum/);
+  const segments = points.map(({ x, y }, i) => {
+    const next = points[(i + 1) % points.length];
+    return { segment_type: 1, seq_no: i, x1: x, y1: y, x2: next.x, y2: next.y };
+  });
+  assert.deepEqual(codec.ring({ role: 1, segments }, true).map(e => e.a), points);
+  segments[257].x2 ^= 4;
+  assert.throws(() => codec.ring({ role: 1, segments }, true), /open_contour/);
 });
 
 test("ring restoration matches full ordered expansion after holes change, reorder or disappear", async () => {

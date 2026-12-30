@@ -1,11 +1,11 @@
+import { isLayout25 } from "./layout25.js";
 /**
  * 17.x ETCH tracks (ScanTracks.cpp): byte scan TRACK/LINE + SEGMENT chain.
  */
 
-import { f32, i32, u32 } from "./buf.js";
+import { readArcTriple, i32, u32 } from "./buf.js";
 import {
   etchSubclassLayer,
-  kArcSize,
   kClassEtch,
   kKeyMax,
   kSegSize,
@@ -95,12 +95,14 @@ export function scanTrackKeys17(
 function incident172(data: Buffer, owner: number, at: number,
                            tracks: ReadonlyMap<number,number>, contacts: ReadonlyMap<number,number>) {
   const seen = new Set<number>();
+  // 25.1 moves CONTACT endpoints by one word. TRACK endpoints stay fixed.
+  const contactOffset = isLayout25(u32(data,0)) ? 32 : 28;
   let key = u32(data,at+32);
   while (key) {
     if (seen.has(key) || tracks.has(key) === contacts.has(key)) return new Set<number>();
     const edge = tracks.get(key) ?? contacts.get(key)!;
     if (edge < 0) return new Set<number>();
-    const a = edge + (tracks.has(key) ? 36 : 28), b = a+12;
+    const a = edge + (tracks.has(key) ? 36 : contactOffset), b = a+12;
     const first = u32(data,a) === owner, second = u32(data,b) === owner;
     if (!first && !second) return new Set<number>();
     // A track can begin and end on one island. Both slots then name the same successor.
@@ -116,17 +118,18 @@ function incident172(data: Buffer, owner: number, at: number,
  * and ETCH SHAPE. Prove both references and the closed child chain before
  * using the source width and position independently of component extents.
  */
-function trackLinks172(data: Buffer, heads: Map<number,number>): Map<number, number> {
-  const result = new Map<number, number>();
-  if ((u32(data, 0) & 0xffffff00) !== 0x140400) return result;
+function trackLinks172(data: Buffer, heads: Map<number,number>) {
+  const result = new Map<number, { at: number; island: number }>();
+  if ((u32(data, 0) & 0xffffff00) !== 0x140400 && !isLayout25(u32(data,0))) return result;
   const tracks = new Map<number,number>(), shapes = new Map<number,number>();
+  const contactSize = isLayout25(u32(data,0)) ? 52 : 48;
   const contacts = new Map<number,number>();
   const pins = new Map<number,number>(), ends = new Map<number,number>();
   for (let i = 0; i + 16 <= data.length; i += 4) {
     const tag = u32(data,i), kind = tag & 0x00ffffff;
     let index: Map<number,number>;
     if (kind === 0x060005 && i+kTrackSize <= data.length) index = tracks;
-    else if (kind === 0x060009 && i+48 <= data.length) index = contacts;
+    else if (kind === 0x060009 && i+contactSize <= data.length) index = contacts;
     else if (kind === 0x060028 || kind === 0x060228) index = shapes;
     else if (kind === 0x0c0032 || kind === 0x0c0232) index = pins;
     else if ((tag & ~0x200) >= kTypeSegH && (tag & ~0x200) <= kTypeSegV &&
@@ -158,7 +161,7 @@ function trackLinks172(data: Buffer, heads: Map<number,number>): Map<number, num
     const pin = pins.get(shapes.has(a) ? b : a) ?? -1;
     if (shape < 0 || pin < 0 || data[shape+3] !== data[at+3]) continue;
     if (u32(data,shape+12) !== branch || u32(data,pin+12) !== branch) continue;
-    if (linked(u32(data,pin+4),pin,key) && linked(u32(data,shape+4),shape,key)) result.set(key,seg);
+    if (linked(u32(data,pin+4),pin,key) && linked(u32(data,shape+4),shape,key)) result.set(key,{ at:seg, island:u32(data,shape+4) });
   }
   return result;
 }
@@ -219,7 +222,7 @@ export function scanSegments17(
     if (u32(data, field) === 0 || u32(data, field) > kKeyMax) continue;
     // A confirmed one-segment path cannot own additional detached records.
     const bridge = bridges.get(parent);
-    if (bridge !== undefined && (bridge !== i || i32(data,field+layout.widthOff) <= 0)) continue;
+    if (bridge !== undefined && (bridge.at !== i || i32(data,field+layout.widthOff) <= 0)) continue;
     if (bridge === undefined && (width < kWidthMin || width > kWidthMax)) continue;
     if (sx === ex && sy === ey) continue;
     if (type === kTypeSegH && sy !== ey) continue;
@@ -248,6 +251,7 @@ export function scanSegments17(
       cyMm: 0,
       radiusMm: 0,
       clockwise: false,
+      ...(bridge ? { thermalIsland: bridge.island } : {}),
       sourceKey: u32(data, field),
       sourcePathKey: parent,
     });
@@ -282,35 +286,6 @@ export function readTracks17(board: AllegroBoard, data: Buffer): void {
   );
 }
 
-function solveArcCenter(
-  sx: number,
-  sy: number,
-  ex: number,
-  ey: number,
-  radius: number,
-  preferCw: boolean,
-): { cx: number; cy: number; clockwise: boolean } | null {
-  if (!(radius > 0)) return null;
-  const dx = ex - sx;
-  const dy = ey - sy;
-  const chord = Math.hypot(dx, dy);
-  if (chord < 1 || chord > radius * 2 + 1) return null;
-  const half = chord * 0.5;
-  const h2 = radius * radius - half * half;
-  if (h2 < 0) return null;
-  const h = Math.sqrt(h2);
-  const ux = dx / chord;
-  const uy = dy / chord;
-  const mx = sx + dx * 0.5;
-  const my = sy + dy * 0.5;
-  const cands = [
-    [mx - uy * h, my + ux * h],
-    [mx + uy * h, my - ux * h],
-  ];
-  const pick = preferCw ? 1 : 0;
-  return { cx: cands[pick]![0]!, cy: cands[pick]![1]!, clockwise: preferCw };
-}
-
 /** ETCH arcs whose parent is a scanned TRACK (AllegroArcScan, 17.x field offsets). */
 function appendTrackArcs17(
   data: Buffer,
@@ -322,13 +297,16 @@ function appendTrackArcs17(
   const units = board.units;
   const seen = new Set<number>();
   let written = 0;
-  for (let i = 0; i + kArcSize <= data.length; i++) {
-    if (data[i] !== kTypeArc || data[i + 1] !== 0) continue;
+  // 17.2/25.1 ARC 按四字节对齐，圆参数后还有四个包围盒坐标。
+  for (let i = 0; i + 84 <= data.length; i += 4) {
+    // ARC 完整记录头只允许方向位。文本和色表中的低字 01 不具有走线身份。
+    const head = u32(data,i);
+    if ((head & ~0x40000000) !== kTypeArc) continue;
     const key = u32(data, i + 4);
     const parent = u32(data, i + 12);
     if (key === 0 || key > kKeyMax || seen.has(key)) continue;
     const layerIndex = subclassByKey.get(parent);
-    if (layerIndex === undefined) continue;
+    if (layerIndex === undefined || layerIndex >= board.copperCount) continue;
     const width = u32(data, i + 24);
     if (width < kWidthMin || width > kWidthMax) continue;
     const sx = i32(data, i + 28);
@@ -336,19 +314,14 @@ function appendTrackArcs17(
     const ex = i32(data, i + 36);
     const ey = i32(data, i + 40);
     if (sx === ex && sy === ey) continue;
-    const radiusMmF = f32(data, i + 44);
-    const radiusMm = units.arcRadiusMm(sx, sy, ex, ey, radiusMmF);
-    if (!(radiusMm > 0.05 && radiusMm < 80)) continue;
-    const radiusRaw = (radiusMm * units.divOrDef()) / units.unitToMm();
-    const solved = solveArcCenter(
-      sx,
-      sy,
-      ex,
-      ey,
-      radiusRaw,
-      units.arcPreferCw(radiusMmF, data[i + 3]!),
-    );
-    if (!solved) continue;
+    // ARC +44 储存圆心 X 的高字。三项都按高字在前的双精度原板单位解码。
+    const circle = readArcTriple(data,i+44);
+    if (!circle) continue;
+    // 端点必须落在源圆心和半径上。载荷里碰巧等于弧头的记录对不上这两个端点。
+    const tol = Math.max(1, circle.r * 1e-6);
+    if (Math.abs(Math.hypot(sx - circle.x, sy - circle.y) - circle.r) > tol ||
+        Math.abs(Math.hypot(ex - circle.x, ey - circle.y) - circle.r) > tol) continue;
+    const scale = units.unitToMm() / units.divOrDef();
     const widthMm = units.rawToMm(width | 0);
     if (!(widthMm > 0)) continue;
     seen.add(key);
@@ -361,10 +334,11 @@ function appendTrackArcs17(
       layerIndex,
       netName: netByTrack.get(parent) ?? "",
       isArc: true,
-      cxMm: (solved.cx * units.unitToMm()) / units.divOrDef(),
-      cyMm: (solved.cy * units.unitToMm()) / units.divOrDef(),
-      radiusMm,
-      clockwise: solved.clockwise,
+      cxMm: circle.x * scale,
+      cyMm: circle.y * scale,
+      radiusMm: circle.r * scale,
+      // 方向独立于圆心的符号，不能从弦重新选择劣弧。
+      clockwise: !!(head & 0x40000000),
       sourceKey: key,
       sourcePathKey: parent,
     });

@@ -254,7 +254,8 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         }
         // Suppress：Cadence「Suppress unconnected internal pads」只作用于内层。
         // 外层起止 via 金标仍闪（15 TOP 无网 VIA012_TENTED）。内层有 pour 才连通抑制。
-        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
+        if (viaSuppressLayerIds.has(lid) &&
+            (!context.dynamicSuppressLayerIds.has(lid) || pourIslandsByLayer.has(lid))) {
           if (!outerCopper.has(lid) && !viaEndpoint) {
             const connected = viaSuppressConnected(
               lid,
@@ -391,7 +392,8 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           continue;
         }
-        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
+        if (viaSuppressLayerIds.has(lid) &&
+            (!context.dynamicSuppressLayerIds.has(lid) || pourIslandsByLayer.has(lid))) {
           if (!outerCopper.has(lid) && !viaEndpoint) {
             const connected = viaSuppressConnected(
               lid,

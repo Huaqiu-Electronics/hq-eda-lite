@@ -1,3 +1,4 @@
+import { arcSweep, copperProperties } from "../../board/copper/fields";
 import type { AltiumPt, AltiumSheet } from "../types.js";
 import {
   isAltiumCopperLayer,
@@ -180,7 +181,7 @@ function writeRingSegments(
       row.cx = String(mmToStore(b.cxMm));
       row.cy = String(mmToStore(b.cyMm));
       row.radius = String(mmToStore(b.radiusMm));
-      row.clockwise = b.clockwise ? "1" : "0";
+      row.sweep_angle_deg = arcSweep(row, b.clockwise);
     }
     ctx.edit.table("copper_pour_segment").add(row);
   }
@@ -201,7 +202,6 @@ function writeRegionRings(
     region_id: regionId,
     contour_type: "1",
     seq_no: "0",
-    is_closed: "1",
   });
   edit.addNode(contourId, pourNode);
   writeRingSegments(ctx, outline, contourId);
@@ -217,7 +217,6 @@ function writeRegionRings(
       region_id: regionId,
       contour_type: "2",
       seq_no: String(holeSeq),
-      is_closed: "1",
     });
     edit.addNode(holeContourId, pourNode);
     writeRingSegments(ctx, hole, holeContourId);
@@ -294,13 +293,13 @@ export function writeCopper(ctx: WriteCtx): void {
     const minPolygonArea = planeSplit ? undefined : poly.minPolygonArea;
     // 无网铜区无法判定同网连接，不以缺少锚点为由清空整区。
     const islandPolicy = !planeSplit && net.id > 0 && poly.removeDead ? "remove_unconnected" : undefined;
-    const options = { pour_order: poly.pourIndex, min_width_mm: minWidthMm,
+    const options = { min_width_mm: minWidthMm,
       altium_remove_necks: minWidthMm !== undefined ? true : undefined,
       min_polygon_area_dbu2: minPolygonArea, island_policy: islandPolicy };
     const pour = edit.table("copper_pour").add({
       id: pourId,
       // 保持源记录顺序和岛归属，写完所有源岛后再解析嵌套铜区次序。
-      ...(Object.values(options).some(value => value !== undefined) ? { raw_geom_json: JSON.stringify(options) } : {}),
+      properties_json: copperProperties(options, 2, 0, poly.pourIndex),
       owner_type: "",
       obj_type: "2",
       shape_type: "3",
@@ -309,12 +308,7 @@ export function writeCopper(ctx: WriteCtx): void {
         : poly.name || `ad_poly_${pourWritten}`,
       geometry_type: "4",
       layer_id: String(layerId),
-      is_filled: "0",
-      width_mm: String(mmToStore(maxX - minX)),
-      height_mm: String(mmToStore(maxY - minY)),
       net_id: net.id > 0 ? String(net.id) : "",
-      zone_row_id: "",
-      island_index: "0",
       min_x: String(mmToStore(minX)),
       min_y: String(mmToStore(minY)),
       max_x: String(mmToStore(maxX)),
@@ -380,7 +374,6 @@ export function writeCopper(ctx: WriteCtx): void {
       writeActualIsland(ctx, pourNode, actual, 1, outline, polyHoles);
     }
     // BASE 仅存编辑轮廓。是否已填充由 ACTUAL 是否含有效区域决定。
-    if (actual.fill_state === "2") pour.is_filled = "1";
     if (!planeSplit && net.id > 0 && islandSeq > 0 && poly.pourIndex !== undefined)
       order.add(layerId, net.id, poly.pourIndex, outline, polyHoles, pour);
     pourWritten++;
@@ -411,15 +404,12 @@ export function writeCopper(ctx: WriteCtx): void {
       figure_name: region.name || "ad_region",
       geometry_type: "4",
       layer_id: String(layerId),
-      is_filled: "1",
       net_id: net.id > 0 ? String(net.id) : "",
       obj_type: "2",
       shape_type: "3",
       // 对齐 V5 AltiumCuWrite 的“静态自由实铜”语义：它已有确定 ACTUAL，
       // 不是可按 Polygon 配方重新生成的动态铺铜，批量重铺必须跳过。
-      raw_geom_json: JSON.stringify({ fill_options: {
-        source_copper: { format: "altium", kind: "fixed" },
-      } }),
+      properties_json: copperProperties({ source_copper: { format: "altium", kind: "fixed" } }, 1),
     });
     const pourNode = edit.addNode(pourId);
     const geomId = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);

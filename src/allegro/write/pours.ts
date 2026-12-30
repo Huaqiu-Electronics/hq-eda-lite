@@ -1,4 +1,5 @@
-import { positionDbu } from "./position.js";
+import { arcSweep, copperProperties } from "../../board/copper/fields";
+import { arcCenterDbu } from "./position.js";
 import { LayerType } from "../../kicad/layers.js";
 import { V5_LAYER_TYPE } from "../../board/v5Layers.js";
 import { copperLayerId, mmToStore } from "../layers.js";
@@ -44,11 +45,11 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
     };
     if (edge.isArc && edge.radiusMm > 0) {
       row.segment_type = "2";
-      // 圆形开窗与同源过孔必须使用相同的中心量化，半径仍为尺寸。
-      row.cx = String(positionDbu(ctx.src.units, edge.cxMm));
-      row.cy = String(positionDbu(ctx.src.units, edge.cyMm));
+      // 相对圆心必须使用实际段起点，闭合弧也从最后一个顶点起算。
+      row.cx = String(arcCenterDbu(ctx.src.units, a.xMm, edge.cxMm));
+      row.cy = String(arcCenterDbu(ctx.src.units, a.yMm, edge.cyMm));
       row.radius = String(mmToStore(edge.radiusMm));
-      row.clockwise = edge.clockwise ? "1" : "0";
+      row.sweep_angle_deg = arcSweep(row, edge.clockwise);
     }
     ctx.edit.table("copper_pour_segment").add(row);
   }
@@ -68,7 +69,6 @@ function writeRegion(
     region_id: regionId,
     contour_type: "1",
     seq_no: "0",
-    is_closed: "1",
   });
   ctx.edit.addNode(contourId, pourNode);
   writeRingSegments(ctx, outline, contourId);
@@ -83,7 +83,6 @@ function writeRegion(
       region_id: regionId,
       contour_type: "2",
       seq_no: String(holeSeq),
-      is_closed: "1",
     });
     ctx.edit.addNode(holeId, pourNode);
     writeRingSegments(ctx, hole, holeId);
@@ -104,7 +103,9 @@ function addGeom(
     id: geomId,
     pour_id: pourId,
     geom_role: role,
-    fill_state: "2",
+    source_rev: "1",
+    generation: role === "BASE" ? "0" : "1",
+    fill_state: role === "BASE" ? "1" : "2",
     origin: "allegro",
   });
   ctx.edit.addNode(geomId, pourNode);
@@ -148,11 +149,7 @@ export function writePours(ctx: WriteCtx): void {
       figure_name: `al_pour_${pourWritten}`,
       geometry_type: "4",
       layer_id: String(layerId),
-      is_filled: "1",
-      width_mm: String(mmToStore(maxX - minX)),
-      height_mm: String(mmToStore(maxY - minY)),
-      zone_row_id: pourId,
-      island_index: "0",
+      properties_json: copperProperties({}),
       net_id: net.id > 0 ? String(net.id) : "",
       min_x: String(mmToStore(minX)),
       min_y: String(mmToStore(minY)),

@@ -25,10 +25,24 @@
   </div>
   <div class="section-title">{{ copperTitle }}</div>
   <label class="option-row"><span class="option-label">{{ removeSmallLabel }}</span>
-    <input class="num-input" type="text" value="0.600" aria-label="{{ removeSmallLabel }}" disabled/>
+    <input class="num-input" type="number" min="0" step="any" hq-model="minCopperSideText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" aria-label="{{ removeSmallLabel }}" on-change="onMinCopperSideChange"/>
   </label>
   <label class="option-row"><span class="option-label">{{ minWidthLabel }}</span>
     <input class="num-input" type="number" hq-model="minWidthText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" aria-label="{{ minWidthLabel }}" on-change="onMinWidthChange"/>
+  </label>
+  <label class="option-row"><span class="option-label">{{ smoothLabel }}</span>
+    <select class="num-input" hq-model="smoothMode" disabled="{{ busy }}" aria-label="{{ smoothLabel }}">
+      <option value="keep">{{ keepLabel }}</option>
+      <option value="none">{{ noneLabel }}</option>
+      <option value="fillet">{{ filletLabel }}</option>
+      <option value="chamfer">{{ chamferLabel }}</option>
+    </select>
+  </label>
+  <label class="option-row"><span class="option-label">{{ smoothRadiusLabel }}</span>
+    <input class="num-input" type="number" min="0" step="any" hq-model="smoothRadiusText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" aria-label="{{ smoothRadiusLabel }}" on-change="onSmoothRadiusChange"/>
+  </label>
+  <label class="option-row"><span class="option-label">{{ sharpRadiusLabel }}</span>
+    <input class="num-input" type="number" min="0" step="any" hq-model="sharpRadiusText" placeholder="{{ sharpPlaceholder }}" disabled="{{ busy }}" aria-label="{{ sharpRadiusLabel }}" on-change="onSharpRadiusChange"/>
   </label>
   <label class="option-row"><span class="option-label">{{ removeIslandLabel }}</span>
     <switch aria-label="{{ removeIslandLabel }}" disabled/>

@@ -18,8 +18,8 @@ export function copperLayerId(layerIndex: number, copperCount: number): number {
  * Explicit ETCH subclass names for supported magics.
  * Unsupported versions return [] without error. Structural errors throw.
  *
- * Native16 before 16.6 B01 (e.g. `0x130c00` / `0x131000`) has no +0x45c ETCH
- * table — callers must fall back to string-table layer names (V5 AllegroHead).
+ * 16.0 (`0x130200`), 16.2 (`0x130400`) and 16.3 (`0x130c00`) store inline 32-byte ETCH names.
+ * 16.5/16.6 keep the same +0x45c tail key with 12-byte string-table entries.
  */
 /** Explicit ETCH subclass entry (12-byte: name key + flags + reserved). */
 export type EtchLayerEntry = {
@@ -49,14 +49,15 @@ export function readEtchLayerEntries(
 ): EtchLayerEntry[] {
   if (data.length < 4) throw new Error("Allegro 头部截断");
   const magic = u32(data, 0) & 0xffffff00;
-  // 16.6 B01 explicit table; also accept nearby Native16 that share the same
-  // +0x45c / 4-byte entry layout when present (empirically 0x131000 on AM437x).
+  // 16.0/16.2/16.3 keep 32-byte inline names; 16.5/16.6 share the 12-byte keyed layout.
+  const inlineNames = magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00;
   const v166 = magic === 0x00131500 || magic === 0x00131000;
   const v172 = magic >= 0x00140400 && magic <= 0x00140700;
   const v174 = magic === 0x00140900 || magic === 0x00140e00 || magic === 0x00141500;
   const v18 = magic >= 0x00150000 && magic <= 0x00160100;
-  if (!v166 && !v172 && !v174 && !v18) return [];
-  const entries = v166 || v172 ? 4 : 8;
+  if (!inlineNames && !v166 && !v172 && !v174 && !v18) return [];
+  const entries = inlineNames || v166 || v172 ? 4 : 8;
+  const entrySize = inlineNames ? 36 : 12;
   if (objectStart < 0x1200 || objectStart > data.length || objectStart % 4) {
     throw new Error("Allegro 对象区边界无效");
   }
@@ -68,7 +69,7 @@ export function readEtchLayerEntries(
     const tag = u32(data, at);
     if ((tag & 0xffff) !== 0x2a) continue;
     const size = tag >>> 16;
-    const tail = at + entries + size * 12;
+    const tail = at + entries + size * entrySize;
     if (!size || tail + 4 > data.length) continue;
     if (u32(data, tail) !== key) continue;
     if (found >= 0) throw new Error("ETCH 层引用存在多个候选");
@@ -79,12 +80,13 @@ export function readEtchLayerEntries(
   const parsed: EtchLayerEntry[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < count; i++) {
-    const off = found + entries + i * 12;
-    const nameId = u32(data, off);
-    const flags = u32(data, off + 4);
-    const name = (names.get(nameId) ?? "").trim();
+    const off = found + entries + i * entrySize;
+    const name = inlineNames
+      ? data.subarray(off, off + 32).toString("latin1").replace(/\0[\s\S]*$/, "").trim()
+      : (names.get(u32(data, off)) ?? "").trim();
+    const flags = u32(data, off + (inlineNames ? 32 : 4));
     if (!name || seen.has(name)) {
-      throw new Error(`ETCH 层名缺失或重复：${nameId}`);
+      throw new Error(`ETCH 层名缺失或重复：${name || i}`);
     }
     seen.add(name);
     parsed.push({
@@ -108,7 +110,7 @@ function readClassSubNames(
   layerClass: 1 | 4 | 7 | 9,
 ): string[] {
   const magic = u32(data, 0) & 0xffffff00;
-  const inlineNames = magic === 0x00130c00;
+  const inlineNames = magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00;
   const v166 = magic === 0x00131500 || magic === 0x00131000;
   const v172 = magic >= 0x00140400 && magic <= 0x00140700;
   const v174 = magic === 0x00140900 || magic === 0x00140e00 || magic === 0x00141500;
@@ -197,8 +199,7 @@ function looksEtchLayerName(raw: string, fromEtchPrefix: boolean): boolean {
 }
 
 /**
- * String-table ETCH name fallback when the explicit +0x45c table is absent
- * (Native16 before 16.6 B01, e.g. magic `0x130c00`).
+ * String-table ETCH name fallback when the explicit +0x45c table is unsupported.
  */
 export function fallbackEtchLayersFromNames(names: Map<number, string>): string[] {
   const collect = (etchOnly: boolean): string[] => {

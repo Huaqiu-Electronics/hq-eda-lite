@@ -155,12 +155,13 @@ export function fillRegionWithHoles(
   outer: Polyline | null,
   holes: Polyline[],
   strokeOnly: boolean,
-  strokeMm = 0.1
+  strokeMm = 0.1,
+  clear = false,
 ) {
   if (!outer || outer.xs.length < 2) return;
   if (strokeOnly) {
-    strokePoly(img, outer.xs, outer.ys, strokeMm);
-    for (const h of holes) strokePoly(img, h.xs, h.ys, strokeMm);
+    strokePoly(img, outer.xs, outer.ys, strokeMm, false, clear);
+    for (const h of holes) strokePoly(img, h.xs, h.ys, strokeMm, false, clear);
     return;
   }
   // 与铜皮 fillRings 同路：appendRegionLpc。createHole 多岛/多孔时会丢外环
@@ -172,7 +173,7 @@ export function fillRegionWithHoles(
       .map((h) => ringToLpcCmds(h.xs, h.ys))
       .filter((c) => c.length >= 2);
     if (outerCmds.length >= 2) {
-      img.appendRegionLpc(outerCmds, holeCmds);
+      img.appendRegionLpc(outerCmds, holeCmds, { clear });
       return;
     }
   }
@@ -465,6 +466,7 @@ export function fillRegionWithHoleSegs(
     /** 孔弧：优弧中点出顶点 AABB 则翻 cw。 */
     holeArcAabbClamp?: boolean;
     sample?: GeomSampleOpts;
+    clear?: boolean;
   },
 ) {
   if (!outerSegs.length) return;
@@ -472,8 +474,8 @@ export function fillRegionWithHoleSegs(
   const prepHole = (h: SegInput[]) =>
     lpcOpts?.holeArcAabbClamp ? clampArcCwToVertexAabb(h) : h;
   if (strokeOnly) {
-    strokeSegs(img, outerSegs, strokeMm, sample);
-    for (const hs of holeSegLists) strokeSegs(img, prepHole(hs), strokeMm, sample);
+    strokeSegs(img, outerSegs, strokeMm, sample, false, !!lpcOpts?.clear);
+    for (const hs of holeSegLists) strokeSegs(img, prepHole(hs), strokeMm, sample, false, !!lpcOpts?.clear);
     return;
   }
   const outerFix = !!lpcOpts?.minorArcFix;

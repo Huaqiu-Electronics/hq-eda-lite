@@ -43,7 +43,12 @@ export function renderGraphicPaths(
     maskAsPoly,
     pushMaskStrokeCircle,
     pushMaskStrokeSegs,
+    planeNegLayerIds,
+    altiumNegPlaneIds,
+    exportProfile,
   } = context;
+  const allegroNeg = (lid: number) =>
+    exportProfile.vendor === "allegro" && planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid);
   // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
   // source_shape_type=4 圆：按 diameter=min(w,h) parametric 两段半圆弧输出。
   // Altium（usage_raw 含 altium）：origin 是包围盒左下角，圆心 = origin + diam/2
@@ -121,19 +126,18 @@ export function renderGraphicPaths(
     oy: number,
     diamMm: number,
     widthMm: number,
-    /** Altium 丝印点 r≪w：金标 C0.15 沿几何 R 描边；勿走 KiCad 自交收成 C0.085（AD005）。 */
-    altiumStroke = false,
+    /** 正式路径已给定笔宽与中心线时保留两者，即使内孔被笔宽完全覆盖。 */
+    preserveStroke = false,
   ) => {
     if (!(diamMm > 0)) return;
-    const wIn = altiumStroke || context.fromKicad ? widthMm : Math.max(0.01, widthMm);
+    const wIn = preserveStroke || context.fromKicad ? widthMm : Math.max(0.01, widthMm);
     // ox/oy 为 store DBU；diam/width 为 mm（与 pathMeta 一致）。
     const rGeomMm = diamMm * 0.5;
-    // KiCad：当线宽 ≥ 直径（自交）时，按内径 0～外径 (R+W/2) 的中径圆环描边：
-    //   rPath = outer/2，pen = outer；与 plot 的 G02+I 一致（jetson 丝印 0.05/0.15 → 0.0625/0.125）。
-    // 否则中心线半径 = 几何 R，笔宽 = W。
+    // 只有按区域生成的实心圆需要从外径构造半圆笔画。
+    // 描边圆与实心圆的外沿可能相同，中心线半径和光圈仍是不同的出片参数。
     let rPathMm = rGeomMm;
     let wMm = wIn;
-    if (wIn + 1e-9 >= 2 * rGeomMm && !altiumStroke) {
+    if (wIn + 1e-9 >= 2 * rGeomMm && !preserveStroke) {
       const outerMm = rGeomMm + wIn * 0.5;
       rPathMm = outerMm * 0.5;
       wMm = outerMm;
@@ -320,8 +324,9 @@ export function renderGraphicPaths(
           m.oy,
           m.diam,
           m.width,
-          // AD 整圆保留记录中的半径与线宽，包括内径为零的实心点。
-          m.usage.includes("altium"),
+          // KiCad 制造导入已将填充圆分入 area_figure。此处是 graphic_path
+          // 的显式描边圆，G02 沿原半径走刀，圆光圈使用原笔宽。
+          exportProfile.vendor === "kicad" || m.usage.includes("altium"),
         );
       }
       hasProfileStrokes ||= m.profileStroke;
@@ -343,7 +348,7 @@ export function renderGraphicPaths(
     } else {
       // A declared placement stroke can be narrower than the generic plotter minimum.
       strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts,
-        context.fromKicad || m.usage === "allegro_placement");
+        context.fromKicad || m.usage === "allegro_placement", allegroNeg(m.layer));
     }
     hasProfileStrokes ||= m.profileStroke;
   }
@@ -392,7 +397,7 @@ export function renderGraphicPaths(
     ) {
       pushMaskStrokeSegs(m.layer, segs, m.width, false);
     } else {
-      strokeSegs(ensure(m.layer), segs, m.width, sampleOpts, context.fromKicad);
+      strokeSegs(ensure(m.layer), segs, m.width, sampleOpts, context.fromKicad, allegroNeg(m.layer));
     }
   }
 

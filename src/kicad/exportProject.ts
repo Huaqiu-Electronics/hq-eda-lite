@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadProject } from "../../orm";
-import { decodeCopperRing } from "../board/copper/storedGeometry";
 import { absPath, assertOverwrite, ensureExt, writeAtomicFile } from "../cli/util";
 import { exportKicadBoard, kicadExportTables } from "./exportBoard";
 
@@ -18,15 +17,7 @@ export function exportProjectToKicad(options: { input: string; output: string; o
   const rows = Object.fromEntries(kicadExportTables().map(table => [table, project.rows(table)]));
   if (!rows.layer.length && !rows.project_meta.length) throw new Error("No HQPCB design tables found");
 
-  const packed: Record<string, [number, number][]> = {};
-  for (const row of rows.copper_pour_contour) {
-    if (!row.ring_data?.replace(/^\\b/, "").trim()) continue;
-    const ring = decodeCopperRing(row.ring_data);
-    if (!ring) throw new Error("Invalid copper contour: " + row.id);
-    packed[row.id] = ring.xs.map((x, i) => [x, ring.ys[i]]);
-  }
-
-  const { chunks, notes } = exportKicadBoard(rows, packed);
+  const { chunks, notes } = exportKicadBoard(rows);
   writeAtomicFile(output, chunks, options.overwrite === true);
   const bytes = chunks.reduce((total, part) => total + Buffer.byteLength(part), 0);
   return { input, output, bytes, notes };

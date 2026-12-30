@@ -1,3 +1,4 @@
+import { isLayout25, listShift } from "./layout25.js";
 /** Decode ordered copper artwork directly from the board's FILM list. */
 import { i32, u32 } from "./buf.js";
 import type { AllegroBoard } from "./types.js";
@@ -6,23 +7,49 @@ import { chain } from "./silkFilm16.js";
 export interface CopperFilm {
   name: string;
   negative: boolean;
+  /** 静态胶片或板级动态设置要求抑制未连接内层盘。 */
+  suppressUnused?: boolean;
+  /** 组装层叠时用 2 区分动态连通和逐片静态抑制。 */
+  suppressDynamic?: boolean;
   width: number;
   etchAfterPads: boolean;
   outline: boolean;
   tooling: boolean;
   composite: boolean;
-  /** 16.x 独立铜片明确声明的 DRAWING FORMAT 和 BOARD 子类，随唯一候选一起选定。 */
+  /** 胶片声明了本层 PIN。缺省表示该片不闪元件盘。 */
+  pin: boolean;
+  /** 胶片声明了本层 VIA CLASS。缺省表示该片不闪过孔。 */
+  via: boolean;
+  /** 独立铜片明确声明的 DRAWING FORMAT、BOARD、PACKAGE 和 PLATING_BAR 等附加成员。 */
   drawingFormats?: readonly number[];
+}
+
+/** 独立技术片必须由同一制片链声明。重名或重复的声明不合并。 */
+export interface TechnicalFilms {
+  pens: Map<string,number>;
+  topSolderPad?: boolean;
 }
 
 /** Only the typed header chain owns films. Subclasses are zero-based physical layer IDs. */
 export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<number,string>,
-                            layers: readonly string[]): (CopperFilm | undefined)[] {
+                            layers: readonly string[], technical?: TechnicalFilms,
+                            etch?: readonly {name: string; flags: number}[]): (CopperFilm | undefined)[] {
+  // 默认技术片笔宽来自同一制片链，保留原始数据库单位。
+  if (technical) technical.topSolderPad=false;
+  const solder: boolean[]=[];
+  const pending=new Map<string,number | undefined>();
   const choices: CopperFilm[][] = layers.map(() => []);
   const layout = u32(data,0) & 0xffffff00;
-  const offset = [0x130200,0x130c00,0x131000].includes(layout) ? 36 :
-    [0x131500,0x140400].includes(layout) ? 24 : 0;
-  if (!offset || data.length < 0xb4 || start < 0) return layers.map(() => undefined);
+  const header = listShift(layout);
+  const offset = [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 :
+    [0x131500,0x140400].includes(layout) || isLayout25(layout) ? 24 : 0;
+  if (!offset || data.length < header + 0xb4 || start < 0) return layers.map(() => undefined);
+  // +0x190 是设计选项字。仅在已核实的头布局和原生 ETCH 层序下解释动态开关。
+  // 16.6 的旧修订与 25.1 都不能按此规则展开内层。
+  const magic = u32(data,0);
+  const dynamic = (magic === 0x131504 || magic === 0x140400) &&
+    start >= 0x194 && data.length >= 0x194 && (u32(data,0x190) & 0x4000) !== 0 &&
+    etch?.length === layers.length && etch.every((e,i) => e.name === layers[i]);
   const films = new Map<number,number>(), groups = new Map<number,number>(), members = new Map<number,number>();
   for (let at=start; at+16<=data.length; at+=4) {
     const type = u32(data,at) & 0xffff;
@@ -31,40 +58,73 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     const key = u32(data,at+4);
     if (key) table.set(key,table.has(key) ? -1 : at);
   }
-  for (const at of chain(data,films,u32(data,0xac),u32(data,0xb0))) {
+  for (const at of chain(data,films,u32(data, header + 0xac),u32(data, header + 0xb0))) {
     if (at+offset+4 > data.length) continue;
     const group = u32(data,at+12), pos = groups.get(group) ?? -1;
     if (pos < 0 || u32(data,pos+8) !== u32(data,at+4)) continue;
-    const codes = chain(data,members,group,u32(data,pos+12)).map(m => u32(data,m) >>> 16);
+    const entries=chain(data,members,group,u32(data,pos+12));
+    const codes = entries.map(m => u32(data,m) >>> 16);
     if (new Set(codes).size !== codes.length) continue;
-    // ETCH, PIN and VIA must occur exactly once and address the same layer.
+    const name = offset === 36 ? data.toString("latin1",at+16,at+36).split("\0")[0] : names.get(u32(data,at+16));
+    if (technical) {
+      // 独立负片只能含 PIN/TOP 和板级参考图元，禁止借用 ETCH 或 VIA 的参数。
+      if (name?.trim().toUpperCase()==="TOP_SOLDERPAD")
+        solder.push(!!(u32(data,at)&0x10000) && codes.includes(0x0c) &&
+          codes.every(code=>code===0x0c || (code&255)===1));
+      const top=codes.includes(0xf709) || codes.includes(0xf101);
+      const bottom=codes.includes(0xf609) || codes.includes(0xf001);
+      const outline=codes.includes(0xfd01) && codes.every(c=>c===0xfd01 || (c&255)===4);
+      const target=top!==bottom ? (top?"SILK_TOP":"SILK_BOTTOM") : outline?"OUTLINE":undefined;
+      if (target) pending.set(target,pending.has(target)?undefined:i32(data,at+offset));
+    }
+    // 铜片至少声明本层 ETCH。PIN 与 VIA CLASS 可以缺席，但不能指向其它层。
     const copper = codes.filter(c => [6,12,18].includes(c & 255));
     const layer = copper[0]! >>> 8;
-    if (copper.length !== 3 || layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
-    const name = offset === 36 ? data.toString("latin1",at+16,at+36).split("\0")[0] : names.get(u32(data,at+16));
-    // 仅保留完整独立铜片的绘图成员。两类子类号在各自的板级表中校验。
-    const drawing = codes.filter(c => (c & 255) === 4 || ((c & 255) === 1 && (c >>> 8) < 0xf9));
-    const framed = layout < 0x140000 && codes.includes(0xfd01) && drawing.some(c => (c & 255) === 4) &&
-      codes.length === 4 + drawing.length;
-    // TOOLING_CORNERS 与 TITLE_BLOCK 可独立于 OUTLINE 制片。可附加 PLATING_BAR。
-    // 其他附加子类需要各自的投影规则，不能把混合工艺片当作普通铜片。
-    const toolingFrame = layout < 0x140000 && codes.length === copper.length + 2 + Number(codes.includes(0xfc01)) &&
-      codes.includes(0xfa01) && codes.includes(0xfc04);
-    const formats = framed ? drawing : toolingFrame ? codes.filter(c => [0xfa01, 0xfc04, 0xfc01].includes(c)) : undefined;
+    const kinds = copper.map(c => c & 255);
+    if (!copper.length || !kinds.includes(6) || new Set(kinds).size !== kinds.length ||
+        layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
+    // 独立铜片上除本层导体和 OUTLINE 以外的成员，按胶片声明整组发布。
+    // Native16 同层 ANTI ETCH 成员同样出片，极性随该铜片。
+    const skipAnti = (c: number) => (layout >>> 16) !== 0x13 && (c & 255) === 0x14 && (c >>> 8) === layer;
+    const extras = codes.filter(c => {
+      const kind = c & 255;
+      if (kind === 6 || kind === 12 || kind === 18) return false;
+      if (c === 0xfd01) return false;
+      return !skipAnti(c);
+    });
+    const anti = codes.filter(skipAnti).length;
+    const formats = extras.length &&
+      codes.length === copper.length + extras.length + Number(codes.includes(0xfd01)) + anti
+      ? extras : undefined;
+    // 只读与当前 FILM 双向互指的完整组，成员不得重叠标志字段。
+    // +45 控制其他选项，不能把 +44 整个字当作布尔值。
+    const suppress=pos+48<=data.length && entries.every(m=>m<pos || m>=pos+48) && data[pos+46]===0;
     choices[layer]!.push({
+      ...(suppress ? { suppressUnused:true } : {}),
       ...(formats ? { drawingFormats: formats } : {}),
       name: (name ?? "").trim().toUpperCase(), width: i32(data,at+offset),
       negative: !!(u32(data,at) & 0x10000), etchAfterPads: (copper[0]! & 255) !== 6,
       outline: codes.includes(0xfd01), tooling: codes.includes(0xfa01),
       composite: codes.some(c => ![1,4,6,12,18].includes(c & 255)),
+      pin: kinds.includes(12), via: kinds.includes(18),
     });
   }
+  if (technical) technical.topSolderPad=solder.length===1 && solder[0]!;
+  for (const [key,width] of pending)
+    if (width!==undefined && width>=0) technical?.pens.set(key,width);
   return choices.map((list,i) => {
     // A composite drawing cannot override a dedicated copper film. Never use file order to break ties.
     if (list.some(f => !f.composite)) list = list.filter(f => !f.composite);
     if (list.length > 1) list = list.filter(f => f.name === layers[i]!.trim().toUpperCase());
     const film = list[0];
-    return list.length === 1 && film?.name && film.width >= 0 ? film : undefined;
+    if (list.length !== 1 || !film?.name || film.width < 0) return undefined;
+    // 16.6 修订 4 的动态模式覆盖内层的逐片开关。17.2 还分开声明 PIN 和 VIA，
+    // 当前层叠的动态模式同时控制两者，不能把单项授权扩大成双项。
+    if (dynamic && i > 0 && i < layers.length - 1 &&
+        (magic === 0x131504 || (etch![i]!.flags & 0x600) === 0x600)) {
+      return { ...film, suppressUnused: true, suppressDynamic: true };
+    }
+    return film;
   });
 }
 
@@ -82,8 +142,12 @@ export function resolveOutlinePens(
   // 只处理明确来自 BOARD GEOMETRY/OUTLINE 的制片链，无原生笔宽字段的机械候选不参与。
   if (!pens.size || !paths.length || paths.some(p => p.layerIndex !== 0xfd || p.lineWidthMm === undefined || p.pts.length < 2)) return;
   if (!paths.some(p => p.lineWidthMm === 0)) return;
-  // 相同笔宽仍可共享既有板框。不同宽度必须按制片成员逐层保存。
-  if (new Set(pens.values()).size < 2) return;
+  // 相同笔宽仍可共享既有板框，但零宽段须写入该片声明的笔宽。不同宽度必须按制片成员逐层保存。
+  if (new Set(pens.values()).size < 2) {
+    const pen = pens.values().next().value!;
+    if (pen > 0) board.filmOutlines = paths.map(p => p.lineWidthMm ? p : { ...p, lineWidthMm: pen });
+    return;
+  }
   for (const [layerIndex, pen] of pens) {
     for (const path of paths) {
       const widthMm = path.lineWidthMm || pen;

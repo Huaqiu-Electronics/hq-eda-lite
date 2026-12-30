@@ -1,3 +1,4 @@
+import { isLayout25 } from "./layout25.js";
 /**
  * 17.x placed pins (AllegroPadScan.cpp essentials).
  */
@@ -6,6 +7,8 @@ import { i32, u32 } from "./buf.js";
 import { copperBaseForMagic, indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
 import { readPinLinks17 } from "./pinLinks17.js";
 import { readFiguresForPad } from "./padFig17.js";
+import { readThermalFigures } from "./thermalFigures16.js";
+import { readStringTable } from "./strings.js";
 import { makeBoardBox } from "./scanLayout.js";
 import {
   AllegroImportError,
@@ -30,7 +33,7 @@ interface PinNode {
   number: string;
   x: number;
   y: number;
-  /** PIN @+40 毫度 → 度（图元相对角；90/270 时导出正交闪点须换 W/H）。 */
+  /** PIN @+40（25.1 为 +44） 毫度 → 度（图元相对角；90/270 时导出正交闪点须换 W/H）。 */
   angleDeg: number;
   pad: number;
   definition: number;
@@ -72,8 +75,8 @@ function indexPins(
     const x = i32(data, i + layout.xOff);
     const y = i32(data, i + layout.yOff);
     if (Math.abs(x) > localMax || Math.abs(y) > localMax) continue;
-    // 相对角在 PIN+40（毫度）；仅接受 ±360° 内，排除未校验窗口的噪声。
-    const angleRaw = i32(data, i + 40);
+    // 25.1 增加 FDEF 引用，相对角随局部原点后移一字，单位仍为毫度。
+    const angleRaw = i32(data, i + (isLayout25(u32(data,0)) ? 44 : 40));
     const angleDeg = Math.abs(angleRaw) <= 360000 ? angleRaw / 1000 : 0;
     pinByKey.set(key, {
       number: num.trim(),
@@ -98,6 +101,9 @@ function pickPinLayout17(
 ): { layout: PinLayout; pinByKey: Map<number, PinNode> } {
   const layout16: PinLayout = { xOff: 16, yOff: 20, padOff: 24 };
   const layout17: PinLayout = { xOff: 20, yOff: 24, padOff: 28 };
+  if (isLayout25(u32(data,0))) {
+    return { layout: layout17, pinByKey: indexPins(data, names, pads, layout17, localMax) };
+  }
   const pin16 = indexPins(data, names, pads, layout16, localMax);
   // 17.2 的栈键固定在 +24，不能让 +28 载荷碰巧命中另一孔栈而切换布局。
   if ((u32(data,0)&0xffffff00)===0x140400) return { layout: layout16, pinByKey: pin16 };
@@ -143,14 +149,16 @@ function indexPadSizes17(
   const byName = new Map<string, PadSize>();
   const copperBase = copperBaseForMagic(board.magic);
   const magicMasked = board.magic & 0xffffff00;
+  // 17.2 的 0x0005 也使用分层 Regular 槽。定义须经 PIN 和 SYMBOL 实例引用才会出盘。
+  const supported = (mode:number) => mode === 1 || mode === 257 || mode === 321 ||
+    (magicMasked === 0x140400 && mode === 5);
   const techBase = magicMasked >= 0x00150000 ? 0xe0 : 0xc0;
   const layerTotal = Math.max(1, board.copperCount);
   const figures = new Set<number>();
   for (let i = 0; i + 40 <= data.length; i++) {
     if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
     const layerMode = u32(data, i + 32);
-    // 1 / 257 常见；321（0x141）见于 Donut 等异形 padstack。
-    if (layerMode !== 1 && layerMode !== 257 && layerMode !== 321) continue;
+    if (!supported(layerMode)) continue;
     const name = (names.get(u32(data, i + 12)) ?? "").trim();
     if (!name) continue;
     // 铜层以 0x90 为步长，工艺角色在独立的 36 字节槽中。
@@ -169,12 +177,13 @@ function indexPadSizes17(
     }
   }
   const figMap = readFiguresForPad(data, figures, board.units, layout16);
+  const thermals = board.plotNegByLayer?.some(Boolean) ? readThermalFigures(data, board.units, readStringTable(data).objectStart, 4) : undefined;
   for (let i = 0; i + 40 <= data.length; i++) {
     if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
     const key = u32(data, i + 4);
     const name = (names.get(u32(data, i + 12)) ?? "").trim();
     const layerMode = u32(data, i + 32);
-    if (key === 0 || byKey.has(key) || !name || (layerMode !== 1 && layerMode !== 257 && layerMode !== 321)) {
+    if (key === 0 || byKey.has(key) || !name || !supported(layerMode)) {
       continue;
     }
     // Slot below the copper floor is a null pad (gold zero circle), not a 0.5 mm stub.
@@ -191,7 +200,7 @@ function indexPadSizes17(
       keepUnusedInternal: layerMode === 257,
     };
     nameByKey.set(key, name);
-    const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap);
+    const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap, thermals);
     if (geom) {
       size.xMm = geom.xMm;
       size.yMm = geom.yMm;
@@ -220,7 +229,7 @@ function indexPadSizes17(
 
 // 先关联定义、放置与网络，再展开局部引脚和板级机械脚。
 export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number, string>): void {
-  const native172 = data.length >= 4 && (u32(data,0) & 0xffffff00) === 0x140400;
+  const directPin = data.length >= 4 && ((u32(data,0) & 0xffffff00) === 0x140400 || isLayout25(u32(data,0)));
   const padSizes = indexPadSizes17(data, names, board, false);
   const pads = new Set(padSizes.keys());
   const localMax = pinLocalMax(board);
@@ -269,7 +278,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     let parent = 0;
     const at28 = u32(data, i + 28);
     if (fpRef.has(at28)) parent = at28;
-    else if (!native172 && at28 === 0) {
+    else if (!directPin && at28 === 0) {
       for (const slot of [5, 4]) {
         const cand = u32(data, i + 4 + slot * 4);
         if (fpRef.has(cand)) {
@@ -281,7 +290,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     if (!parent) continue;
     let start = 0;
     // 17.2 的 +32 指向走线或接触链，+36 才是此实例脚所引用的 PIN。
-    for (const slot of native172 ? [8] : [7, 8]) {
+    for (const slot of directPin ? [8] : [7, 8]) {
       const cand = u32(data, i + 4 + slot * 4);
       if (pinByKey.has(cand)) {
         start = cand;
@@ -290,7 +299,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     }
     if (!start) continue;
     // PIN.next 串联定义成员。不能把同封装其他未放置的定义脚也视为本实例脚。
-    const chain = native172 ? [start] : walkPins(start, pinByKey);
+    const chain = directPin ? [start] : walkPins(start, pinByKey);
     let bucket = pinsByFp.get(parent);
     if (!bucket) {
       bucket = new Map();
@@ -361,7 +370,8 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     if (defBucket) {
       const nums = symNums.get(comp.key);
       for (const [k, node] of defBucket) {
-        if (node.number && nums?.has(node.number)) continue;
+        // An unnamed mechanical PIN can occur in both the placement and FDEF.
+        if (symBucket?.has(k) || (node.number && nums?.has(node.number))) continue;
         ordered.push({ key: k, node });
       }
     }

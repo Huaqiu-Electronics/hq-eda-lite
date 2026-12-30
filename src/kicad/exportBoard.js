@@ -203,6 +203,7 @@ function edge(row, suffix, source) {
   if (kind === 2 || (kind === 3 && radius && equal(a, b))) {
     const start = Math.atan2(a[1] - center[1], a[0] - center[0]);
     let sweep = Number(row.sweep_angle_deg || 0) * Math.PI / 180;
+    if (source === "copper" && !sweep) throw new Error("Invalid copper arc sweep");
     if (!sweep) {
       sweep = Math.atan2(b[1] - center[1], b[0] - center[0]) - start;
       if (Number(row.clockwise)) { while (sweep >= 0) sweep -= 2 * Math.PI; }
@@ -777,18 +778,19 @@ function exportFootprints(ctx, rows) {
   return fps;
 }
 
-function zoneFragment(contours, points, segments) {
+function zoneFragment(contours, segments) {
   const rings = (contours || []).map(row => ({
     hole: Number(row.contour_type) === 2,
-    ring: points[row.id] || ringFromEdges(sortedEdges(segments.get(row.id), "", "copper")),
+    ring: ringFromEdges(sortedEdges(segments.get(row.id), "", "copper")),
   })).filter(r => r.ring.length >= 3);
   const holes = rings.filter(r => r.hole).map(r => r.ring);
   return rings.filter(r => !r.hole).map(r => cutHoles(r.ring, holes.slice()));
 }
 
 function zoneSettings(row, filled) {
-  const settings = json(row.raw_geom_json || row.properties_json);
-  const source = settings.source_kicad || {};
+  const settings = json(row.properties_json);
+  const options = json(settings.fill_options_json);
+  const source = options.source_kicad || {};
   const list = value => Array.isArray(value) ? value : [];
   const connect = list(source.connect_pads);
   const fill = list(source.fill);
@@ -796,10 +798,14 @@ function zoneSettings(row, filled) {
   const number = (value, fallback) => value != null && Number.isFinite(Number(value)) ? Number(value) : fallback;
   const entry = (expr, key) => expr.find(part => Array.isArray(part) && part[0] === key);
   const value = (expr, key, fallback) => number((entry(expr, key) || [])[1], fallback);
-  const priority = Math.max(0, Math.trunc(number(list(settings.priority)[0], 0)));
+  const priority = Math.max(0, Math.trunc(number(settings.priority, 0)));
   const connection = ["yes", "no", "thru_hole_only"].includes(connect[1]) ? " " + connect[1] : "";
   const fillTokens = ["thermal_gap", "thermal_bridge_width"].map(key =>
     "(" + key + " " + value(fill, key, 0.2) + ")");
+  const smoothing = options.smooth_mode ?? entry(fill, "smoothing")?.[1];
+  const radius = number(options.smooth_radius_mm, value(fill, "radius", 0));
+  if ((smoothing === "fillet" || smoothing === "chamfer") && radius > 0)
+    fillTokens.push("(smoothing " + smoothing + ")", "(radius " + radius + ")");
   for (const key of ["hatch_thickness", "hatch_gap", "hatch_orientation", "hatch_smoothing_level", "hatch_smoothing_value"]) {
     if (entry(fill, key)) fillTokens.push("(" + key + " " + value(fill, key, 0) + ")");
   }
@@ -807,27 +813,26 @@ function zoneSettings(row, filled) {
   return "(hatch " + (["none", "edge", "full"].includes(hatch[1]) ? hatch[1] : "edge") + " " + number(hatch[2], 0.5) + ")" +
     (priority ? " (priority " + priority + ")" : "") +
     " (connect_pads" + connection + " (clearance " + value(connect, "clearance", 0.2) + "))" +
-    " (min_thickness " + number(list(settings.min_thickness)[0], 0.1) + ")" +
+    " (min_thickness " + number(options.min_width_mm ?? list(options.min_thickness)[0] ?? source.min_thickness?.[1], 0.1) + ")" +
     " (fill" + (filled ? " yes" : "") + mode + " " + fillTokens.join(" ") + ")";
 }
 
-function exportZones(ctx, rows, points) {
+function exportZones(ctx, rows) {
   const versioned = group(data(rows, "copper_pour_geometry"), row => row.pour_id);
   const regions = group(data(rows, "copper_pour_region"), row => row.geometry_id);
   const contours = group(data(rows, "copper_pour_contour"), row => row.region_id);
   const segments = group(data(rows, "copper_pour_segment"), row => row.contour_id);
-  const legacy = group(data(rows, "copper_pour_region"), row => row.pour_id);
-  const outlines = entries => flattenMap(entries || [], r => zoneFragment(contours.get(r.id), points, segments));
+  const outlines = entries => flattenMap(entries || [], r => zoneFragment(contours.get(r.id), segments));
   return flattenMap(data(rows, "copper_pour"), row => {
     const layer = layerOf(ctx, row.layer_id);
     if (!layer || layer.slice(-3) !== ".Cu") return [];
     const records = versioned.get(row.id) || [];
     const base = records.find(r => (r.geom_role || "").toUpperCase() === "BASE");
     const actual = records.find(r => (r.geom_role || "").toUpperCase() === "ACTUAL" &&
-      Number(r.fill_state) === 2 && base && Number(r.source_rev) === Number(base.source_rev));
-    const legacyRings = outlines(legacy.get(row.id));
-    const boundary = base ? outlines(regions.get(base.id)) : legacyRings;
-    const fill = actual ? outlines(regions.get(actual.id)) : !base && Number(row.is_filled) ? legacyRings : [];
+      Number(r.fill_state) === 2 && Number(r.source_rev) > 0 &&
+      (!base || Number(r.source_rev) === Math.max(1, Number(base.source_rev))));
+    const fill = actual ? outlines(regions.get(actual.id)) : [];
+    const boundary = base ? outlines(regions.get(base.id)) : fill;
     const net = netOf(ctx, row);
     if (!boundary.length) {
       ctx.notes.add("Copper pours without an exportable boundary were omitted.");
@@ -842,11 +847,8 @@ function exportZones(ctx, rows, points) {
   });
 }
 
-/**
- * Export plain table rows (64-bit IDs are strings). Packed copper rings, if
- * present, are previously decoded by the platform's standard geometry reader.
- */
-function exportKicadBoard(rows, copperPoints) {
+/** Export plain table rows (64-bit IDs are strings). */
+function exportKicadBoard(rows) {
   const stack = boardLayers(rows);
   const globals = new Map(data(rows, "global").map(row => [row.key, row.value]));
   const setup = plotSetup(globals);
@@ -866,7 +868,7 @@ function exportKicadBoard(rows, copperPoints) {
     ctx.footprintItems = new Map(Array.from(components.keys(), id => [id, []]));
     const boardGraphics = graphics(ctx, rows);
     return boardGraphics.concat(exportFootprints(ctx, rows), exportTracks(ctx, rows),
-      exportVias(ctx, rows), exportZones(ctx, rows, copperPoints || {}));
+      exportVias(ctx, rows), exportZones(ctx, rows));
   };
   // A KiCad round trip retains its source coordinate system for absolute Gerber comparisons.
   const measurement = setup.kicadImported ? null : drawingBounds();

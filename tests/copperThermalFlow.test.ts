@@ -222,7 +222,7 @@ test("thermal plan matches worker output and survives official draft export and 
       const id = batch.list(connection)[0].id;
       const [via] = prepareCopperInput(connection, id).viaObstacles;
       connection.prepare("UPDATE via SET net_id=(SELECT net_id FROM copper_pour WHERE id=?) WHERE id=?").run(id, via.id);
-      connection.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=?").run(JSON.stringify({
+      connection.prepare("UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json',?) WHERE id=?").run(JSON.stringify({
         thermal: { through: { pattern: "full" }, smd: { pattern: "full" },
           via: { pattern: "orthogonal", min: 4, max: 4 }, width_mm: 0.1, gap_mm: 0.2 },
       }), id);

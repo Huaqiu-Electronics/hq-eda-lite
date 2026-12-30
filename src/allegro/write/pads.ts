@@ -398,6 +398,8 @@ function ensureStack(
       const index = source.layerIndex;
       if (index >= 0 && index < copper && pad.hasCopper) {
         const boardIndex = onBot ? bot : top + index;
+        // 铜片未声明 PIN 时，该层不写元件盘。过孔仍由 VIA CLASS 成员决定。
+        if (ctx.src.filmPinByLayer?.[boardIndex] === false) continue;
         const scope = onBot
           ? "End"
           : index === 0
@@ -679,7 +681,9 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
       layer_scope: scope,
       layer_id: String(layerId),
       pad_use_type: padUseType,
-      figure_name: source.sourceFigType && source.sourceFigType > 0
+      figure_name: padUseType === "4" && source.regularRelief ? `allegro_relief_${source.figType}`
+        : padUseType === "3" && source.antipadActive ? `allegro_antipad_${source.figType}`
+        : source.sourceFigType && source.sourceFigType > 0
           ? `allegro_fig_${source.sourceFigType}`
           : "",
       geometry_type: String(shape.geometryType),

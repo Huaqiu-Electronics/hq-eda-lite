@@ -256,13 +256,15 @@ function collectBranchKeys(
   return keys;
 }
 
-/** 16.x FRECT 以首角为旋转中心，角度是千分之一度。局部对角点不是板坐标外包。 */
+/** FRECT 首角是旋转中心。17.2 的首角与毫度字段均向后移两个字。 */
 export function etchRectangle(data: Buffer, at: number, units: AllegroUnits, native16: boolean) {
-  if (at < 0 || at + (native16 ? 60 : kFrectSize) > data.length) return;
-  const x = i32(data,at+28), y = i32(data,at+32);
-  const w = i32(data,at+36)-x, h = i32(data,at+40)-y;
+  const native172 = !native16 && (u32(data,0) & 0xffffff00) === 0x140400;
+  if (at < 0 || at + (native16 ? 60 : native172 ? 68 : kFrectSize) > data.length) return;
+  const origin = native16 ? 28 : 36;
+  const x = i32(data,at+origin), y = i32(data,at+origin+4);
+  const w = i32(data,at+origin+8)-x, h = i32(data,at+origin+12)-y;
   if (w <= 0 || h <= 0) return;
-  const angle = native16 ? i32(data,at+56) : 0;
+  const angle = native16 || native172 ? i32(data,at+origin+28) : 0;
   const turn = ((angle % 360000) + 360000) % 360000;
   const rad = turn * Math.PI / 180000;
   // 正交旋转使用整数轴向量，避免在存储单位边界引入三角误差。
@@ -291,7 +293,8 @@ function appendEtchFrects(
   const box = expandBoxPct(makeBoardBox(board), 35);
   const seen = new Set(pours.map((p) => p.sourceKey ?? 0).filter((k) => k !== 0));
   let added = 0;
-  for (let i = 0; i + kFrectSize <= data.length; i += 4) {
+  const recordSize = board.segLayout16 ? 60 : kFrectSize;
+  for (let i = 0; i + recordSize <= data.length; i += 4) {
     if (data[i] !== kTypeFrect || (data[i + 1] ?? 0) > 2 || data[i + 2] !== kClassEtch) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax || seen.has(key)) continue;
@@ -488,6 +491,8 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     if (subclass !== kSubOutline && subclass !== kSubDesignOut) continue;
     // 板级 LINE 的哨兵与 SHAPE 不同，封装局部线不能替代板级胶片轮廓。
     if (hasBoardShapes && u32(data, i + 12) !== u32(data, 0x5c)) continue;
+    // 定义侧 OUTLINE 线位于定义坐标系，板上只绘制放置实例的副本。
+    if (nativeIndex && board.fpDefKeys.has(u32(data, i + 12))) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax) continue;
     const first = u32(data, i + (layout16 ? 20 : 24));

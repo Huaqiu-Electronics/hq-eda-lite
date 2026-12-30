@@ -4,6 +4,8 @@ import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CurveMath } from "../src/geometry/curveMath";
 import { OrdinaryCopper } from "../src/board/copper/ordinaryCopper";
+import { differenceJob, startDifference } from "../src/board/copper/parallelDifference";
+import { unpackOffset } from "../src/board/copper/packedOffset";
 import type { CopperContact } from "../src/board/copper/planObjects";
 import { RegionDifference } from "../src/geometry/regionDifference";
 import type { CurveRegion } from "../src/geometry/curveTypes";
@@ -16,6 +18,21 @@ const math = new CurveMath();
 const rect = (x: number, y: number, w: number, h: number) => [{
   outer: math.lines([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]), holes: [],
 }];
+
+test("packed safety difference preserves direct holes, arcs, precision and source order", async () => {
+  const base = rect(-5000000, -5000000, 10000000, 10000000);
+  const cuts = [{ outer: math.circle({ x: 0, y: 0 }, 3000000),
+    holes: [math.circle({ x: 0, y: 0 }, 1500000)] }, ...rect(-300000, -300000, 600000, 600000)];
+  for (const error of [1000, 100]) {
+    const clip = new ClipRegionBool(error);
+    const expected = clip.run("difference", base, cuts);
+    assert.equal(expected.length, 2);
+    const job = await differenceJob(clip.packDifference(base, cuts), error);
+    assert.deepEqual(unpackOffset(job.result), expected);
+    assert.equal(job.profile.input_vertices, clip.profile.input_vertices);
+    assert.equal(startDifference(new Int32Array(new SharedArrayBuffer(4)), clip, base, cuts), undefined);
+  }
+});
 
 test("opening a difference tree preserves holes, nested islands and separate components", () => {
   const clip = new ClipRegionBool();

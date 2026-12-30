@@ -1,3 +1,4 @@
+import { isLayout25 } from "./layout25.js";
 import { parallelOffset172 } from "./parallelOffset172.js";
 import { u32 } from "./buf.js";
 import { readBoundaryRing } from "./ring16.js";
@@ -51,14 +52,15 @@ export function groupKeys(data: Buffer, arrays: ReadonlyMap<number,number>, tabl
 function members172(data: Buffer, arrays: ReadonlyMap<number,number>, table: number,
                     shapes: ReadonlyMap<number,number>, nets: ReadonlyMap<number,string>) {
   if (table + 32 > data.length) return;
+  const extra = isLayout25(u32(data,0)) ? 4 : 0;
   const at = arrays.get(u32(data,table+28)) ?? -1;
-  if (at < 0 || at + 428 > data.length || u32(data,at+8) !== u32(data,table+4) ||
+  if (at < 0 || at + extra + 428 > data.length || u32(data,at+8) !== u32(data,table+4) ||
       u32(data,at+12) !== 0) return;
   const capacity = u32(data,at+16), count = u32(data,at+20);
   if (capacity > 100 || count > capacity) return;
   const keys = new Set<number>();
   for (let j=0; j<count; ++j) {
-    const k = u32(data,at+28+4*j);
+    const k = u32(data,at+28+extra+4*j);
     if (!k || (!shapes.has(k) && !nets.has(k))) continue;
     if (keys.has(k) || (shapes.has(k) && nets.has(k))) return;
     keys.add(k);
@@ -129,7 +131,7 @@ export function linkBases16(data: Buffer, start: number, board: CopperBoard) {
 
 /** 只接受已核实的 17.2 布局。17.4 的数组起点不同。 */
 export function linkBases172(data: Buffer, start: number, board: CopperBoard) {
-  if (data.length >= 4 && (u32(data, 0) & 0xffffff00) === 0x140400) linkBoundaries(data, start, board, 4);
+  if (data.length >= 4 && ((u32(data, 0) & 0xffffff00) === 0x140400 || isLayout25(u32(data,0)))) linkBoundaries(data, start, board, 4);
 }
 
 /** 共享身份、闭链与完整性校验。shift 只选择本版已知的段头及引用字段位置。 */
@@ -256,6 +258,7 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
     if (!holes) continue;
     // 同源岛复用不可变编辑边界，各岛原有的 ACTUAL 孔仍相互独立。
     for (const p of members) {
+      if (shift) p.sourceBaseKey = id;
       p.sourceOuter = outer;
       p.sourceHoles = holes;
       // 只处理 17.2 明确的 0x0d01 动态边界状态，未知状态沿用原始实铜。

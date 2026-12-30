@@ -1,7 +1,8 @@
+import { isLayout25 } from "./layout25.js";
 /** 17.x object scan (AllegroObjects.cpp). */
 
 import { u32 } from "./buf.js";
-import type { AllegroComp, AllegroNet } from "./types.js";
+import { AllegroImportError, type AllegroComp, type AllegroNet } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
 export function readObjects17(
@@ -41,9 +42,23 @@ export function readObjects17(
   }
 
   const nets: AllegroNet[] = [];
-  for (const [key, netAt] of netsMap) {
+  // 25.1 NET is a sentinel-terminated list. The last named net is a live
+  // record too; its next field points to the board's list owner, not a NET.
+  const ordered = new Map<number,number>();
+  const linked = data.length >= 4 && isLayout25(u32(data,0));
+  if (linked) {
+    if (data.length < 0x90) throw new AllegroImportError("NET 链头不完整");
+    const owner = u32(data,0x88);
+    for (let key = u32(data,0x8c); key && key !== owner;) {
+      const at = netsMap.get(key);
+      if (at === undefined || ordered.has(key)) throw new AllegroImportError("NET 链断开或成环");
+      ordered.set(key,at);
+      key = u32(data,at+8);
+    }
+  }
+  for (const [key, netAt] of linked ? ordered : netsMap) {
     const next = u32(data, netAt + 8);
-    if (next !== 0 && !netsMap.has(next)) continue;
+    if (!linked && next !== 0 && !netsMap.has(next)) continue;
     let name = (names.get(u32(data, netAt + 12)) ?? "").trim();
     if (name.startsWith("\\") && name.endsWith("\\")) name = name.slice(1, -1);
     // 空名 NET 仍保留键：铜层归属不依赖网名是否非空。

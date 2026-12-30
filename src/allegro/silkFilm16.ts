@@ -167,7 +167,9 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   const fabrication: OutlineFilm16[] = [];
   const processFilms = new Map<string, OutlineFilm16 | null>();
   const drawingFilms = new Map<number, OutlineFilm16>();
-  const inline = data.length >= 4 && (u32(data,0) & 0xffffff00) === 0x130200;
+  const layout0 = data.length >= 4 ? u32(data,0) & 0xffffff00 : 0;
+  // 16.0/16.2/16.3/16.4 胶片名内联 20 字节，笔宽在 +36。16.3 若仍读 +24 会得到 0。
+  const inline = layout0 === 0x130200 || layout0 === 0x130400 || layout0 === 0x130c00 || layout0 === 0x131000;
   const widthOffset = inline ? 36 : 24;
   if (data.length < 0xb4 || start < 0 || (u32(data,0) >>> 16) !== 0x13) return { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms };
   const defs: Index = new Map(), inst: Index = new Map(), films: Index = new Map();
@@ -193,14 +195,24 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   const selected = new Map<string, Target & { raw: number; codes: Set<number> }>();
   // 原生铜片内嵌名称占 20 字节。只对已核验的记录布局读取零宽文字的笔宽。
   const layout = u32(data,0) & 0xffffff00;
-  const penOffset = [0x130200,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
+  const penOffset = [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
   // 铜片和图签共用同一份选择结果及原始笔宽，不能从被排除的同层候选借用成员。
   for (const [copperLayer,film] of copper.entries()) {
     const formats = film?.drawingFormats;
     if (!film || !formats?.length || copperLayer >= board.copperCount) continue;
     // 内置子类有固定编号。用户子类必须全部登记，不能只发布可识别的子集。
-    if (!formats.every(c => (c & 255) === 1 ? c === 0xfa01 || c === 0xfc01 || board.boardSubNames?.[c >>> 8] :
-        (c >>> 8) >= 0xf9 || board.drawingSubNames?.[c >>> 8])) continue;
+    if (!formats.every(c => {
+      const kind = c & 255, sub = c >>> 8;
+      // 内置 BOARD GEOMETRY 子类使用固定编号。0xfb01 不能因为不在用户子类表里而丢掉同片图形。
+      if (kind === 1) return [0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(c) ||
+        (sub < 0xf9 && !!board.boardSubNames?.[sub]);
+      if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
+      if (kind === 9) return !!board.packageSubNames?.[sub];
+      if (kind === 0x14) return sub === copperLayer;
+      // DRC ERROR CLASS 与本层铜成员同片声明时一并出图。AL0192 内层因此才能带上 TITLE_BLOCK。
+      if (kind === 5) return true;
+      return false;
+    })) continue;
     processFilms.set("etch/"+copperLayer,{ use:"etch", onBottom:false, copperLayer,
       process:true, boardLayers:new Set(formats), widthMm:board.units.rawToMm(film.width) });
   }

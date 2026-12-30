@@ -58,8 +58,8 @@ test("AD binary and ASCII polygons preserve POURINDEX through HQPCBX reload", ()
     assert.equal(ascii[0]!.pourIndex, expected);
     assert.equal(binary.pourIndex, expected);
     const row = write(1, [], undefined, binary.pourIndex).rows("copper_pour")[0]!;
-    assert.equal(JSON.parse(row.raw_geom_json || "{}").pour_order, expected);
-    assert.equal(new CopperOptions().read(row.raw_geom_json).order, expected ?? 0);
+    assert.equal(JSON.parse(row.properties_json || "{}").pour_order, expected ?? 0);
+    assert.equal(new CopperOptions().read(row.properties_json).order, expected ?? 0);
   }
 });
 
@@ -80,14 +80,14 @@ test("AD neck removal threshold survives binary and ASCII import, reload and rul
     for (const poly of [binary, ascii[0]!]) {
       assert.equal(poly.neckWidthMm, expected);
       const row = write(1, [], undefined, poly.pourIndex, poly.neckWidthMm).rows("copper_pour")[0]!;
-      const rules = new CopperOptions().read(row.raw_geom_json);
+      const rules = new CopperOptions().read(row.properties_json);
       assert.equal(rules.order, 25);
       assert.equal(rules.values.altium_remove_necks, expected ? true : undefined);
       assert.equal(rules.minWidth, (expected ?? 0.2) * 1_000_000);
     }
   }
   const readWidth = (layer: number) => new CopperOptions().read(
-    write(layer, [], undefined, undefined, 0.127).rows("copper_pour")[0]!.raw_geom_json).minWidth;
+    write(layer, [], undefined, undefined, 0.127).rows("copper_pour")[0]!.properties_json).minWidth;
   assert.equal(readWidth(1), 127000);
   assert.equal(readWidth(39), 200000);
 });
@@ -110,6 +110,27 @@ test("AD REMOVEDEAD is independent of area filtering in binary and ASCII polygon
       assert.equal(p.minPolygonArea, undefined);
     }
   }
+});
+
+test("AD region and fill keepouts retain their physical layers and a global keepout spans the stack", () => {
+  const src = emptyAltiumBoard();
+  src.stack.copper = [1, 7, 32].map(altiumIndex => ({
+    altiumIndex, name: String(altiumIndex), isPlane: false, hasCopper: true, copperMm: 0.035,
+    hasDiel: false, dielMm: 0, dielMaterial: "", dielConst: 0, dielType: 0,
+  }));
+  for (const altiumLayer of [1, 7, 56]) src.regions.push({ ...island, altiumLayer, polyIndex: -1, keepout: true });
+  src.fills.push({ altiumLayer: 32, netName: "", keepout: true, angleDeg: 0, x1Mm: 1, y1Mm: 2, x2Mm: 3, y2Mm: 4 });
+  const edit = new BoardEdit(buildEmptyHqpcbx(3));
+  writeKeepoutAreas({ src, edit, board: edit, copper: 3, nets: buildNetMaps(src), stats: emptyStats(),
+    compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() }, src);
+  const db = openHqpcbxText(edit.serialize()).database!;
+  try {
+    const layers = ["F.Cu", "In1.Cu", "B.Cu"];
+    const rows = db.prepare("SELECT CAST(id AS TEXT) id,usage_raw FROM area_figure ORDER BY id").all();
+    assert.deepEqual(rows.map(r => r.usage_raw || ""), ["F.Cu", "In1.Cu", "", "B.Cu"]);
+    for (const i of [0, 1, 2]) assert.deepEqual(readBoardAreas(db, i, layers).keepouts.map(k => k.id),
+      rows.filter(r => !r.usage_raw || r.usage_raw === layers[i]).map(r => r.id));
+  } finally { db.close(); }
 });
 
 test("AD rotated Fill uses its own net and layer, blocks foreign and floating copper and anchors REMOVEDEAD", async () => {
@@ -168,7 +189,7 @@ test("AD binary and ASCII area thresholds use squared AU, independently of REMOV
     for (const p of [binary, ascii[0]!]) {
       assert.equal(p.minPolygonArea, expected);
       const edit = write(1, [island], undefined, 1, 0.127, p.minPolygonArea);
-      const rules = new CopperOptions().read(edit.rows("copper_pour")[0]!.raw_geom_json);
+      const rules = new CopperOptions().read(edit.rows("copper_pour")[0]!.properties_json);
       assert.equal(rules.minPolygonArea, expected);
       assert.equal(rules.islandMinArea, undefined);
       assert.equal(rules.minWidth, 127000);
@@ -176,8 +197,8 @@ test("AD binary and ASCII area thresholds use squared AU, independently of REMOV
     }
   }
   const plane = write(39, [], undefined, 1, 0.1, 1612900000000);
-  assert.equal(new CopperOptions().read(plane.rows("copper_pour")[0]!.raw_geom_json).minPolygonArea, undefined);
-  assert.throws(() => new CopperOptions().read({ min_polygon_area_dbu2: -1 }), /面积/);
+  assert.equal(new CopperOptions().read(plane.rows("copper_pour")[0]!.properties_json).minPolygonArea, undefined);
+  assert.throws(() => new CopperOptions().read({ version: 1, fill_options_json: '{"min_polygon_area_dbu2":-1}' }), /面积/);
 });
 
 test("AD Polygon Cutout survives reload as a pour-only exclusion on its physical layer", () => {
@@ -247,7 +268,7 @@ test("AD 严格嵌套且有源铜面的异网内区先铺，保留源序号与�
     writeCopper({ src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
       compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() });
     return new BoardEdit(edit.serialize()).rows("copper_pour").map(row => {
-      const raw = JSON.parse(row.raw_geom_json);
+      const raw = JSON.parse(row.properties_json);
       return [row.figure_name, raw.pour_order, raw.source_pour_index];
     });
   }
@@ -262,12 +283,12 @@ test("AD 严格嵌套且有源铜面的异网内区先铺，保留源序号与�
 
 test("only a split plane can publish its boundary without cached islands", () => {
   const plane = write(39, []);
-  assert.equal(plane.rows("copper_pour")[0]!.is_filled, "1");
+  assert.equal(plane.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")?.fill_state, "2");
   assert.deepEqual(plane.rows("copper_pour_geometry").map(g => [g.geom_role, g.fill_state]),
     [["BASE", "1"], ["ACTUAL", "2"]]);
   const empty = write(1, [{ ...island, pts: [] }, { ...island, netName: "OTHER" },
     { ...island, altiumLayer: 32 }]);
-  assert.equal(empty.rows("copper_pour")[0]!.is_filled, "0");
+  assert.equal(empty.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")?.fill_state, "0");
   assert.deepEqual(empty.rows("copper_pour_geometry").map(g => [g.geom_role, g.fill_state]),
     [["BASE", "1"], ["ACTUAL", "0"]]);
 });
@@ -288,21 +309,21 @@ test("a collapsed line ring has no area while an arc and its chord enclose coppe
   const [a, b] = square(1, 2);
   // 闭合点重复不能把两点往返误计为有效岛。
   const empty = write(1, [{ ...island, pts: [a!, b!, b!, a!] }]);
-  assert.equal(empty.rows("copper_pour")[0]!.is_filled, "0");
+  assert.equal(empty.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")?.fill_state, "0");
   const actual = empty.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL");
   assert.equal(actual?.fill_state, "0");
   assert.ok(empty.rows("copper_pour_region").every(r => r.geometry_id !== actual?.id));
   // 斜线往返有多个不同坐标，但不能生成虚假的铜岛。
   const line = [0, 2, 3, 4, 2, 0].map(x => ({ ...a!, xMm: x, yMm: 1 + 2 * x }));
-  assert.equal(write(1, [{ ...island, pts: line }]).rows("copper_pour")[0]!.is_filled, "0");
+  assert.equal(write(1, [{ ...island, pts: line }]).rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")?.fill_state, "0");
   // 两瓣面积相消的交叉轮廓仍有非共线顶点，须保留。
   const pts = square(1, 2);
   assert.equal(write(1, [{ ...island, pts: [pts[0]!, pts[2]!, pts[1]!, pts[3]!] }])
-    .rows("copper_pour")[0]!.is_filled, "1");
+    .rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")?.fill_state, "2");
   // 半圆保留原生弧，细分闭合弦只为满足下游三顶点约束。
   const arc = { ...b!, isArc: true, cxMm: 2, cyMm: 0, radiusMm: 1 };
   const filled = write(1, [{ ...island, pts: [a!, arc], arcResolutionMm: 0.001 }]);
-  assert.equal(filled.rows("copper_pour")[0]!.is_filled, "1");
+  assert.equal(filled.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")?.fill_state, "2");
   assert.equal(filled.rows("copper_pour_segment").filter(s => s.segment_type === "2").length, 1);
 });
 
@@ -426,7 +447,7 @@ test("standalone copper preserves BASE and plots the ACTUAL outer ring and hole 
     writeCopper({src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
       compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map()});
     const saved = new BoardEdit(edit.serialize());
-    assert.equal(new CopperOptions().read(saved.rows("copper_pour")[0]!.raw_geom_json, false).fixed, true);
+    assert.equal(new CopperOptions().read(saved.rows("copper_pour")[0]!.properties_json, false).fixed, true);
     const segs = saved.rows("copper_pour_segment");
     assert.equal(segs.length, 16);
     assert.deepEqual(saved.rows("copper_pour_geometry").map(g => g.geom_role), ["BASE", "ACTUAL"]);

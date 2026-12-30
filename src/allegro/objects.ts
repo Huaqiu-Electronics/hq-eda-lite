@@ -87,7 +87,8 @@ export class NativeIndex {
       if (type === 4) valid = this.word(at + 12) !== 0;
       if (type === 0x1c) {
         const count = this.word(at + 48) >>> 16;
-        valid = this.names.has(this.word(at + 12)) && count > 0 && count <= 256;
+        // count==0 的具名栈（如 NULL）没有铜层，仍须能被引脚引用解析到。
+        valid = this.names.has(this.word(at + 12)) && count <= 256;
       }
     }
     if (!valid) return;

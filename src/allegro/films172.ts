@@ -1,9 +1,11 @@
+import { isLayout25, listShift } from "./layout25.js";
 import { i32, u32 } from "./buf.js";
 import { readDrillSymbols172 } from "./drillSymbols172.js";
-import { chain, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
+import { chain, fabricationPages16, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
 import { drawingShapes16 } from "./drawingShapes16.js";
 import type { AllegroBoard } from "./types.js";
+import type { CopperFilm } from "./copperFilm.js";
 
 type Index = Map<number,number>;
 type Film = OutlineFilm16 & { use: "silk" | "soldermask" | "pastemask" | "assembly" | "dimension" | "outline"; copper?: number };
@@ -12,8 +14,15 @@ function put(table: Index, key: number, at: number) {
 }
 
 /** 17.2 FILM -> group -> ordered class/subclass list. No name or coordinate inference. */
-export function projectFilms172(data: Buffer, start: number, board: AllegroBoard) {
-  if (data.length < 0xb4 || start < 0 || (u32(data,0) >>> 8) !== 0x1404) return;
+export function projectFilms172(data: Buffer, start: number, board: AllegroBoard,
+                               copperFilms?: readonly (CopperFilm | undefined)[]) {
+  if (data.length < 0xb4 || start < 0) return;
+  const header = listShift(u32(data,0));
+  const newer = isLayout25(u32(data,0));
+  if (data.length < 0xb4 + header || (!newer && (u32(data,0) >>> 8) !== 0x1404)) return;
+  // UPREV adds a word to STR_WRAP before the text reference, to STR before
+  // its string bytes and to the font table before the first 64-byte metric.
+  const extra = newer ? 4 : 0;
   const films: Index = new Map(), groups: Index = new Map(), layers: Index = new Map();
   const labels: Index = new Map(), strings: Index = new Map(), instances: Index = new Map();
   // 17.2 的放置记录在 +12 引用 FDEF。同键不同定义不能污染当前元件的图形链。
@@ -30,12 +39,13 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
         (!definitions.has(id) || definitions.get(id) === u32(data,i+12))) put(instances,id,i);
     // 无 class 的载荷不是 STR。只有带所有者的 STR_WRAP 能进入文字链。
     if ((type === 0x30 && (h&0xff0000) && u32(data,i+12)) || type === 3) put(labels,id,i);
-    if (type === 0x31 && (h&0xff0000) && i+24 <= data.length) put(strings,id,i);
-    if (h === 0x80036 && i+32 <= data.length && u32(data,i+16) && i+32+64*u32(data,i+16) <= data.length)
+    if (type === 0x31 && (h&0xff0000) && i+24+extra <= data.length) put(strings,id,i);
+    if (h === 0x80036 && i+32 <= data.length && u32(data,i+16) && i+32+extra+64*u32(data,i+16) <= data.length)
       font = font === -1 ? i : -2;
   }
+  const fabrication: Film[]=[];
   const targets = new Map<string, Film | null>();
-  for (const at of chain(data,films,u32(data,0xac),u32(data,0xb0))) {
+  for (const at of chain(data,films,u32(data, header + 0xac),u32(data, header + 0xb0))) {
     const group = u32(data,at+12), g = groups.get(group) ?? -1;
     if (g < 0 || u32(data,g+8) !== u32(data,at+4)) continue;
     // A repeated class is an ambiguous declaration, even when all required codes occur.
@@ -46,6 +56,10 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const member = processFilm16(codes,board.boardSubNames,board.drawingSubNames,board.copperCount,board.manufacturingSubNames);
     // 17.2 也允许无板框的技术片。独立丝印的位号可省，制造笔层必须来自当前板。
     function publish(use: Film["use"], onBottom: boolean, copper?: number) {
+      if (use==="dimension") {
+        fabrication.push({use,onBottom,boardLayers:codes,process:true,widthMm:board.units.rawToMm(raw)});
+        return;
+      }
       const key = [use,onBottom,copper].join("/");
       targets.set(key,targets.has(key) ? null : { use,onBottom,copper,boardLayers:codes,
         process:use !== "outline",widthMm:board.units.rawToMm(raw) });
@@ -78,6 +92,18 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       if (!j) select("outline",false,[...etch,0xf409],j);
     }
   }
+  // 组合铜片的 DRAWING FORMAT 不替代同片的 BOARD GEOMETRY/OUTLINE。
+  // 按已解析的物理铜片投影板级与放置实例，定义侧图形不直接进入板坐标。
+  copperFilms?.forEach((film,layer) => {
+    if (!film?.outline || film.negative || !film.drawingFormats?.length) return;
+    const outline: Film = { use:"outline",onBottom:false,copper:layer,
+      boardLayers:new Set([0xfd01]),widthMm:board.units.rawToMm(film.width) };
+    targets.set(["outline",false,layer].join("/"),outline);
+  });
+  // 同用途的制板图按 MANUFACTURING 声明的 NCLEGEND 物理层跨独立发布。
+  for (const page of fabricationPages16(fabrication,board.manufacturingSubNames,board.copperCount)) {
+    targets.set("dimension/"+(page.fabSheet ?? 0), {...page,use:"dimension"});
+  }
   for (const film of targets.values()) {
     if (!film) continue;
     const members = new Map([...film.boardLayers!].map(k => [k,film]));
@@ -86,14 +112,18 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const lines = silkLines16(data,board,start,placed,new Map(),[],members,view,definitions);
     const use = film.use;
     if (use === "outline") {
-      if (!lines.length) continue;
+      // OUTLINE 既可由 LINE 组成，也可由独立闭合 SHAPE 或 RECT 组成。
+      const shapes = drawingShapes16(data,start,board,placed,new Map([[0xfd01,view]]),definitions);
+      if (!lines.length && !shapes.length) continue;
       board.filmOutlineByLayer[film.copper!] = false;
-      for (const line of lines) board.gfx.push({ ...line, use:"etch", layerIndex:film.copper! });
+      for (const g of [...lines,...shapes]) board.gfx.push({ ...g, use:"etch", layerIndex:film.copper! });
       continue;
     }
     const onBottom = film.onBottom;
-    board.gfx = board.gfx.filter(g => g.use !== use || !!g.onBottom !== onBottom);
-    board.texts = board.texts.filter(t => t.use !== use || !!t.onBottom !== onBottom);
+    // 同一工艺层上的不同页共用板框，但不能互相清掉已生成的图元。
+    const page=film.fabSheet ? {fabSheet:film.fabSheet} : {};
+    board.gfx = board.gfx.filter(g => g.use !== use || !!g.onBottom !== onBottom || g.fabSheet!==film.fabSheet);
+    board.texts = board.texts.filter(t => t.use !== use || !!t.onBottom !== onBottom || t.fabSheet!==film.fabSheet);
     // PIN 与 VIA CLASS 独立。仅删去未入选的本面工艺槽，保留导体槽。
     if (use === "soldermask" || use === "pastemask") {
       const side=Number(onBottom), paste=use === "pastemask";
@@ -101,34 +131,81 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       if (!members.has((paste ? 0xfb12 : 0xfd12)-256*side))
         for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
     }
-    for (const line of lines) board.gfx.push({ ...line,filmMember16:true });
-    for (const shape of drawingShapes16(data,start,board,placed,members,definitions)) board.gfx.push({ ...shape,filmMember16:true });
-    if (use === "dimension") readDrillSymbols172(data,start,board,film.boardLayers!,film.widthMm);
+    for (const line of lines) board.gfx.push({ ...line,...page,filmMember16:true });
+    for (const shape of drawingShapes16(data,start,board,placed,members,definitions)) board.gfx.push({ ...shape,...page,filmMember16:true });
+    if (use === "dimension") readDrillSymbols172(data,start,board,film.boardLayers!,film.widthMm,film);
     if (font < 0) continue;
     // STR_WRAP links are anchored by the board or the placed symbol. Check the reverse string link too.
-    const heads = new Map([[u32(data,0x8c),u32(data,0x90)]]);
+    const heads = new Map([[u32(data, header + 0x8c),u32(data, header + 0x90)]]);
     for (const [id,off] of instances) if (off >= 0) heads.set(id,u32(data,off+52));
     const mm = (addr: number) => board.units.rawToMm(i32(data,addr));
     for (const [owner,head] of heads) {
       const list = chain(data,labels,owner,head);
       for (const at of list) {
         const h = u32(data,at);
-        if ((h & 65535) !== 0x30 || !members.has(h >>> 16) || at+56 > data.length || u32(data,at+12) !== owner) continue;
-        const str = strings.get(u32(data,at+28)) ?? -1;
+        if ((h & 65535) !== 0x30 || !members.has(h >>> 16) || at+extra+56 > data.length || u32(data,at+12) !== owner) continue;
+        const str = strings.get(u32(data,at+extra+28)) ?? -1;
         if (str < 0 || u32(data,str) !== h+1 || u32(data,str+8) !== u32(data,at+4) ||
-            u32(data,str+12) !== u32(data,at+40) || u32(data,str+16) !== u32(data,at+44)) continue;
+            u32(data,str+12) !== u32(data,at+extra+40) || u32(data,str+16) !== u32(data,at+extra+44)) continue;
         // The length includes a trailing NUL. It contributes no advance to centered text.
         const length = u32(data,str+20) >>> 16, block = data[at+20]!, align = data[at+22]!;
-        if (!length || str+24+length > data.length || !block || block > u32(data,font+16) || align < 1 || align > 3) continue;
-        const text = data.toString("latin1",str+24,str+24+length).split("\0")[0]!;
-        const item = font+32+(block-1)*64, heightMm = mm(item+8), charWidthMm = mm(item+12);
+        if (!length || str+24+extra+length > data.length || !block || block > u32(data,font+16) || align < 1 || align > 3) continue;
+        const text = data.toString("latin1",str+24+extra,str+24+extra+length).split("\0")[0]!;
+        const item = font+32+extra+(block-1)*64, heightMm = mm(item+8), charWidthMm = mm(item+12);
         const advanceMm = charWidthMm+mm(item+16), strokeMm = mm(item+28) || film.widthMm;
         if (!text || heightMm<=0 || charWidthMm<=0 || advanceMm<=0 || strokeMm<=0) continue;
-        board.texts.push({ use,onBottom,text,filmMember16:true,refdes:((h>>>16)&255) === 13 ? text : undefined,
+        board.texts.push({ use,onBottom,text,...page,filmMember16:true,refdes:((h>>>16)&255) === 13 ? text : undefined,
           heightMm,charWidthMm,advanceMm,strokeMm,strokeGridMm:board.units.rawToMm(1),
-          xMm:mm(at+40),yMm:mm(at+44),angleDeg:i32(data,at+52)/1000,mirror:!!data[at+23],
+          xMm:mm(at+extra+40),yMm:mm(at+extra+44),angleDeg:i32(data,at+extra+52)/1000,
+          // 25.1 镜像标志是样式高字节的 bit 1，bit 0 可以单独置位。
+          mirror:newer ? !!(data[at+23]! & 2) : !!data[at+23],
           align:align === 3 ? "center" : align === 2 ? "right" : "left" });
       }
     }
   }
+  if (!copperFilms) return;
+  const valid = (code: number) => {
+    const kind = code & 255, sub = code >>> 8;
+    // 内置 BOARD GEOMETRY 子类使用固定编号。0xfb01 与已登记的 OUTLINE50 等同片声明时必须整组发布。
+    if (kind === 1) return [0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(code) ||
+      (sub < 0xf9 && !!board.boardSubNames?.[sub]);
+    if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
+    if (kind === 9) return !!board.packageSubNames?.[sub];
+    return false;
+  };
+  copperFilms.forEach((film, layer) => {
+    const formats = film?.drawingFormats;
+    if (!film || !formats?.length || layer >= board.copperCount || !formats.every(valid)) return;
+    const target: OutlineFilm16 = { use: "etch", onBottom: false, copperLayer: layer, process: true,
+      boardLayers: new Set(formats), widthMm: board.units.rawToMm(film.width) };
+    const members = new Map(formats.map(code => [code, target]));
+    const lines = silkLines16(data, board, start, placed, new Map(), [], members, target, definitions);
+    const shapes = drawingShapes16(data, start, board, placed, members, definitions);
+    for (const g of [...shapes, ...lines]) board.gfx.push({ ...g, use: "etch", layerIndex: layer, filmMember16: true });
+    if (font < 0) return;
+    const heads = new Map([[u32(data, header + 0x8c), u32(data, header + 0x90)]]);
+    for (const [id, off] of instances) if (off >= 0) heads.set(id, u32(data, off + 52));
+    const mm = (addr: number) => board.units.rawToMm(i32(data, addr));
+    for (const [owner, head] of heads) {
+      const list = chain(data, labels, owner, head);
+      for (const at of list) {
+        const h = u32(data, at);
+        if ((h & 65535) !== 0x30 || !members.has(h >>> 16) || at + extra + 56 > data.length || u32(data, at + 12) !== owner) continue;
+        const str = strings.get(u32(data, at + extra + 28)) ?? -1;
+        if (str < 0 || u32(data, str) !== h + 1 || u32(data, str + 8) !== u32(data, at + 4) ||
+            u32(data, str + 12) !== u32(data, at + extra + 40) || u32(data, str + 16) !== u32(data, at + extra + 44)) continue;
+        const length = u32(data, str + 20) >>> 16, block = data[at + 20]!, align = data[at + 22]!;
+        if (!length || str + 24 + extra + length > data.length || !block || block > u32(data, font + 16) || align < 1 || align > 3) continue;
+        const text = data.toString("latin1", str + 24 + extra, str + 24 + extra + length).split("\0")[0]!;
+        const item = font + 32 + extra + (block - 1) * 64, heightMm = mm(item + 8), charWidthMm = mm(item + 12);
+        const advanceMm = charWidthMm + mm(item + 16), strokeMm = mm(item + 28) || target.widthMm;
+        if (!text || heightMm <= 0 || charWidthMm <= 0 || advanceMm <= 0 || strokeMm <= 0) continue;
+        board.texts.push({ use: "etch", onBottom: false, copperLayer: layer, text, filmMember16: true,
+          heightMm, charWidthMm, advanceMm, strokeMm, strokeGridMm: board.units.rawToMm(1),
+          xMm: mm(at + extra + 40), yMm: mm(at + extra + 44), angleDeg: i32(data, at + extra + 52) / 1000,
+          mirror: newer ? !!(data[at + 23]! & 2) : !!data[at + 23],
+          align: align === 3 ? "center" : align === 2 ? "right" : "left" });
+      }
+    }
+  });
 }

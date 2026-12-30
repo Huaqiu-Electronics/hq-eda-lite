@@ -69,6 +69,37 @@ export function renderGerbvPins(
     drillForSpan,
   } = context;
   const renderThermal = thermalRegions(proj);
+  // 信号层负片只消费导入时已逐实例确定的开窗槽。
+  const renderResolved = context.exportProfile.vendor === "allegro" && planeNegLayerIds.size
+    ? thermalRegions(proj, false, true) : undefined;
+  // 负片层普通盘为空时，金标仍按本层避让槽暗闪。pinGeometry 只收集普通盘，这里补上缺席层。
+  const antipadOnlyByStack = new Map<string, Array<{ lid: number; w: number; h: number }>>();
+  if (context.exportProfile.vendor === "allegro" && planeNegLayerIds.size) {
+    const nodes = proj.rows("object_node");
+    const objects = new Map(nodes.map((n) => [n.id, n.object_id]));
+    const parent = new Map(nodes.map((n) => [n.object_id, objects.get(n.parent_node_id)]));
+    const regular = new Set<string>();
+    const antis: Array<{ stack: string; lid: number; w: number; h: number }> = [];
+    for (const g of proj.rows("pad_geometry")) {
+      const use = Number(g.pad_use_type);
+      if (use !== 1 && use !== 3) continue;
+      const stack = parent.get(g.id);
+      if (!stack) continue;
+      const lid = Number(normalizeCopperLayerId(g.layer_id));
+      if (!planeNegLayerIds.has(lid)) continue;
+      const w = Number(g.width_mm) || 0;
+      const h = Number(g.height_mm) || 0;
+      if (!(w > 0) || !(h > 0)) continue;
+      if (use === 1) regular.add(`${stack}/${lid}`);
+      else antis.push({ stack, lid, w, h });
+    }
+    for (const anti of antis) {
+      if (regular.has(`${anti.stack}/${anti.lid}`)) continue;
+      const list = antipadOnlyByStack.get(anti.stack) ?? [];
+      list.push({ lid: anti.lid, w: anti.w, h: anti.h });
+      antipadOnlyByStack.set(anti.stack, list);
+    }
+  }
   let { tBench } = context;
   for (const row of proj.rows("component_pin")) {
     const {
@@ -273,6 +304,9 @@ export function renderGerbvPins(
         }
         continue;
       }
+      if (renderResolved && !planeLayerIds.has(padLid) && planeNegLayerIds.has(padLid) &&
+          renderResolved(ensure(padLid), String(def?.padstack_def_id || ""), padLid, Number(holeX), Number(holeY),
+            drillAngle, p.mirrored)) continue;
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
         // 负片：开窗用 %LPD*% 暗闪（金标 pgp/GND D03 全暗）。不读 fill_options。
         // 正片异网：勿盲跳过——交下方 suppressConnected（走线/岛铜/AntiPad 热孔）；
@@ -383,9 +417,9 @@ export function renderGerbvPins(
       // 注意：不可对全部通孔（hole>0）豁免抑制——14/24/48 会 liteOnly 过闪数百 mm²。
       if (
         viaSuppressLayerIds.has(padLid) &&
+        !dynamicSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&
-        !outerCopperKeys.has(layerKey) &&
-        pourIslandsByLayer.has(padLid)
+        !outerCopperKeys.has(layerKey)
       ) {
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
         const stackId = String(def?.padstack_def_id || "");
@@ -568,6 +602,20 @@ export function renderGerbvPins(
           } else {
             img.addFlashCircle(pinXmm, pinYmm, holeMm + 2 * clr);
           }
+        }
+      }
+    }
+    if (antipadOnlyByStack.size && def) {
+      const span = new Set(
+        copperSpan(copperOrder, row.layer_from_id, row.layer_to_id).map((layer) => Number(layer)),
+      );
+      for (const anti of antipadOnlyByStack.get(String(def.padstack_def_id)) ?? []) {
+        if (!span.has(anti.lid) || !allowPadLayer(anti.lid)) continue;
+        const img = ensure(anti.lid);
+        if (Math.abs(anti.w - anti.h) < 1) {
+          img.addFlashCircle(pinXmm, pinYmm, mm(Math.max(anti.w, anti.h)), false);
+        } else {
+          emitPlaneClearFlash(img, pinXmm, pinYmm, mm(anti.w), mm(anti.h), 0, false);
         }
       }
     }

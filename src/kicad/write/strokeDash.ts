@@ -37,12 +37,33 @@ export function strokePatternMm(
   return undefined;
 }
 
+/** PlotShape 的非实线分支只绘制边线。网格已单独展开，最小桥宽阻焊由整层成面。 */
+export function normalizePatternedFills(board: KicadBoard): void {
+  const { solderMaskMinWidthMm, dashLengthRatio, gapLengthRatio } = board.setup;
+  function keep(shape: KicadBoard["polys"][number] | KicadBoard["circles"][number]): boolean {
+    if (!shape.filled || !shape.strokeType) return true;
+    if (solderMaskMinWidthMm > 0 && (shape.layer === "F.Mask" || shape.layer === "B.Mask"))
+      return true;
+    if (!strokePatternMm(shape.strokeType, shape.widthMm, dashLengthRatio, gapLengthRatio))
+      return true;
+    // 零宽虚线没有出片面积，不能落入空心图形的默认笔宽。
+    if (shape.widthMm <= 0) return false;
+    shape.filled = false;
+    return true;
+  }
+  board.polys = board.polys.filter(keep);
+  board.circles = board.circles.filter(keep);
+}
+
 /** 在 PlotRect 规范化角序前，按 KiCad MakeEffectiveShapes 保留每条虚线边的起笔点。 */
 export function splitDashedRectangles(board: KicadBoard): void {
   board.polys = board.polys.filter(poly => {
     const pts = poly.pts;
-    if (!poly.fromRect || poly.filled || poly.holes?.length ||
-        pts.length !== 4 || pts.some(p => p.isArc)) return true;
+    if (!poly.fromRect || poly.holes?.length || pts.length !== 4 || pts.some(p => p.isArc))
+      return true;
+    // KiCad 虚线分支只描边。启用最小桥宽的阻焊改由 GenerateLayerPoly 整层成面。
+    if (poly.filled && board.setup.solderMaskMinWidthMm > 0 &&
+        (poly.layer === "F.Mask" || poly.layer === "B.Mask")) return true;
     const widthMm = poly.widthMm > 0 ? poly.widthMm : 0.12;
     const { strokeType, layer, ownerRef } = poly;
     if (!strokePatternMm(strokeType, widthMm, board.setup.dashLengthRatio, board.setup.gapLengthRatio))
@@ -102,6 +123,67 @@ export function expandDashedSegment(
       element++;
       remaining = pattern[element % pattern.length];
     }
+  }
+  return out;
+}
+
+/** KiCad SH_ARC 虚线：写出坐标已是 HQ Y-up，先回到 KiCad Y-down 再按 STROKE_PARAMS 走角。 */
+export function expandDashedArc(
+  cxMm: number,
+  cyMm: number,
+  radiusMm: number,
+  startXMm: number,
+  startYMm: number,
+  endXMm: number,
+  endYMm: number,
+  pattern: number[],
+  strokeType: string | undefined,
+  fullCircle = false,
+): DashSeg[] {
+  if (!(radiusMm > 0) || !pattern.length) return [];
+  const style = (strokeType || "").trim().toLowerCase();
+  const wrapAround = pattern.length;
+  const circ = 2 * Math.PI * radiusMm;
+  // 写出前已 flip Y；角度行走必须与 KiCad Y-down 的 EDA_ANGLE 同向。
+  const cyK = -cyMm;
+  const startYK = -startYMm;
+  const endYK = -endYMm;
+  let startAngle = Math.atan2(startYK - cyK, startXMm - cxMm);
+  let endAngle = Math.atan2(endYK - cyK, endXMm - cxMm);
+  if (fullCircle || Math.abs(endAngle - startAngle) <= 1e-12) {
+    endAngle = startAngle + 2 * Math.PI;
+  }
+  if (startAngle > endAngle) {
+    if (endAngle < 0) endAngle += 2 * Math.PI;
+    else startAngle -= 2 * Math.PI;
+  }
+  const step = (0.5 * Math.PI) / 180;
+  const out: DashSeg[] = [];
+  const point = (angle: number) => ({
+    xMm: cxMm + radiusMm * Math.cos(angle),
+    yMm: -(cyK + radiusMm * Math.sin(angle)),
+  });
+  for (let i = 0; i < 10000 && startAngle < endAngle - 1e-15; i++) {
+    const theta = (2 * Math.PI * pattern[i % wrapAround]) / circ;
+    const markEnd = Math.min(startAngle + theta, endAngle);
+    if (i % 2 === 0) {
+      const subdivide =
+        style === "dash" ||
+        ((style === "dash_dot" || style === "dash_dot_dot") && i % wrapAround === 0);
+      if (subdivide) {
+        for (let current = startAngle; current < markEnd - 1e-15; current += step) {
+          const next = Math.min(current + step, markEnd);
+          const a = point(current);
+          const b = point(next);
+          out.push({ x1Mm: a.xMm, y1Mm: a.yMm, x2Mm: b.xMm, y2Mm: b.yMm });
+        }
+      } else {
+        const a = point(startAngle);
+        const b = point(markEnd);
+        out.push({ x1Mm: a.xMm, y1Mm: a.yMm, x2Mm: b.xMm, y2Mm: b.yMm });
+      }
+    }
+    startAngle = markEnd;
   }
   return out;
 }

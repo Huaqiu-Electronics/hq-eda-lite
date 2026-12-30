@@ -23,8 +23,9 @@ class TrackIndex {
       const type = head & 255;
       if (((head >>> 8) & 255) > 2 || u32(data, at + 4) === 0) continue;
       const key = u32(data, at + 4);
+      // 组记录高位可以带状态。只认低 16 位 0x39，否则同层第二张铜片会从成员链上消失。
       if ((head & 65535) === 0x38 && names.has(u32(data, at+16)) ||
-          head === 0x39 || (head & 65535) === 0x3a && !u32(data, at+12)) {
+          (head & 65535) === 0x39 || (head & 65535) === 0x3a && !u32(data, at+12)) {
         this.films.set(key, this.films.has(key) ? -1 : at);
       }
       if ((head & 0xffffff) === 0x090014)
@@ -60,7 +61,7 @@ class TrackIndex {
     for (const [key,at] of this.films) {
       if (at < 0 || (this.word(at) & 65535) !== 0x38) continue;
       const root = this.word(at+12), list = this.films.get(root) ?? -1;
-      if (list < 0 || this.word(list) !== 0x39 || this.word(list+8) !== key) continue;
+      if (list < 0 || (this.word(list) & 65535) !== 0x39 || this.word(list+8) !== key) continue;
       const seen = new Set<number>(), classes = new Set<number>();
       let cursor = this.word(list+12);
       while (cursor !== root && !seen.has(cursor)) {
@@ -127,6 +128,12 @@ function segment(
   if (!seg.isArc) return seg.x1Mm !== seg.x2Mm || seg.y1Mm !== seg.y2Mm;
   const arc = readArcTriple(index.data, at + 40);
   if (!arc) return false;
+  // 端点必须落在源圆心和半径上。
+  const sx = index.word(at + 24) | 0, sy = index.word(at + 28) | 0;
+  const ex = index.word(at + 32) | 0, ey = index.word(at + 36) | 0;
+  const tol = Math.max(1, arc.r * 1e-6);
+  if (Math.abs(Math.hypot(sx - arc.x, sy - arc.y) - arc.r) > tol ||
+      Math.abs(Math.hypot(ex - arc.x, ey - arc.y) - arc.r) > tol) return false;
   const scale = units.unitToMm() / units.divOrDef();
   seg.cxMm = arc.x * scale;
   seg.cyMm = arc.y * scale;

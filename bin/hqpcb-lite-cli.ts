@@ -65,6 +65,9 @@ function usage(exit = 1): never {
       "  --out/-o PATH       输出路径\n" +
       "  --hqpcbx PATH       已有/中间 .hqpcbx；若文件已存在则默认跳过生成\n" +
       "  --refill-zones      KiCad 导入时重铺，需 KICAD_PYTHON，可传 --kicad-project FILE 和 --kicad-rules FILE\n" +
+      "  --kicad-silk-text saved|redraw  kicad-gerber 重铺时使用有效的板级和封装丝印轮廓或重绘（默认）\n" +
+      "  --kicad-plot-date YYYY-MM-DD  kicad-gerber 重铺时指定 CURRENT_DATE\n" +
+      "  --no-refill-zones   制造导出保留源板 filled_polygon，不按工程重铺\n" +
       "  --skip-hqpcbx       强制跳过 CAD→hqpcbx（需已有工程）\n" +
       "  --no-skip-hqpcbx    强制从 CAD 重新生成（即使 --hqpcbx 已存在）\n" +
       "  --keep-hqpcbx       保留生成的中间 hqpcbx\n" +
@@ -101,6 +104,7 @@ const BOOL_LONG = new Set([
   "keep-hqpcbx",
   "no-keep-hqpcbx",
   "refill-zones",
+  "no-refill-zones",
   "skip-hqpcbx",
   "no-skip-hqpcbx",
   "json",
@@ -130,7 +134,8 @@ function parseFlags(argv: string[]): { cmd: string; flags: FlagMap } {
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       const key = (eq >= 0 ? a.slice(2, eq) : a.slice(2)).toLowerCase();
-      if (key === "refill-zones" && eq >= 0) throw new Error("use --refill-zones without a value");
+      if ((key === "refill-zones" || key === "no-refill-zones") && eq >= 0)
+        throw new Error("use --" + key + " without a value");
       if (BOOL_LONG.has(key)) {
         flags[key] = true;
         continue;
@@ -376,21 +381,50 @@ function wantOverwrite(flags: FlagMap): boolean {
   return !!(flags.overwrite || flags.f || flags.y);
 }
 
-async function main() {
-  const { cmd, flags } = parseFlags(process.argv.slice(2));
-  if (cmd === "help" || cmd === "-h" || cmd === "--help") usage(0);
-
+/**
+ * 解析 KiCad 导入方式。在创建缓存工程或打开输出 ZIP 前拒绝矛盾参数。
+ * 返回 false 时显式保留板内填充；undefined 让制造命令按同名工程自动决定。
+ * 显式作业日期使用 YYYY-MM-DD，保持作业所在地的公历日，不经 UTC 换算。
+ * 日期合法性由两端共享的重铺脚本检查，命令行只校验是否允许指定该选项。
+ */
+function kicadRefillOptions(cmd: string, flags: FlagMap) {
   // 只有从 KiCad 源板生成工程或制造文件的命令可以重铺。
-  const refillZones = flags["refill-zones"] ? {
+  if (flags["refill-zones"] && flags["no-refill-zones"])
+    throw new Error("use only one of --refill-zones or --no-refill-zones");
+  // 日期影响文字的实际占铜边界，不能用于编辑导入或已缓存的制造副本。
+  const plotDate = flags["kicad-plot-date"] as string | undefined;
+  if (plotDate !== undefined && (cmd !== "kicad-gerber" || flags["no-refill-zones"] || !plotDate))
+    throw new Error("--kicad-plot-date requires kicad-gerber with a date and refill");
+  // 丝印缓存属于制造输入，编辑导入必须保留原文字。
+  const silkText = flags["kicad-silk-text"] as "redraw" | "saved" | undefined;
+  if (silkText !== undefined && (cmd !== "kicad-gerber" || flags["no-refill-zones"] ||
+      (silkText !== "saved" && silkText !== "redraw")))
+    throw new Error("--kicad-silk-text requires kicad-gerber, saved or redraw, and refill");
+  const refillZones = flags["no-refill-zones"] ? false : (flags["refill-zones"] || plotDate || silkText) ? {
+    silkText,
+    plotDate,
     project: flags["kicad-project"] as string | undefined,
     rules: flags["kicad-rules"] as string | undefined,
   } : undefined;
   if (refillZones && !["kicad-hqpcbx", "kicad-gerber"].includes(cmd))
     throw new Error("--refill-zones requires kicad-hqpcbx or kicad-gerber");
+  if (flags["no-refill-zones"] && !["kicad-hqpcbx", "kicad-gerber"].includes(cmd))
+    throw new Error("--no-refill-zones requires kicad-hqpcbx or kicad-gerber");
+  // 空文件名不能触发同名工程查找，否则可能误用另一份设计规则。
   for (const key of ["kicad-project", "kicad-rules"]) {
-    if (key in flags && (!refillZones || !flags[key]))
-      throw new Error("--" + key + " requires a file and --refill-zones");
+    if (key in flags && (refillZones === false || !flags[key]))
+      throw new Error("--" + key + " requires a file and refill");
   }
+
+  return refillZones;
+}
+
+async function main() {
+  const { cmd, flags } = parseFlags(process.argv.slice(2));
+  if (cmd === "help" || cmd === "-h" || cmd === "--help") usage(0);
+
+  // 只把已校验的重铺输入传给 KiCad 命令，其他格式沿用各自的转换入口。
+  const refillZones = kicadRefillOptions(cmd, flags);
 
   if (cmd === "altium-hqpcbx") {
     const { inn, out } = requireInOut(cmd, flags);

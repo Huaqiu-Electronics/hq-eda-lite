@@ -49,19 +49,11 @@ export function isFpGfxLayer(layer: string): boolean {
   );
 }
 
-/**
- * 板级 `gr_text` / `gr_text_box` 正文：跳过可选裸原子 `locked`
- * （024：`(gr_text locked "JLCJLCJLCJLC" …)`，否则会把 "locked" 当字画出来）。
- */
-function grTextPayload(node: KicadNode): string {
-  for (let i = 1; i < node.kids.length; i++) {
-    const kid = node.kids[i]!;
-    if (kid.isList) break;
-    const a = kid.atom;
-    if (a.toLowerCase() === "locked") continue;
-    return a;
-  }
-  return "";
+/** 旧版 fp_text 在角色后、板级文字在类型后允许一个裸 locked。 */
+export function textPayload(node: KicadNode, index = 1): string {
+  const token = node.kids[index];
+  if (token && !token.isList && !token.quoted && token.atom === "locked") index++;
+  return atomAt(node, index);
 }
 
 export function parseTextNode(
@@ -78,11 +70,11 @@ export function parseTextNode(
   let isValue = false;
   if (kind === "fp_text") {
     const role = atomAt(node, 1);
-    text = atomAt(node, 2);
+    text = textPayload(node, 2);
     isDesignator = role === "reference";
     isValue = role === "value";
   } else if (kind === "gr_text" || kind === "gr_text_box" || kind === "fp_text_box" || kind === "table_cell") {
-    text = grTextPayload(node);
+    text = textPayload(node);
   } else if (kind === "property") {
     text = atomAt(node, 2);
     const key = atomAt(node, 1);
@@ -256,11 +248,35 @@ export function parseTextNode(
   };
 }
 
+type TablePoint = { x: number; y: number };
+
+/** 对应 GetCornersInSequence。坐标已在板上，只重排逻辑角点，不重复旋转坐标。 */
+function tableCorners(cell: KicadNode, angle: number): TablePoint[] {
+  let points: TablePoint[];
+  if (angle % 90 === 0) {
+    const a = readXy(cell, "start"), b = readXy(cell, "end");
+    if (!a || !b) return [];
+    const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x);
+    const top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y);
+    points = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }];
+  } else {
+    // 非正交框在文件中存为 pts。按 KiCad 的顶点顺序取四个极值点，保留相等时的首点。
+    const pts = readPts(cell).map(({ xMm: x, yMm: y }) => ({ x, y }));
+    if (pts.length < 4) return [];
+    points = [
+      pts.reduce((a, b) => b.x < a.x ? b : a), pts.reduce((a, b) => b.y < a.y ? b : a),
+      pts.reduce((a, b) => b.x > a.x ? b : a), pts.reduce((a, b) => b.y > a.y ? b : a),
+    ];
+  }
+  const quarter = Math.floor(angle / 90);
+  return points.map((_, i) => points[(i + 4 - quarter) % 4]!);
+}
+
 /**
  * KiCad `(table (column_count N) (layer …) (border (external)(header)(stroke …))
  * (separators (rows)(cols)(stroke …)) (cells (table_cell …)…))`。
  * 单元格正文走文本框路径；边框按单元格边逐段描边（PCB_TABLE::DrawBorders）：
- * external=表外缘四边，header=首行下沿，rows/cols=单元格之间的水平/竖直分隔线。
+ * external=表外缘四边，header=首行分隔线使用边框样式，rows/cols=单元格之间的水平/竖直分隔线。
  */
 export function appendKicadTable(board: KicadBoard, table: KicadNode): void {
   const colCount = Math.max(1, Math.trunc(numReal(atomAt(child(table, "column_count") ?? table, 1), 1)));
@@ -277,13 +293,10 @@ export function appendKicadTable(board: KicadBoard, table: KicadNode): void {
   const sepType = seps ? readStrokeType(seps) : "";
   const cellsNode = child(table, "cells");
   if (!cellsNode) return;
-  type Cell = { x1: number; y1: number; x2: number; y2: number; row: number; col: number; cs: number; rs: number };
-  const cells: Cell[] = [];
-  let idx = 0;
-  for (const cell of children(cellsNode, "table_cell")) {
-    const row = Math.floor(idx / colCount);
-    const col = idx % colCount;
-    idx++;
+  const nodes = children(cellsNode, "table_cell");
+  if (!nodes.length) return;
+  const angle = ((numProp(nodes[0]!, "angle") % 360) + 360) % 360;
+  const cells = nodes.map((cell) => {
     const spanNode = child(cell, "span");
     const cs = spanNode ? Math.trunc(numReal(atomAt(spanNode, 1), 1)) : 1;
     const rs = spanNode ? Math.trunc(numReal(atomAt(spanNode, 2), 1)) : 1;
@@ -292,51 +305,40 @@ export function appendKicadTable(board: KicadBoard, table: KicadNode): void {
       board.texts.push(t);
       appendTextRenderCache(board, cell, t);
     }
-    const a = readXy(cell, "start");
-    const b = readXy(cell, "end");
-    if (!a || !b || cs <= 0 || rs <= 0) continue;
-    cells.push({
-      x1: Math.min(a.x, b.x), y1: Math.min(a.y, b.y),
-      x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y),
-      row, col, cs, rs,
-    });
-  }
-  if (!cells.length) return;
-  const rowCount = Math.floor((idx + colCount - 1) / colCount);
-  const line = (x1: number, y1: number, x2: number, y2: number, w: number, type: string) => {
-    if (!(w > 0)) return;
+    // span 为零的占位格也有行列位置，可能提供外框端点。
+    return { corners: tableCorners(cell, angle), cs, rs };
+  });
+  if (cells.length % colCount || cells.some(c => c.corners.length !== 4)) return;
+  const rowCount = cells.length / colCount;
+  const line = (a: TablePoint, b: TablePoint, useBorder: boolean) => {
+    const widthMm = useBorder ? borderW : sepW;
+    if (!(widthMm > 0)) return;
     board.graphics.push({
-      x1Mm: x1, y1Mm: y1, x2Mm: x2, y2Mm: y2,
-      widthMm: w, strokeType: type, layer: tableLayer, ownerRef: "",
+      x1Mm: a.x, y1Mm: a.y, x2Mm: b.x, y2Mm: b.y, widthMm,
+      strokeType: useBorder ? borderType : sepType, layer: tableLayer, ownerRef: "",
     });
   };
-  // PCB_TABLE::DrawBorders 的出线顺序（金标 0776 B.SilkS）：
-  // 列分隔（按列、自上而下）→ 行分隔（逐格自右向左）→ 表头线 → 外框（TL→TR→BR→BL→TL 整边单段）。
-  // 方向影响 2540DPI 圆头栅格化，须与 Pcbnew 一致。
-  const byCol = [...cells].sort((a, b) => a.col - b.col || a.row - b.row);
-  if (colsOn) {
-    for (const c of byCol) {
-      if (c.col + c.cs < colCount) line(c.x2, c.y1, c.x2, c.y2, sepW, sepType);
+  // PCB_TABLE::DrawBorders 先逐列后逐行。表头开关对两种分隔线均优先。
+  for (let col = 0; col < colCount - 1; col++) {
+    for (let row = 0; row < rowCount; row++) {
+      const { corners, cs } = cells[row * colCount + col]!;
+      const header = hdr && row === 0;
+      if ((header || colsOn) && cs > 0 && col + cs < colCount)
+        line(corners[1]!, corners[2]!, header);
     }
   }
-  if (rowsOn) {
-    for (const c of cells) {
-      if (c.row + c.rs < rowCount) line(c.x2, c.y2, c.x1, c.y2, sepW, sepType);
-    }
-  } else if (hdr) {
-    for (const c of cells) {
-      if (c.row === 0 && c.rs < rowCount) line(c.x2, c.y2, c.x1, c.y2, borderW, borderType);
+  for (let row = 0; row < rowCount - 1; row++) {
+    const header = hdr && row === 0;
+    if (!header && !rowsOn) continue;
+    for (let col = 0; col < colCount; col++) {
+      const { corners, rs } = cells[row * colCount + col]!;
+      if (rs > 0 && row + rs < rowCount) line(corners[2]!, corners[3]!, header);
     }
   }
   if (ext) {
-    const tx1 = Math.min(...cells.map((c) => c.x1));
-    const ty1 = Math.min(...cells.map((c) => c.y1));
-    const tx2 = Math.max(...cells.map((c) => c.x2));
-    const ty2 = Math.max(...cells.map((c) => c.y2));
-    line(tx1, ty1, tx2, ty1, borderW, borderType);
-    line(tx2, ty1, tx2, ty2, borderW, borderType);
-    line(tx2, ty2, tx1, ty2, borderW, borderType);
-    line(tx1, ty2, tx1, ty1, borderW, borderType);
+    const outer = [0, colCount - 1, cells.length - 1, cells.length - colCount]
+      .map((index, i) => cells[index]!.corners[i]!);
+    outer.forEach((a, i) => line(a, outer[(i + 1) % 4]!, true));
   }
 }
 

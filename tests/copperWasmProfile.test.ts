@@ -4,10 +4,97 @@ import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CurveMath } from "../src/geometry/curveMath";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
+import { packOffset } from "../src/board/copper/packedOffset";
+import { nestClipperPaths } from "../src/geometry/engineeringOutput";
+import { engineeringStroke, StraightStroke } from "../src/geometry/engineeringStroke";
 
 before(() => ClipperRuntime.load());
 const math = new CurveMath();
 const disk = (x: number, radius: number) => [{ outer: math.circle({ x, y: 0 }, radius), holes: [] }];
+
+test("packed DBU path conversion preserves signs, ring order and wide intermediate results", () => {
+  const clip = new ClipRegionBool(), limit = 0x7fffffff;
+  const corners = [{ x: -limit, y: -limit }, { x: limit, y: -limit },
+    { x: limit, y: limit }, { x: -limit, y: limit }];
+  const square = [{ outer: math.lines(corners), holes: [] }];
+  const input = clip.packDifference(square, []);
+  assert.deepEqual(clip.packedDifference(input)[0].outer.map(e => e.a), [corners[2], corners[3], corners[0], corners[1]]);
+  // 正偏移临时跨出 DBU 范围，下一次转换必须报错，不能截成负坐标。
+  assert.throws(() => clip.growRegions([{ outer: math.lines([
+    { x: limit - 10000, y: 0 }, { x: limit, y: 0 }, { x: limit, y: 10000 }, { x: limit - 10000, y: 10000 },
+  ]), holes: [] }], 2000), /geom.clip_coordinate/);
+});
+
+test("straight strokes keep the original integer body, caps and union across translations and half DBU", () => {
+  let seed = 128;
+  const sample = (n: number) => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n);
+  for (const error of [1000, 100, 50, 1]) {
+    const clip = new ClipRegionBool(error), fast = new StraightStroke(error);
+    for (let i = 0; i < 170; i++) {
+      const x = (sample(3900000000) - 1950000000) + (i % 2) / 2;
+      const y = i % 7 ? sample(4000000) - 2000000 : -0.5;
+      const dx = i % 4 ? sample(4000000) - 2000000 : 0;
+      const dy = i % 4 === 1 ? 0 : sample(4000000) - 2000000;
+      const edge = { a: { x, y }, b: { x: x + dx, y: y + dy } };
+      const radius = [16, 240000.5, 90000, 127000, 48.5, 1000 + sample(400000)][i % 6];
+      const parts = engineeringStroke(edge, radius, error), raw = fast.paths(edge, radius);
+      if (raw) assert.deepEqual(raw, parts.map(p => p.outer.flatMap(e => [e.a.x, e.a.y])));
+      assert.deepEqual(clip.stroke(edge, radius), clip.run("union", parts));
+    }
+    const tiny = { a: { x: 0, y: 0 }, b: { x: 1, y: 0 } };
+    for (const edge of [tiny, math.circle({ x: -20, y: 10 }, 2000)[0]]) {
+      assert.equal(fast.paths(edge, 300), undefined);
+      assert.deepEqual(clip.stroke(edge, 300), clip.run("union", engineeringStroke(edge, 300, error)));
+    }
+  }
+});
+
+test("indexed clipping preserves PolyTree order, direct holes and islands inside holes", () => {
+  const square = (x: number, y: number, r: number) => math.lines([
+    { x: x - r, y: y - r }, { x: x + r, y: y - r }, { x: x + r, y: y + r }, { x: x - r, y: y + r },
+  ]);
+  const board = [{ outer: square(0, 0, 100000000), holes: [] }];
+  const cuts = Array.from({ length: 160 }, (_, i) => {
+    const x = (i % 16 - 8) * 10000000, y = (Math.floor(i / 16) - 5) * 10000000;
+    return { outer: square(x, y, 3000000), holes: i % 3 ? [] : [square(x, y, 1000000)] };
+  });
+  // 远处的闭环只增加输入规模，不与板域共享扫描高度。短输入仍由原生树给出基准。
+  const far = Array.from({ length: 128 }, (_, i) => ({
+    outer: math.lines(Array.from({ length: 400 }, (_, j) => {
+      const angle = 2 * Math.PI * j / 400;
+      return { x: i * 3000000 + Math.round(1000000 * Math.cos(angle)),
+        y: 200000000 + Math.round(1000000 * Math.sin(angle)) };
+    })), holes: [],
+  }));
+  const clip = new ClipRegionBool(), expected = clip.run("difference", board, cuts);
+  assert.equal(clip.profile.indexed_path_calls, 0);
+  assert.equal(expected[0].holes.length, 160);
+  assert.equal(expected.length, 55);
+  assert.deepEqual(clip.run("difference", board, cuts.concat(far)), expected);
+  assert.equal(clip.profile.indexed_path_calls, 1);
+  assert.equal(clip.profile.polytree_fallbacks, 0);
+  const small = cuts.slice(0, 4);
+  assert.deepEqual(clip.run("difference", board, small.concat(far)), clip.run("difference", board, small));
+  assert.equal(clip.profile.polytree_fallbacks, 1);
+});
+
+test("indexed nesting handles colliding low bits and exact large areas", () => {
+  const s = 2 ** 32;
+  const outer = math.lines([{ x: 0, y: 0 }, { x: s, y: 0 }, { x: 0, y: s }]);
+  const hole = math.lines([{ x: 1, y: 1 }, { x: 1, y: 2 }, { x: 2, y: 1 }]);
+  assert.deepEqual(nestClipperPaths([outer, hole]), [{ outer, holes: [hole] }]);
+});
+
+test("indexed nesting rejects ambiguous parentage and shared vertices", () => {
+  const outer = math.lines([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 100 }]);
+  const hole = math.lines([{ x: 10, y: 10 }, { x: 10, y: 20 }, { x: 20, y: 10 }]);
+  assert.deepEqual(nestClipperPaths([outer, hole]), [{ outer, holes: [hole] }]);
+  assert.equal(nestClipperPaths([hole, outer]), undefined);
+  assert.equal(nestClipperPaths([hole]), undefined);
+  assert.equal(nestClipperPaths([outer, math.reverseRing(hole)]), undefined);
+  const touching = math.lines([{ x: 0, y: 0 }, { x: 10, y: 20 }, { x: 20, y: 10 }]);
+  assert.equal(nestClipperPaths([outer, touching]), undefined);
+});
 
 test("translated obstacle offsets match independent integer geometry across quadrants", () => {
   const shared = new ClipRegionBool(), reference = new ClipRegionBool();
@@ -82,6 +169,31 @@ test("each zone owns an independent WASM profile", () => {
   assert.deepEqual(first, snapshot);
   assert.ok(first.boolean_calls > 0 && first.input_vertices > 0 && first.output_vertices > 0);
   assert.ok(Object.values(second).every(value => Number.isFinite(value) && value >= 0));
+});
+
+test("prepared ACTUAL needs checked identity, matching radius and default precision", () => {
+  const plan = { base: disk(0, 2000000), board: [], obstacles: [], tracks: [], minWidth: 80000, frozenLayer: true };
+  const runner = new CopperNativeRun(), clip = new ClipRegionBool();
+  const actual = runner.run({ ...plan, base: disk(0, 400000) }).curves;
+  const higherCopper = [{ id: "high", base: actual, actual, clearance: 20000 }];
+  const delta = higherCopper[0].clearance + clip.constructionGuard;
+  const offsets = new Map([delta, delta + 40000].map(d => [d, packOffset(clip.growRegions(actual, d), Infinity)!]));
+  const preparedHigher = { elapsed: 0, offsets: new Map([[actual, offsets]]) };
+  const first = runner.run({ ...plan, higherCopper, preparedHigher });
+  const next = runner.run({ ...plan, higherCopper });
+  assert.deepEqual(next.curves, first.curves);
+  assert.equal(next.report.higher_offset_cache!.hits, 2);
+  assert.equal(first.curves[0].holes.length, 1);
+  const wrong = new Map([[delta, new Float64Array()]]);
+  const other = { elapsed: 0, offsets: new Map([[structuredClone(actual), wrong]]) };
+  const newRunner = new CopperNativeRun();
+  const external = newRunner.run({ ...plan, higherCopper, preparedHigher: other });
+  assert.equal(external.curves[0].holes.length, 1);
+  const fine = new CopperNativeRun(new ClipRegionBool(100));
+  const fineActual = fine.run({ ...plan, base: disk(0, 400000) }).curves;
+  const fineHigher = [{ ...higherCopper[0], actual: fineActual }];
+  const invalid = { elapsed: 0, offsets: new Map([[fineActual, new Map([[20632, new Float64Array()]])]]) };
+  assert.equal(fine.run({ ...plan, higherCopper: fineHigher, preparedHigher: invalid }).curves[0].holes.length, 1);
 });
 
 test("higher ACTUAL offsets reuse only matching geometry and clearance", () => {

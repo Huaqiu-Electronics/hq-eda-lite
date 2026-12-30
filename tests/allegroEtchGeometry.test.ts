@@ -33,7 +33,9 @@ test("ETCH FRECT uses the first corner as anchor, including for negative angles"
   }
   // 16.x requires the full angle field. Other layouts do not read this slot.
   assert.equal(etchRectangle(data.subarray(0,59),0,units,true),undefined);
-  assert.equal(etchRectangle(data,0,units,false)![2]!.xMm,4);
+  const layout17 = Buffer.alloc(52);
+  [1000,2000,4000,3000].forEach((v,i) => layout17.writeInt32LE(v,36+i*4));
+  assert.equal(etchRectangle(layout17,0,units,false)![2]!.xMm,4);
   data.writeInt32LE(1000,36);
   assert.equal(etchRectangle(data,0,units,true),undefined);
 });

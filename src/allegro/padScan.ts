@@ -123,12 +123,12 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
   ];
   /**
    * Native16 槽表布局由文件 magic 决定，禁止按 Regular/AntiPad 尺寸关系打分。
-   * 16.2/16.3（0x1302/0x130c）：表基址 +0x70，regular 从槽 11 起。
+   * 16.0/16.2/16.3（0x1302/0x1304/0x130c）：表基址 +0x70，regular 从槽 11 起。
    * 16.5/16.6（0x1310/0x1315）：表基址 +0x74，regular 从槽 12 起。
    */
   function padTableLayout(): { base: number; copperStart: number } {
     const magic = index.word(0) & 0xffffff00;
-    if (magic === 0x00130200 || magic === 0x00130c00) {
+    if (magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00) {
       return { base: 0x70, copperStart: 11 };
     }
     return { base: 0x74, copperStart: 12 };
@@ -289,7 +289,7 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       };
       slot(at + base + (baseOff - 2) * 28, clearProbe);
       // 负片上的避让由独立源槽定义，可以小于普通焊盘。
-      if (clearProbe.figType === 2 || clearProbe.figType === 11) {
+      if ([2, 5, 6, 11].includes(clearProbe.figType)) {
         layer.antipad = { fig: clearProbe.figType, w: clearProbe.sizeXMm, h: clearProbe.sizeYMm,
           x: clearProbe.offsetXMm ?? 0, y: clearProbe.offsetYMm ?? 0 };
       }
@@ -307,6 +307,9 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       }
       // 热符号名键在类型字前 4 字节，几何引用在其后 20 字节。
       const thermAt = at + base + (baseOff - 1) * 28;
+      // 整表范围已验证。名称、类型、尺寸、偏移和引用全部为零才是显式空槽。
+      if (index.data.subarray(thermAt - 4, thermAt + 24).every(byte => byte === 0))
+        layer.emptyThermalSlot = true;
       const thermType = index.word(thermAt) & 255;
       const tx = units.rawToMm(index.word(thermAt + 4) | 0);
       const ty = units.rawToMm(index.word(thermAt + 8) | 0);

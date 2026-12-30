@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ProjectTables } from "../../orm";
 import { decodeBlobCell } from "../../orm/codec/plainText";
-import { HqpcbxTable, type HqpcbxRowFormat } from "../../orm/hqpcbxTable";
+import { HqpcbxTable, indexAreaFigures, type HqpcbxRowFormat } from "../../orm/hqpcbxTable";
 import { BoardEdit } from "./boardEdit";
 import { BoardSpatialIndex } from "./boardSpatial";
 import { parseSections, serializeSections, type BoardSections, type Section } from "./sections";
@@ -51,10 +51,11 @@ export class SqliteBoard {
         const table = this.createTable(name, section);
         this.tables.set(name, {
           table,
-          format: table.write([], [], section.rows),
+          format: table.loadInitial(db, section.rows),
           linesCache: [...section.rows],
         });
       }
+      indexAreaFigures(this.db);
     });
     this.spatial = new BoardSpatialIndex(db);
     this.cachedChanges = this.totalChanges();

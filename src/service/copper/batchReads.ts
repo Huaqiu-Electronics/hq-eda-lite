@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { CopperOptions, type CopperRules } from "./options";
 import { CopperSource } from "./source";
 
-type ZoneRow = { id: string; net_id: string; raw_geom_json: unknown };
+type ZoneRow = { id: string; net_id: string; properties_json?: unknown; is_teardrop?: number; is_locked: number };
 
 /** 单次 prepare 的只读来源快照；BASE 与 KiCad 来源许可只在本批缓存，发布前销毁且不跨批复用。 */
 export class CopperBatchReads {
@@ -17,17 +17,17 @@ export class CopperBatchReads {
     let rows = this.layers.get(layer);
     if (!rows) {
       rows = this.db.prepare(`SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,
-        raw_geom_json FROM copper_pour WHERE layer_id=? ORDER BY id`).all(layer) as ZoneRow[];
+        properties_json,is_teardrop,is_locked FROM copper_pour WHERE layer_id=? ORDER BY id`).all(layer) as ZoneRow[];
       this.layers.set(layer, rows);
     }
     return rows;
   }
 
   /** 不带本次最小铜宽覆盖的来源设置，仅供优先级及固定铜区判断。 */
-  options(row: ZoneRow): CopperRules {
+  options(row: Omit<ZoneRow, "is_locked">): CopperRules {
     let rules = this.rules.get(row.id);
     if (!rules) {
-      rules = new CopperOptions().read(row.raw_geom_json, false);
+      rules = new CopperOptions().fromRow(row, false);
       this.rules.set(row.id, rules);
     }
     return rules;

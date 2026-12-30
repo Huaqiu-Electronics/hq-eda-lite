@@ -1,4 +1,7 @@
-/** ObjectNodeTableId constants matching V5 ObjectNodeTableIds.h */
+/**
+ * 与 V5 ObjectNodeTableIds.h 共用的持久化表号，左移 48 位后与表内序号合成对象 ID。
+ * 保留历史空号，新增表只追加编号，避免已有工程中的对象引用被重新解释。
+ */
 
 export const TableId = {
   SymbolDef: 1,
@@ -51,6 +54,9 @@ export const TableId = {
   LineFigureSegment: 55,
   PadGeometryContour: 56,
   PadGeometryContourSegment: 57,
+  BackdrillOperation: 58,
+  // component_instance.group_id 引用此表的完整对象 ID，未分组时使用 -1。
+  ComponentGroup: 59,
 } as const;
 
 export type TableIdValue = (typeof TableId)[keyof typeof TableId];

@@ -182,6 +182,11 @@ function splitContacts(ring: Pt2[]): Pt2[][] {
   return loops.every(loop => area(loop) * original > 0n) ? loops : [ring];
 }
 
+/** 在板坐标系中统一各岛的非零绕向，保留共线顶点供后续整数切孔确定起点。 */
+export function kicadSimplifyMm(polys: { outer: Pt2[]; holes: Pt2[][] }[]): Pt2[][] {
+  return processPaths(polys, 0, 0, "pad");
+}
+
 /** 矩形锚区与实心原语使用同向的整数路径，不加描边。 */
 export function padUnionMm(rings: Pt2[][], holesByOuter = new Map<Pt2[], Pt2[][]>()): Pt2[][] {
   // 按原语保留内孔绕向。所有环一次求并，避免把穿过孔的其他实心笔画扣掉。

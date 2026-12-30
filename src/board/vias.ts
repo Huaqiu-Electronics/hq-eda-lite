@@ -123,9 +123,7 @@ function checkViaNonTraceConnections(
 
   for (const pour of spatialCandidates(board, "copper_pour", hits)) {
     if (!spanLayers.has(pour.layer_id)) continue;
-    const pourNet =
-      (pour.net_id && pour.net_id !== "0" ? pour.net_id : "") ||
-      parseNetIdFromJson(pour.raw_geom_json);
+    const pourNet = pour.net_id;
     if (isKnownNet(pourNet) && pourNet !== netId) continue;
     const minX = Number(pour.min_x);
     const minY = Number(pour.min_y);

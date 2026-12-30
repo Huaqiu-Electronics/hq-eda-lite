@@ -121,7 +121,8 @@ export function indexArcNodes(
   map: SegMap,
 ): void {
   for (let i = 0; i + kArcSize <= data.length; i++) {
-    if (data[i] !== kTypeArc || data[i + 1] !== 0) continue;
+    // 泪滴铜形的圆弧可带标志 2，与 17.2 TRACK 段同一口径。
+    if (data[i] !== kTypeArc || (data[i + 1] !== 0 && data[i + 1] !== 2)) continue;
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax) continue;
     const parent = u32(data, i + 12);

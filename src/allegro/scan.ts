@@ -1,9 +1,11 @@
+import { isLayout25 } from "./layout25.js";
 import { readDrillSymbols16 } from "./drillSymbols16.js";
 import { linkBases16, linkBases172 } from "./baseLinks16.js";
 import { resolveThermalPins, resolveTopSolderPad } from "./thermalConnection.js";
-/** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 for 0x140400–0x140700. */
+/** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 and 25.1 have separate header layouts. */
 
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { u32 } from "./buf.js";
 import { drawingShapes16 } from "./drawingShapes16.js";
@@ -12,30 +14,28 @@ import { silkFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
 import { readGfx } from "./gfxScan.js";
 import {
-  fallbackEtchLayersFromNames,
-  peekCopperCountFromPadstacks,
   readEtchLayerEntries,
   readBoardGeometrySubNames,
   readDrawingFormatSubNames,
   readPackageSubNames,
   readManufacturingSubNames,
-  syntheticEtchLayerNames,
 } from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
 import { readObjects17 } from "./objects17.js";
 import { readPads17 } from "./padScan17.js";
-import { readPhotoplotOutline } from "./photoplotOutline.js";
+import { hasPhotoplotDefinition, readPhotoplotOutline } from "./photoplotOutline.js";
 import { boardFilm16 } from "./boardFilm16.js";
+import { drawingExtents16, drawingExtents17 } from "./drawingExtents16.js";
 import { readOutlineText16 } from "./outlineText16.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
 import { normalizeCoveredAllegroVoids } from "./coveredVoids.js";
+import { expandHatchStrokes16 } from "./hatchStrokes16.js";
 import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
-import { loadAuditStackup } from "./auditStackup.js";
-import { artworkLineWidths, readCopperPlotOptions } from "./artworkSuppress.js";
-import { copperFilms, resolveOutlinePens } from "./copperFilm.js";
+import { copperFilms, resolveOutlinePens, type TechnicalFilms } from "./copperFilm.js";
+import { readCopperPlotOptions } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -81,14 +81,15 @@ export function isAllegroBrdFile(filePath: string): boolean {
     .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))
     .toString("latin1");
   const tag = region.slice(0, 3);
-  // Newer headers use a different version prefix, gated by the same board kind check.
+  // DBDoctor can overwrite every editor tag in a 17.2 board’s fixed version slot.
+  if (masked === 0x00140400 && region.startsWith("dbdv17-2")) return true;
   const buildChain = masked >= 0x00150000 && tag === "dbd";
   // Some 16.0 DRA/BRD sniff as `netv16-…/.allv16` (SLUGS) — accept embedded allv/batv.
   if (tag === "all" || tag === "bat" || buildChain) return true;
   return /(?:^|[./])(allv|batv)\d/i.test(region);
 }
 
-export function loadAllegroBoard(filePath: string): AllegroBoard {
+export function loadAllegroBoard(filePath: string, expected?: { layout: number; digest: string }): AllegroBoard {
   const absolute = path.resolve(filePath);
   if (!fs.existsSync(absolute)) {
     throw new AllegroImportError("Allegro 文件不存在：" + filePath);
@@ -100,6 +101,9 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   // Parse object offsets and coordinate scales from the same in-memory file image.
   const magic = u32(data, 0);
   const masked = maskedMagic(magic);
+  if (expected && (masked !== expected.layout || createHash("sha256").update(data).digest("hex") !== expected.digest)) {
+    throw new AllegroImportError("制片板版本或摘要与双 BRD 回执不符。");
+  }
   const sniff = sniffOffset(magic);
   const versionText = data
     .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))
@@ -111,72 +115,19 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   units.loadHdr(data, notes);
   const { names, objectStart } = readStringTable(data);
   if (!names.size) throw new AllegroImportError("字符串表为空，无法继续。");
-  let layerNames: string[] = [];
-  let layerTypes: Array<"signal" | "plane"> = [];
-  let layerSource = "explicit";
-  try {
-    const etch = readEtchLayerEntries(data, names, objectStart);
-    layerNames = etch.map((e) => e.name);
-    layerTypes = etch.map((e) => e.layerType);
-  } catch (e) {
-    notes.push(`显式 ETCH 表不可用：${e instanceof Error ? e.message : String(e)}`);
-    layerNames = [];
-    layerTypes = [];
-  }
-  if (layerNames.length < 2) {
-    // Cadence audit/stackup.txt 带真名+CONDUCTOR/PLANE（0x130c 无显式 ETCH 表）。
-    // 优先于字符串表/合成 L2…，否则层名与金标 ETCH 对不上。
-    const audit = loadAuditStackup(absolute);
-    if (audit.layers.length >= 2) {
-      layerNames = audit.layers.map((l) => l.name);
-      layerTypes = audit.layers.map((l) => l.layerType);
-      layerSource = "audit-stackup";
-      notes.push(audit.note);
-    } else {
-      layerNames = fallbackEtchLayersFromNames(names);
-      layerTypes = [];
-      layerSource = "string-table";
-    }
-  }
-  {
-    const peek = peekCopperCountFromPadstacks(data, objectStart);
-    const hasTop = layerNames.some((n) => /^top$/i.test(n));
-    const hasBot = layerNames.some((n) => /^bottom$/i.test(n));
-    const incomplete =
-      layerNames.length < 2 ||
-      (layerSource !== "explicit" &&
-        layerSource !== "audit-stackup" &&
-        peek >= 2 &&
-        (peek > layerNames.length || !hasTop || !hasBot));
-    if (incomplete && peek >= 2) {
-      layerNames = syntheticEtchLayerNames(peek);
-      layerTypes = [];
-      layerSource = "padstack-peek";
-    }
-  }
-  if (layerNames.length < 2) throw new AllegroImportError("ETCH 导体层不足。");
-  notes.push(
-    layerSource === "explicit"
-      ? `层叠：采用头部显式 ETCH 顺序 ${layerNames.join("/")}${
-          layerTypes.length === layerNames.length
-            ? ` types=${layerTypes.join("/")}`
-            : ""
-        }`
-      : layerSource === "audit-stackup"
-        ? `层叠：audit/stackup.txt ${layerNames.join("/")}${
-            layerTypes.length === layerNames.length
-              ? ` types=${layerTypes.join("/")}`
-              : ""
-          }`
-        : layerSource === "padstack-peek"
-          ? `层叠：padstack 层数回退 ${layerNames.join("/")}`
-          : `层叠：字符串表回退 ETCH 顺序 ${layerNames.join("/")}`,
-  );
+  // 物理层、极性和成员顺序只由正在导入的 BRD 决定。无可验证的层表时
+  // 不从相邻文件、孔栈数量或字符串出现顺序推测其他层。
+  const etch = readEtchLayerEntries(data, names, objectStart);
+  if (etch.length < 2) throw new AllegroImportError("BRD 显式 ETCH 导体层不足。");
+  const layerNames = etch.map(e => e.name);
+  const layerTypes = etch.map(e => e.layerType);
+  notes.push(`层叠：采用头部显式 ETCH 顺序 ${layerNames.join("/")} types=${layerTypes.join("/")}`);
   const segLayout16 =
     masked < 0x00140000 || versionText.startsWith("allv16") || versionText.startsWith("batv16");
-  // Only the board defines layer identity and draw order. Plot settings use the exact film name.
-  const films = copperFilms(data,objectStart,names,layerNames);
-  const plot = readCopperPlotOptions(absolute,films);
+  const technical: TechnicalFilms = { pens: new Map() };
+  const films = copperFilms(data,objectStart,names,layerNames,technical,etch);
+  // 技术片接口以设计单位传递笔宽，写入图形时只做一次毫米换算。
+  const widths = new Map([...technical.pens].map(([key,raw])=>[key,raw/units.unitsDiv]));
   const outlineWidths = films.map(f => f?.outline ? f.width / units.unitsDiv : undefined);
   notes.push(`BRD 铜胶片 ${films.filter(Boolean).length}/${layerNames.length}`);
   const board: AllegroBoard = {
@@ -191,13 +142,17 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     manufacturingSubNames: readManufacturingSubNames(data,names,objectStart),
     drawingSubNames: readDrawingFormatSubNames(data, names, objectStart),
     layerTypes,
-    viaSuppressByLayer: plot.layers.map(p => p.suppress),
-    suppressDynamicByLayer: plot.layers.map(p => p.dynamic),
+    viaSuppressByLayer: films.map(f => !!f?.suppressUnused),
+    suppressDynamicByLayer: films.map(f => !!f?.suppressDynamic),
     plotNegByLayer: films.map(f => !!f?.negative),
+    filmPinByLayer: films.map(f => f ? f.pin : true),
+    filmViaByLayer: films.map(f => f ? f.via : true),
     etchAfterPadsByLayer: films.map(f => !!f?.etchAfterPads),
     filmOutlineByLayer: films.map(f => !!f?.outline),
     filmUndefZeroByLayer: films.map(f => !!f?.outline && f.width === 0),
     filmToolingByLayer: films.map(f => !!f?.tooling),
+    filmMetric: false,
+    filmInchDigits: 0,
     segLayout16,
     nets: [],
     comps: [],
@@ -214,10 +169,10 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   };
   // Native16: 16.0–16.6 (`0x130200`…`0x1315xx`); 17.2 artwork `0x140400`–`0x140700`.
   const native16 = masked >= 0x00130000 && masked < 0x00140000;
-  const allegro17 = masked >= 0x00140400 && masked <= 0x00140700;
-  if (!native16 && !allegro17) {
+  const explicitPins = (masked >= 0x00140400 && masked <= 0x00140700) || isLayout25(masked);
+  if (!native16 && !explicitPins) {
     throw new AllegroImportError(
-      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Native16 或 17.2 0x140400–0x140700）`,
+      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Native16、17.2 0x140400–0x140700 或 25.1 0x160100）`,
     );
   }
   let nativeIndex: NativeIndex | undefined;
@@ -230,8 +185,13 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     board.nets = objects.nets;
     board.comps = objects.comps;
     board.fpDefKeys = objects.fpDefKeys;
-    // 负片引用板框时需先解析放置实例及其定义。
-    if (masked >= 0x00130200 && plot.boardOutline && !board.photoplotOutline) {
+    // 负片引用板框时需先解析放置实例及其定义。显式胶片框损坏时不能改用板框。
+    const filmDefined = hasPhotoplotDefinition(data, objectStart);
+    const boardFallback = board.plotNegByLayer.some(Boolean);
+    if (masked >= 0x00130200 && !board.photoplotOutline && !filmDefined && board.plotNegByLayer.some(Boolean)) {
+      board.photoplotOutline = drawingExtents16(data, objectStart, board);
+    }
+    if (masked >= 0x00130200 && boardFallback && !board.photoplotOutline && !filmDefined) {
       board.photoplotOutline = boardFilm16(data, objectStart, board);
     }
     board.notes.push(objects.note);
@@ -246,6 +206,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     board.nets = objects.nets;
     board.comps = objects.comps;
     board.fpDefKeys = objects.fpDefKeys;
+    board.photoplotOutline = readPhotoplotOutline(data, units, objectStart);
     board.notes.push(objects.note);
     readTracks(board, data, objectStart, names);
     readPads17(board, data, names);
@@ -253,11 +214,10 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     readPours(board, data);
   }
   // Graphics and text share the completed layer map from either source layout.
-  const widths = artworkLineWidths(absolute);
   const film = native16 ? silkFilm16(data, objectStart, board, widths, films) : undefined;
   board.gfx = readGfx(board, data, widths, film?.silkFaces);
   readTexts(board, data, widths);
-  if (allegro17) projectFilms172(data,objectStart,board);
+  if (explicitPins) projectFilms172(data,objectStart,board,films);
   // 板级 OUTLINE 标签单独验证完整源链，按胶片明确选择的层写入。
   if (film) {
     const { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms } = film;
@@ -283,7 +243,9 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     board.texts = board.texts.filter(t => t.use !== "silk" || !silkFaces.has(!!t.onBottom));
     for (const line of silkLines16(data, board, objectStart, placed, widths, outlineFilms, drawingFilms, undefined, compKeys)) board.gfx.push(line);
     for (const outline of outlines) board.gfx.push(outline);
-    const labels = readOutlineText16(data, objectStart, units, outlineWidths, placed, widths, board.copperCount, silkFaces, drawingFilms, undefined, compKeys);
+    const etchPens = new Map(widths);
+    films.forEach((f, layer) => { if (f) etchPens.set(`ETCH/${layer}`, f.width / units.unitsDiv); });
+    const labels = readOutlineText16(data, objectStart, units, outlineWidths, placed, etchPens, board.copperCount, silkFaces, drawingFilms, undefined, compKeys);
     for (const label of labels) {
       if (label.use === "silk" && label.refdes && silkFaces.get(!!label.onBottom) === false) continue;
       board.texts.push(label);
@@ -363,9 +325,31 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   );
   // Coverage checks require all ACTUAL islands and the resolved film polarity.
   if (native16) linkBases16(data, objectStart, board);
-  else if (allegro17) linkBases172(data, objectStart, board);
+  else if (explicitPins) linkBases172(data, objectStart, board);
   normalizeCoveredAllegroVoids(board);
-  resolveThermalPins(board, native16 ? plot.layers.map(p => p.pins) : undefined);
-  if (allegro17 && plot.solderPadStacks?.size) resolveTopSolderPad(board, plot.solderPadStacks);
+  // 同目录出片日志按原始片名和极性绑定。毫米出片保持毫米网格，负片无热闪时用普通盘清除。
+  const plot = readCopperPlotOptions(absolute, films);
+  board.filmMetric = plot.metricOutput;
+  // 金标按本次出片日志的 YES / NO / DYNAMIC 闪光。片名和极性都对上时，覆盖胶片静态字节。
+  plot.layers.forEach((layer, i) => {
+    if (!layer.declared) return;
+    board.viaSuppressByLayer[i] = layer.suppress;
+    board.suppressDynamicByLayer[i] = layer.dynamic;
+  });
+  // 低字节是修订号。masked 会把 16.6 修订 3 和修订 4 收成同一族，不能用来区分。
+  if (board.magic === 0x00131503 || masked === 0x00140400) {
+    const poured = new Set(board.pours.map(pour => pour.layerIndex));
+    for (let i = 1; i + 1 < board.suppressDynamicByLayer.length; i++) {
+      if (!board.suppressDynamicByLayer[i]) continue;
+      if (board.magic === 0x00131503) board.viaSuppressByLayer[i] = false;
+      else if (poured.has(i)) board.suppressDynamicByLayer[i] = false;
+    }
+  }
+  resolveThermalPins(board, plot.layers.map(layer => layer.pins), masked === 0x00140400);
+  if (explicitPins && technical.topSolderPad)
+    resolveTopSolderPad(board, plot.logPresent ? plot.solderPadStacks : undefined);
+  if (native16) expandHatchStrokes16(data, objectStart, board);
+  else if (masked >= 0x00140400 && masked <= 0x00140700 && !board.photoplotOutline?.length)
+    board.photoplotOutline = drawingExtents17(data, objectStart, board);
   return board;
 }

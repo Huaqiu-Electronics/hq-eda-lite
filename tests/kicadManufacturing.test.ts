@@ -62,7 +62,7 @@ test("KiCad Gerber 只按各层实际铜岛出图，不根据铺铜和热连接�
   assert.equal(await plot("yes", 0.3), await plot("no", 0.6));
   const edit = path.join(dir, "edit.hqpcbx");
   convertKicadPcbToHqpcbx({ kicadPath: pcb, hqpcbxPath: edit });
-  assert.ok(loadProject(edit).rows("copper_pour").every(r => JSON.parse(r.raw_geom_json).source_kicad));
+  assert.ok(loadProject(edit).rows("copper_pour").every(r => JSON.parse(JSON.parse(r.properties_json).fill_options_json).source_kicad));
 });
 
 test("有最小阻焊桥宽时，环形开窗保留内孔及孔内独立焊盘", async t => {

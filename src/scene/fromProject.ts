@@ -3,7 +3,7 @@
  */
 import zlib from "zlib";
 import { cellInt, cellNum, decodeBlobCell, type ProjectTables } from "../../orm";
-import { decodeCopperRing, selectActualCopper } from "../board/copper/storedGeometry";
+import { selectActualCopper } from "../board/copper/storedGeometry";
 import { conductorLayers } from "../board/layerSpan";
 import { V5_LAYER_META } from "../board/v5Layers";
 import { pinGeometry } from "../board/pinGeometry";
@@ -166,9 +166,8 @@ function arcThroughMidPoint(x1, y1, mx, my, x2, y2) {
   return arcPoints(x1, y1, x2, y2, cx, cy, cross < 0);
 }
 
-function copperContourPoints(contour, segments) {
-  if (!segments?.length) return decodeCopperRing(contour.ring_data);
-  if (contour.ring_data?.replace(/^\\b/, "").trim()) return;
+function copperContourPoints(segments) {
+  if (!segments?.length) return;
   const xs: number[] = [];
   const ys: number[] = [];
   let endX: number;
@@ -181,10 +180,10 @@ function copperContourPoints(contour, segments) {
     if (kind === 1) {
       xs.push(x1);
       ys.push(y1);
-    } else if (kind === 2) {
+    } else if (kind === 2 || kind === 3) {
       const cx = Number(s.cx), cy = Number(s.cy);
       if (![cx, cy].every(Number.isSafeInteger)) return;
-      const arc = arcPoints(x1, y1, x2, y2, cx, cy, cellInt(s, "clockwise") !== 0);
+      const arc = arcPoints(x1, y1, x2, y2, cx, cy, Number(s.sweep_angle_deg) < 0);
       xs.push(...arc.xs.slice(0, -1));
       ys.push(...arc.ys.slice(0, -1));
     } else return;
@@ -196,7 +195,7 @@ function copperContourPoints(contour, segments) {
 
 /** 将当前修订的正式铜岛和其孔投影为画布图元。 */
 function appendCopperItems(proj: ProjectTables, items, netNames) {
-  const { actual: actualByPour, versioned } = selectActualCopper(proj.rows("copper_pour_geometry"));
+  const { actual: actualByPour } = selectActualCopper(proj.rows("copper_pour_geometry"));
   const groupBy = (table, field) => {
     const groups = new Map();
     for (const row of proj.rows(table)) {
@@ -211,28 +210,19 @@ function appendCopperItems(proj: ProjectTables, items, netNames) {
   const segments = groupBy("copper_pour_segment", "contour_id");
   for (const row of proj.rows("copper_pour")) {
     const layer_id = cellInt(row, "layer_id");
-    const net = resolveNet(netNames, cellInt(row, "net_id"), row.raw_geom_json || "");
+    const net = resolveNet(netNames, cellInt(row, "net_id"), "");
     const actual = actualByPour.get(row.id);
-    if (versioned.has(row.id)) {
-      if (!actual) continue;
-      for (const region of regions.get(actual.id) || []) {
-        const rings = (contours.get(region.id) || []).map(contour => ({
-          ...copperContourPoints(contour, segments.get(contour.id)),
-          role: cellInt(contour, "contour_type"),
-        }));
-        if (rings.filter(ring => ring.role === 1).length !== 1 ||
-            rings.some(ring => !ring.xs || (ring.role !== 1 && ring.role !== 2))) continue;
-        for (const { xs, ys, role } of rings)
-          items.push({ kind: "copper", layer_id, net, xs, ys, filled: true, region_id: region.id, pour_id: row.id, hole: role === 2 });
-      }
-      continue;
+    if (!actual) continue;
+    for (const region of regions.get(actual.id) || []) {
+      const rings = (contours.get(region.id) || []).map(contour => ({
+        ...copperContourPoints(segments.get(contour.id)),
+        role: cellInt(contour, "contour_type"),
+      }));
+      if (rings.filter(ring => ring.role === 1).length !== 1 ||
+          rings.some(ring => !ring.xs || (ring.role !== 1 && ring.role !== 2))) continue;
+      for (const { xs, ys, role } of rings)
+        items.push({ kind: "copper", layer_id, net, xs, ys, filled: true, region_id: region.id, pour_id: row.id, hole: role === 2 });
     }
-    // 尚未迁到版本槽位的旧铜形保留历史显示。
-    const minX = cellNum(row, "min_x"), minY = cellNum(row, "min_y");
-    const maxX = cellNum(row, "max_x"), maxY = cellNum(row, "max_y");
-    if (maxX === minX && maxY === minY) continue;
-    items.push({ kind: "copper", layer_id, net, filled: true,
-      xs: [minX, maxX, maxX, minX, minX], ys: [minY, minY, maxY, maxY, minY] });
   }
 }
 

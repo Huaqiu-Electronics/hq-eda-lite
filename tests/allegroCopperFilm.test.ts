@@ -11,10 +11,10 @@ const names = new Map([[41,"plane-a"],[42,"drawing"],[43,"Other"]]);
 const layers = ["TOP","SIG9"];
 
 /** Build a typed sentinel chain with unrelated record keys and a real group backlink. */
-function fixture(rows: number[][], inline = false) {
+function fixture(rows: number[][], inline: boolean | number = false) {
   const b = Buffer.alloc(start+rows.length*256);
   const put = (offset:number, value:number) => b.writeUInt32LE(value,offset);
-  put(0,inline ? 0x130c03 : 0x131504);
+  put(0, inline === true ? 0x130c03 : inline === false ? 0x131504 : inline);
   put(0xac,99);
   put(0xb0,100);
   rows.forEach((codes,i) => {
@@ -42,11 +42,18 @@ function fixture(rows: number[][], inline = false) {
 const copper = [0x112,0x10c,0x106];
 const read = (b: Buffer) => copperFilms(b,start,names,layers);
 
+test("铜片可以只声明 ETCH 与 VIA CLASS，缺席的 PIN 不得补进该层", () => {
+  const film = read(fixture([[0x112, 0x106]]))[1];
+  assert.equal(film?.pin, false);
+  assert.equal(film?.via, true);
+  assert.equal(film?.name, "PLANE-A");
+});
+
 test("FILM 以内嵌名或字符串键定位，保留物理层、绘制次序、笔宽和极性", () => {
-  for (const inline of [true,false]) {
+  for (const inline of [true,false,0x130402]) {
     const b = fixture([[0xfd01,...copper,0xfa01]],inline);
-    assert.deepEqual(read(b),[undefined,{name:"PLANE-A",width:750,etchAfterPads:true,
-      negative:true,outline:true,tooling:true,composite:false}]);
+    assert.deepEqual(read(b),[undefined,{drawingFormats:[0xfa01],name:"PLANE-A",width:750,etchAfterPads:true,
+      negative:true,outline:true,tooling:true,composite:false,pin:true,via:true}]);
   }
   const reversed = fixture([[...copper].reverse()]);
   reversed.writeUInt32LE(0x01000038,start);
@@ -58,9 +65,10 @@ test("组合图不覆盖独立铜片，重复候选、混层、断链及父键�
   assert.equal(read(fixture([copper,[...copper,0xfd09]]))[1]?.name,"PLANE-A");
   assert.equal(read(fixture([copper,copper]))[1],undefined);
   assert.equal(copperFilms(fixture([copper,copper]),start,names,["TOP","drawing"])[1]?.name,"DRAWING");
-  for (const codes of [[0x112,12,0x106],[...copper,0x106],copper.slice(1)]) {
+  for (const codes of [[0x112,12,0x106],[...copper,0x106],[0x112,0x10c]]) {
     assert.equal(read(fixture([codes]))[1],undefined);
   }
+  assert.equal(read(fixture([copper.slice(1)]))[1]?.via, false);
   for (const [at,key] of [[8,100],[72,101],[88,999],[120,300]] as const) {
     const b = fixture([copper]);
     b.writeUInt32LE(key,start+at);
@@ -109,11 +117,31 @@ test("铜片图签由完整的成员链决定，内置子类和任意已登记�
     assert.deepEqual(resolve(fixture([[...codes, 0x201]])), []);
     assert.deepEqual(resolve(fixture([[...codes, 0xfa01]])), []);
   }
-  assert.deepEqual(resolve(fixture([[0xfa01, ...copper]])), []);
+  const toolingOnly = resolve(fixture([[0xfa01, ...copper]]));
+  assert.equal(toolingOnly.length, 1);
+  assert.deepEqual(toolingOnly[0]!.boardLayers, new Set([0xfa01]));
+  // DRAWING FORMAT 可不依附 OUTLINE。成员须在本板 DRAWING FORMAT 表中登记。
+  const titled = resolve(fixture([[...copper, 0x4]]), ["TITLE_TOP"]);
+  assert.equal(titled.length, 1);
+  assert.deepEqual(titled[0]!.boardLayers, new Set([0x4]));
+  const plated = resolve(fixture([[0xfd01, ...copper, 0xfc01]]));
+  assert.equal(plated.length, 1);
+  assert.deepEqual(plated[0]!.boardLayers, new Set([0xfc01]));
+  const filmOutline = resolve(fixture([[...copper, 0xfc04]]));
+  assert.equal(filmOutline.length, 1);
+  assert.deepEqual(filmOutline[0]!.boardLayers, new Set([0xfc04]));
+  // 0xfb01 是内置 BOARD GEOMETRY 子类，不能因为用户子类表没有这一项就丢掉同片 OUTLINE50。
+  const notes = {comps:[], copperCount:2, plotNegByLayer:[false,true], filmOutlineByLayer:[false,false],
+    boardSubNames:["", "", "OUTLINE50"], drawingSubNames:[], units:new AllegroUnits(3,1000)};
+  const noted = [...(silkFilm16(fixture([[...copper, 0xfb01, 0x201]]), start, notes, new Map(),
+    read(fixture([[...copper, 0xfb01, 0x201]]))).processFilms?.values() ?? [])].filter(f => f?.use === "etch");
+  assert.equal(noted.length, 1);
+  assert.deepEqual(noted[0]!.boardLayers, new Set([0xfb01, 0x201]));
+  assert.deepEqual(resolve(fixture([[...copper, 0xfb01, 0x301]])), []);
   // 未登记、混层、断链、重复候选和混合图均不得发布部分标签。
   assert.deepEqual(resolve(fixture([group]),["custom"]),[]);
   for (const bad of [[group,group],[group,copper],[[...group,0xf709]],[[...group,0x104]],
-      [[0xfd01,0x112,0xc,0x106,0xfc04]],[[...copper,0xfc04]]]) assert.deepEqual(resolve(fixture(bad)),[]);
+      [[0xfd01,0x112,0xc,0x106,0xfc04]]]) assert.deepEqual(resolve(fixture(bad)),[]);
   const broken=fixture([group]);
   broken.writeUInt32LE(0,start+80+5*16+8);
   assert.deepEqual(resolve(broken),[]);
@@ -145,6 +173,9 @@ test("不同铜片的板框按各自制片笔宽展开，保留显式宽度、�
   resolveOutlinePens(board, films);
   assert.equal(board.gfx.length, 0);
   assert.deepEqual(board.filmOutlineByLayer, [true, true]);
+  assert.deepEqual(board.filmOutlines.map(p => p.lineWidthMm), [0.75, 0.2]);
+  assert.equal(shape.lineWidthMm, 0);
+  board.filmOutlines = [shape, explicit];
   b.writeUInt32LE(125, start + 256 + 24);
   resolveOutlinePens(board, read(b));
   assert.deepEqual(board.gfx.map(p => [p.layerIndex, p.widthMm, p.closed]),

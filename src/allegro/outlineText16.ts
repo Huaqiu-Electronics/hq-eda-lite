@@ -124,7 +124,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       const head = u32(data, at);
       if (pin && head !== 0xf1010030 && head !== 0xf0010030) continue;
       // 0x06 的 02 标志字串属于板级 ETCH 文字链，普通 00 字串仍由 collectEtchTexts 负责。
-      const etch = !pkg && (head & 0xffffff) === 0x060030 && (head >>> 24) < copperCount;
+      const etch = !view && (head & 0xffffff) === 0x060030 && (head >>> 24) < copperCount;
       const assembly = (head === 0xfc0d0030 || head === 0xfd0d0030) && films.has(head >>> 16);
       const boardLabel = (head === 0xf0010030 || head === 0xf1010030) && films.has(head >>> 16);
       const ref = assembly || head === 0xfa0d0030 || head === 0xfb0d0030;
@@ -133,7 +133,8 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       const value = (head === 0xfa020030 || head === 0xfb020030) && films.has(head >>> 16);
       if ((head === 0xf0010030 || head === 0xf1010030) &&
           films.has(head === 0xf0010030 ? 0xf609 : 0xf709) && !films.has(head >>> 16)) continue;
-      const supported = view ? (head & 65535) === 0x30 && films.has(head >>> 16) : pkg ? packageSilk || ref || value || boardLabel
+      // 放置实例链上的 OUTLINE 文字已在板坐标系中，与板级 OUTLINE 文字同样按铜片展开。
+      const supported = view ? (head & 65535) === 0x30 && films.has(head >>> 16) : pkg ? etch || packageSilk || ref || value || boardLabel || head === 0xfd010030
         : etch || head === 0xfd010030 || head === 0xf0010030 || head === 0xf1010030 ||
           (packageSilk && silkFaces.has(head === 0xf6090030));
       if (!supported || at + 40 > data.length) continue;
@@ -160,7 +161,8 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
         continue;
       }
       if (etch) {
-        if (stroke > 0) pending.push({ ...label, use: "etch", copperLayer: head >>> 24 });
+        const strokeMm = stroke || (widths.get(`ETCH/${head >>> 24}`) ?? 0) * units.unitToMm();
+        if (strokeMm > 0) pending.push({ ...label, strokeMm, use: "etch", copperLayer: head >>> 24 });
         continue;
       }
       // Native16 板级 F0/F1 分属底面、顶面。负坐标和原点同样是合法板坐标。

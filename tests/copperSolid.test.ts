@@ -19,7 +19,7 @@ import type { CopperPoint } from "../src/board/copper/storedGeometry";
 import { previewSolidCopper, previewSolidCopperTracks } from "../src/service/copper/solidPreview";
 import { createCopperInputCache, prepareCopperInput } from "../src/service/copper/input";
 import { CopperFillSvc } from "../src/service/copper/fillService";
-import { CopperRingCodec } from "../src/board/copper/ringCodec";
+import { copperProperties } from "../src/board/copper/fields";
 import { CopperBatch } from "../src/service/copper/batch";
 import { LiteServer } from "../src/http/server";
 import { SessionHub } from "../src/session/hub";
@@ -47,15 +47,19 @@ for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH k
       UPDATE component_pin SET layer_to_id=1, is_mechanical=${key === "kicad_ab12" ? 1 : 0};`);
     const id = String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()!.id);
     const input = prepareCopperInput(db, id);
-    assert.equal(input.mechanicalHoles.length, 1);
+    // 两个实例虽然引用同一焊盘栈，但位置不同；各自只提交一次物理孔。
+    const holeSources = (value: typeof input) => value.mechanicalHoles.map(({ source, x, y }) => [source, x, y]);
+    const expectedHoles = [["pin", 15000000, -4000000], ["via", 15000000, -9000000]];
+    assert.deepEqual(holeSources(input), expectedHoles);
     assert.equal(input.padObstacles.length, 1);
     assert.equal(input.padObstacles[0].holeDbu, 0);
     assert.equal(input.padObstacles[0].drill, undefined);
     assert.ok(previewSolidCopper(db, id).islands.length > 0);
     db.exec("UPDATE component_pin SET net_id=1");
     const same = prepareCopperInput(db, id);
-    assert.equal(same.mechanicalHoles.length, 1);
+    assert.deepEqual(holeSources(same), expectedHoles);
     assert.equal(same.padObstacles.length + same.padAnchors.length, 0);
+    assert.equal(same.viaObstacles.length + same.viaAnchors.length, 0);
     db.exec("UPDATE component_pin SET net_id=2");
     const diameter = input.mechanicalHoles[0].w;
     db.prepare("UPDATE pad_geometry SET shape_class='circle', width_mm=?, height_mm=? WHERE layer_id=0")
@@ -65,7 +69,7 @@ for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH k
     assert.equal(prepareCopperInput(db, id).padObstacles.length, 1);
     db.exec("UPDATE pad_geometry SET pad_use_type=0 WHERE layer_id=0");
     const noFlash = prepareCopperInput(db, id);
-    assert.equal(noFlash.mechanicalHoles.length, 1);
+    assert.deepEqual(holeSources(noFlash), expectedHoles);
     assert.equal(noFlash.padObstacles.length, 0);
   } finally { db.close(); }
 });
@@ -111,7 +115,7 @@ function insertAreaRing(db: DatabaseSync, contourId: number, seed: number, ring:
   }
 }
 
-test("V5 compact BASE rings produce the same solid copper as line segments", () => {
+test("BASE segment order uses seq_no and rejects broken chains", () => {
   const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
   assert.ok(opened.ok && opened.database, opened.detail || "无法打开铺铜对照板");
   const db = opened.database;
@@ -119,36 +123,20 @@ test("V5 compact BASE rings produce the same solid copper as line segments", () 
     const id = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id);
     const contourId = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour_contour").get()?.id);
     const original = previewSolidCopper(db, id);
-    const points = db.prepare("SELECT x1, y1 FROM copper_pour_segment WHERE contour_id=? ORDER BY seq_no").all(contourId);
-    const blob = Buffer.alloc(24 + points.length * 16);
-    blob.write("PCBRING1");
-    blob.writeBigUInt64LE(BigInt(points.length), 8);
-    for (const [index, point] of points.entries()) {
-      blob.writeBigInt64LE(BigInt(point.x1 as number | bigint), 24 + index * 16);
-      blob.writeBigInt64LE(BigInt(point.y1 as number | bigint), 32 + index * 16);
-    }
-    const checksum = [...blob.subarray(0, 16), ...blob.subarray(24)].reduce(
-      (hash, byte) => ((hash ^ BigInt(byte)) * 1099511628211n) & 0xffffffffffffffffn, 14695981039346656037n,
-    );
-    blob.writeBigUInt64LE(checksum, 16);
-    const update = db.prepare("UPDATE copper_pour_contour SET ring_data=? WHERE id=?");
-    update.run(blob, contourId);
-    assert.throws(() => previewSolidCopper(db, id), /copper\.ring_duplicate_material/);
-    db.prepare("DELETE FROM copper_pour_segment WHERE contour_id=?").run(contourId);
-    const compact = previewSolidCopper(db, id);
-    assert.deepEqual(compact.islands, original.islands);
-    assert.deepEqual(compact.curves, original.curves);
-    assert.equal(compact.sourceRevision, original.sourceRevision);
-    assert.equal(compact.fillState, original.fillState);
-    blob[24] ^= 1;
-    update.run(blob, contourId);
-    assert.throws(() => previewSolidCopper(db, id), /copper\.ring_payload_checksum/);
+    db.prepare("UPDATE copper_pour_segment SET id=-id WHERE contour_id=?").run(contourId);
+    const reordered = previewSolidCopper(db, id);
+    assert.deepEqual(reordered.islands, original.islands);
+    assert.deepEqual(reordered.curves, original.curves);
+    assert.equal(reordered.sourceRevision, original.sourceRevision);
+    assert.equal(reordered.fillState, original.fillState);
+    db.prepare("UPDATE copper_pour_segment SET x2=x2+1 WHERE contour_id=? AND seq_no=0").run(contourId);
+    assert.throws(() => previewSolidCopper(db, id), /open_contour/);
   } finally {
     db.close();
   }
 });
 
-test("V5-aligned input skips a zero-length track without failing repour", async () => {
+test("V5-aligned input accepts a positive-width zero-length track during repour", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-worker-failure-"));
   const file = path.join(dir, "board.hqpcbx");
   fs.copyFileSync("samples/copper_solid_compare.hqpcbx", file);
@@ -273,7 +261,7 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
       JOIN copper_pour_region r ON r.id=c.region_id
       WHERE r.geometry_id=?
     `).get(BigInt(String(actual.id)));
-    assert.equal(Number(actualSegments?.n), 0);
+    assert.ok(Number(actualSegments?.n) >= 4 * 3);
     saved.database.close();
     const savedProject = loadProject(file);
     const savedCopper = boardToCloud(projectToBoardItems(savedProject)).coppers;
@@ -314,6 +302,31 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
     const batch = await post(route, { scope: "all" });
     assert.equal(batch.status, 200, JSON.stringify(batch.result));
     assert.equal(batch.result.completed, 2);
+    const cornerTarget = { pourId: created.result.pourId };
+    const lower = await post(createRoute, { layer: 1, netId: "0", outline: shape, minCopperSideMm: 0.25 });
+    assert.equal(lower.status, 200, JSON.stringify(lower.result));
+    const local = await post(route, { ...cornerTarget, minCopperSideMm: 0.5 });
+    assert.equal(local.status, 200, JSON.stringify(local.result));
+    assert.equal(local.result.pourId, cornerTarget.pourId);
+    assert.equal(local.result.completed, 2);
+    assert.deepEqual(local.result.related, [lower.result.pourId]);
+    const floor = (pourId: string) => sessions.documents.readDatabase(file, db => JSON.parse(String(db.prepare(
+      "SELECT json_extract(properties_json,'$.fill_options_json') AS options FROM copper_pour WHERE id=?").get(pourId)?.options)).min_copper_area);
+    assert.equal(floor(cornerTarget.pourId), 250000000000);
+    assert.equal(floor(lower.result.pourId), 62500000000);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(floor(cornerTarget.pourId), undefined);
+    assert.equal(floor(lower.result.pourId), 62500000000);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(countActual(), 2);
+    assert.equal((await post(route, { ...cornerTarget, smooth_mode: "fillet", smooth_radius_mm: 0 })).status, 409);
+    const smoothed = await post(route, { ...cornerTarget, smooth_mode: "chamfer", smooth_radius_mm: 0.4, sharp_radius_mm: 0.1 });
+    assert.equal(smoothed.status, 200, JSON.stringify(smoothed.result));
+    const savedOptions = sessions.documents.readDatabase(file, db => JSON.parse(String(db.prepare(
+      "SELECT json_extract(properties_json,'$.fill_options_json') AS options FROM copper_pour WHERE id=?").get(cornerTarget.pourId)?.options)));
+    assert.equal(savedOptions.smooth_mode, "chamfer");
+    assert.equal(savedOptions.smooth_radius_mm, 0.4);
+    assert.equal(savedOptions.sharp_radius_mm, 0.1);
     // SQL 重铺与点列编辑交替执行时，草稿不能重复插入已发布的对象节点。
     const line = await post(`/api/pcb/line?session=${session}`, {
       layerId: 1, points: [[1, -1], [2, -1], [2, -2]],
@@ -403,7 +416,7 @@ test("repour reads V5 thermal settings and stores the resulting via spokes as li
     const id = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id);
     const [via] = prepareCopperInput(db, id).viaObstacles;
     db.prepare("UPDATE via SET net_id=(SELECT net_id FROM copper_pour WHERE id=?) WHERE id=?").run(id, via.id);
-    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=?").run(JSON.stringify({
+    db.prepare("UPDATE copper_pour SET properties_json=? WHERE id=?").run(copperProperties({
       thermal: { through: { pattern: "full" }, smd: { pattern: "full" },
         via: { pattern: "orthogonal", min: 4, max: 4 }, width_mm: 0.1, gap_mm: 0.2 },
     }), id);
@@ -411,7 +424,7 @@ test("repour reads V5 thermal settings and stores the resulting via spokes as li
     assert.ok("thermal" in result.report);
     assert.deepEqual(result.report.thermal, [{ source: via.id, count: 4, min: 4, max: 4, ok: true }]);
     assert.equal(Number(db.prepare(`SELECT count(*) AS n FROM copper_pour_contour c
-      JOIN copper_pour_region r ON r.id=c.region_id WHERE r.geometry_id=? AND c.ring_data IS NULL`)
+      JOIN copper_pour_region r ON r.id=c.region_id WHERE r.geometry_id=? AND NOT EXISTS (SELECT 1 FROM copper_pour_segment s WHERE s.contour_id=c.id)`)
       .get(result.geometryId)?.n), 0);
   } finally { db.close(); }
 });
@@ -423,10 +436,10 @@ test("changing the spacing rule moves the solid copper edge", () => {
     db.exec(`
       INSERT INTO constraint_net(id, netname, diffnetspace) VALUES (1,'GND','zone'),(2,'VCC','');
       INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES(1,1,2,0.50,0,'zone');
-      INSERT INTO copper_pour(id,layer_id,net_id) VALUES(21,0,1);
+      INSERT INTO copper_pour(id,layer_id,net_id,properties_json) VALUES(21,0,1,'${copperProperties({})}');
       INSERT INTO copper_pour_geometry(id,pour_id,geom_role,source_rev) VALUES(31,21,'BASE',5);
       INSERT INTO copper_pour_region(id,geometry_id) VALUES(41,31);
-      INSERT INTO copper_pour_contour(id,region_id,contour_type,is_closed) VALUES(51,41,1,1);
+      INSERT INTO copper_pour_contour(id,region_id,contour_type) VALUES(51,41,1);
     `);
     const insertEdge = db.prepare(`
       INSERT INTO copper_pour_segment(id,contour_id,seq_no,x1,y1,x2,y2) VALUES(?,51,?,?,?,?,?)
@@ -459,7 +472,7 @@ test("changing the spacing rule moves the solid copper edge", () => {
     assert.ok(Math.abs(second - first - 0.3) < 0.001, `${first}, ${second}`);
     db.exec(`
       INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0),(2,1,1,1);
-      UPDATE copper_pour SET raw_geom_json='{"min_thickness":["0.2"]}' WHERE id=21;
+      UPDATE copper_pour SET properties_json='${copperProperties({ min_thickness: ["0.2"] })}' WHERE id=21;
       INSERT INTO area_figure(id,layer_id,usage_raw,raw_geom_json) VALUES
         (101,3000,'Edge.Cuts',''),(102,5000,'F.Cu','{"keepoutRules":"copperpour=not_allowed"}');
       INSERT INTO area_figure_contour(id,area_figure_id) VALUES (201,101),(202,102);
@@ -531,10 +544,13 @@ test("standard pad obstacles and anchors share the board angle across repeated p
     db.exec(`
       INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0);
       INSERT INTO constraint_net(id,netname) VALUES (1,'GND'),(2,'VCC');
-      INSERT INTO copper_pour(id,layer_id,net_id) VALUES(21,0,1);
+      INSERT INTO copper_pour(id,layer_id,net_id,properties_json) VALUES(21,0,1,'${copperProperties({})}');
       INSERT INTO copper_pour_geometry(id,pour_id,geom_role) VALUES(31,21,'BASE');
       INSERT INTO copper_pour_region(id,geometry_id) VALUES(41,31);
-      INSERT INTO copper_pour_contour(id,region_id,ring_data) VALUES(51,41,x'0102');
+      INSERT INTO copper_pour_contour(id,region_id) VALUES(51,41);
+      INSERT INTO copper_pour_segment(id,contour_id,seq_no,x1,y1,x2,y2)
+        VALUES(61,51,0,0,0,10000000,0),(62,51,1,10000000,0,10000000,10000000),
+              (63,51,2,10000000,10000000,0,10000000),(64,51,3,0,10000000,0,0);
       INSERT INTO component_instance(id,placed_flag,angle_deg) VALUES(300,1,45);
       INSERT INTO padstack_def(id,definition_key) VALUES(500,'ad_test');
       INSERT INTO symbol_pin_def(id,padstack_def_id,rotation_deg) VALUES(400,500,90);
@@ -574,10 +590,13 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
       INSERT INTO constraint_net(id,netname,diffnetspace) VALUES (1,'GND','zone'),(2,'VCC','');
       INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES
         (1,2,6,0.31,0,'zone'),(2,2,3,0.42,0,'zone');
-      INSERT INTO copper_pour(id,layer_id,net_id) VALUES(21,0,1);
+      INSERT INTO copper_pour(id,layer_id,net_id,properties_json) VALUES(21,0,1,'${copperProperties({})}');
       INSERT INTO copper_pour_geometry(id,pour_id,geom_role) VALUES(31,21,'BASE');
       INSERT INTO copper_pour_region(id,geometry_id) VALUES(41,31);
-      INSERT INTO copper_pour_contour(id,region_id,ring_data) VALUES(51,41,x'0102');
+      INSERT INTO copper_pour_contour(id,region_id) VALUES(51,41);
+      INSERT INTO copper_pour_segment(id,contour_id,seq_no,x1,y1,x2,y2)
+        VALUES(61,51,0,0,0,10000000,0),(62,51,1,10000000,0,10000000,10000000),
+              (63,51,2,10000000,10000000,0,10000000),(64,51,3,0,10000000,0,0);
       INSERT INTO area_figure(id,layer_id,usage_raw,raw_geom_json) VALUES
         (101,3000,'Edge.Cuts',''),
         (102,5000,'F.Cu','{"keepoutRules":"copperpour=not_allowed"}'),
@@ -620,9 +639,7 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
       [id, x, y, diameterDbu, clearanceDbu]),
     [["420", 4000000, 5000000, 600000, dbu(0.42)]]);
     // 用有效 BASE 装配正式计划；Full 对象必须保留 ID、中心和重新避让所需的间距。
-    db.prepare("UPDATE copper_pour_contour SET ring_data=? WHERE id=51").run(
-      new CopperRingCodec().encode([{ x: 0, y: 0 }, { x: 10000000, y: 0 },
-        { x: 10000000, y: 10000000 }, { x: 0, y: 10000000 }]));
+
     db.exec("DELETE FROM area_figure_segment; DELETE FROM area_figure_contour; DELETE FROM area_figure");
     const plan = new CopperFillSvc().prepare(db, "21").plan;
 

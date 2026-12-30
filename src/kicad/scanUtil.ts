@@ -315,6 +315,8 @@ export function parseCircle(node: KicadNode): KicadCircle | undefined {
     radiusMm,
     widthMm: readWidth(node, 0.15),
     filled: fill === "solid" || fill === "yes" || fill === "true",
+    startXMm: iuToMm(mmToIu(end.x)),
+    startYMm: iuToMm(mmToIu(end.y)),
     layer: prop1(node, "layer"),
     ownerRef: "",
   };

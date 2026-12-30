@@ -1,4 +1,5 @@
 import { BoxIndex } from "./boxIndex";
+import { CurveMath } from "./curveMath";
 import type { CurveEdge, CurveRing, CurveSet } from "./curveTypes";
 
 type Point = { x: number; y: number };
@@ -31,7 +32,7 @@ const box = ({ a, b }: CurveEdge) => ({ minX: Math.min(a.x, b.x), minY: Math.min
   maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
 
 /** 双倍坐标查询避免中点取整；边界歧义继续试原边，匹配 PilotForest 的父环侧证据。 */
-function inside(ring: CurveRing, parent: CurveRing, query?: (y: number) => CurveRing): boolean {
+function containment(ring: CurveRing, parent: CurveRing, query?: (y: number) => CurveRing): boolean | undefined {
   for (const edge of ring) for (const [x, y] of [[2 * edge.a.x, 2 * edge.a.y], [edge.a.x + edge.b.x, edge.a.y + edge.b.y]]) {
     let winding = 0, boundary = false;
     for (const { a, b } of query?.(y / 2) ?? parent) {
@@ -45,7 +46,94 @@ function inside(ring: CurveRing, parent: CurveRing, query?: (y: number) => Curve
     }
     if (!boundary) return winding !== 0;
   }
-  throw new Error("geom.hole_parent");
+  return undefined;
+}
+
+function inside(ring: CurveRing, parent: CurveRing, query?: (y: number) => CurveRing): boolean {
+  const result = containment(ring, parent, query);
+  if (result === undefined) throw new Error("geom.hole_parent");
+  return result;
+}
+
+function uniqueVertices(rings: CurveRing[]) {
+  const count = rings.reduce((n, ring) => n + ring.length, 0);
+  if (count > (1 << 23)) return false;
+  const capacity = 2 ** Math.ceil(Math.log2(Math.max(2, count * 2)));
+  const slots = new Array<Point | undefined>(capacity);
+  // 哈希只定位槽位，碰撞时比较完整 DBU 坐标。探测过长时回退原生树。
+  for (const ring of rings) for (const { a } of ring) {
+    let hash = Math.imul(a.x, 0x9e3779b1) ^ Math.imul(a.y, 0x85ebca77);
+    hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
+    let i = (hash ^ (hash >>> 15)) & (capacity - 1);
+    for (let probes = 0; slots[i]; probes++) {
+      if (probes >= 128 || same(slots[i]!, a)) return false;
+      i = (i + 1) & (capacity - 1);
+    }
+    slots[i] = a;
+  }
+  return true;
+}
+
+// 平移到首点后，小环通常可用精确整数完成累加。任一乘积或和越界则从头计算。
+export function signedDoubleArea(ring: CurveRing) {
+  if (!ring.length) return 0n;
+  const origin = ring[0].a;
+  let sum = 0;
+  for (const { a, b } of ring) {
+    const p = (a.x - origin.x) * (b.y - origin.y);
+    const q = (a.y - origin.y) * (b.x - origin.x);
+    const term = p - q;
+    sum += term;
+    if (!Number.isSafeInteger(p) || !Number.isSafeInteger(q) ||
+        !Number.isSafeInteger(term) || !Number.isSafeInteger(sum)) {
+      let area = 0n;
+      for (const { a, b } of ring) area += BigInt(a.x) * BigInt(b.y) - BigInt(a.y) * BigInt(b.x);
+      return area;
+    }
+  }
+  return BigInt(sum);
+}
+
+/** 仅用于 Clipper64 ExecutePath 已裁剪的闭合直线环，不接受原始相交多边形。
+ * 包围盒只筛选候选，整数绕数判定包含。无法唯一确定归属时交回 ExecutePoly。
+ */
+export function nestClipperPaths(rings: CurveRing[]): CurveSet | undefined {
+  // 相切或自接触可能涉及 Clipper 的分环归属。此时保留原生树的裁决。
+  if (!uniqueVertices(rings)) return;
+  const math = new CurveMath();
+  const boxes = rings.map(r => math.ringBox(r));
+  const index = new BoxIndex(boxes);
+  const nodes = rings.map(ring => {
+    const area = signedDoubleArea(ring);
+    return { ring, hole: area < 0n, size: area < 0n ? -area : area, parent: -1, children: [] as number[],
+      query: ring.length >= 512 ? rayEdges(ring) : undefined };
+  });
+  const roots: number[] = [];
+  for (const [i, node] of nodes.entries()) {
+    if (!node.size) return;
+    const b = boxes[i];
+    for (const j of index.query({ minX: b.minX, maxX: b.minX, minY: b.minY, maxY: b.minY })) {
+      const candidate = nodes[j], p = boxes[j];
+      if (candidate.size <= node.size || p.maxX < b.maxX || p.maxY < b.maxY) continue;
+      if (node.parent >= 0 && candidate.size > nodes[node.parent].size) continue;
+      const contained = containment(node.ring, candidate.ring, candidate.query);
+      if (contained === undefined) return;
+      if (!contained) continue;
+      if (node.parent >= 0 && candidate.size === nodes[node.parent].size) return;
+      node.parent = j;
+    }
+    // 后出现的父环可能由分裂合并产生，其子环次序需由 Clipper 内部记录恢复。
+    if (node.parent >= i || (node.parent < 0 ? node.hole : node.hole === nodes[node.parent].hole)) return;
+    (node.parent < 0 ? roots : nodes[node.parent].children).push(i);
+  }
+  // 保留兄弟环的原始次序，按 PolyTree 深度优先遍历孔内岛。
+  const result: CurveSet = [], pending = roots.reverse();
+  while (pending.length) {
+    const node = nodes[pending.pop()!];
+    if (!node.hole) result.push({ outer: node.ring, holes: node.children.map(i => nodes[i].ring) });
+    for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
+  }
+  return result;
 }
 
 /** V5 EngCheck 输出合同：整数、原值、闭合；允许共端点，拒绝内部交叉及正长度重叠。

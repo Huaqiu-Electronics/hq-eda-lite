@@ -2,39 +2,69 @@ import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import { CurveMath } from "../../geometry/curveMath";
 import { RegionCheck } from "../../geometry/regionCheck";
 import type { CurveEdge, CurveRing, CurveSet } from "../../geometry/curveTypes";
-import { CopperRingCodec } from "./ringCodec";
 import { resolveCopperTraceArc } from "./traceArc";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { RegionNormalize } from "../../geometry/regionNormalize";
 
-export type CopperContour = { role: number; ringData?: unknown; segments: Record<string, unknown>[]; preserveShortEdges?: boolean };
+export type CopperContour = { area?: boolean; role: number; segments: Record<string, unknown>[]; preserveShortEdges?: boolean };
 
-/** 正式环材料解码。紧凑点环与原生段互斥；不拟合、离散或修补来源曲线。 */
+/** 按有序公共段读取轮廓。区域图元和走线仍使用各自的方向字段。 */
 export class CopperCurveCodec {
   private math = new CurveMath();
-  private codec = new CopperRingCodec();
   private normalizer = new RegionNormalize();
-  edge(row: Record<string, unknown>, track = false): CurveEdge {
+  edge(row: Record<string, unknown>, track = false, area = false): CurveEdge {
     const suffix = track ? "_mm" : "";
     const edge: CurveEdge = {
       a: { x: Number(row["x1" + suffix]), y: Number(row["y1" + suffix]) },
       b: { x: Number(row["x2" + suffix]), y: Number(row["y2" + suffix]) },
     };
     const kind = Number(row.segment_type);
-    if (kind === 1) return edge;
-    if (kind !== 2) throw new Error("copper.native_segment_unsupported");
+    if (!track && !area && ![edge.a.x, edge.a.y, edge.b.x, edge.b.y].every(Number.isSafeInteger))
+      throw new Error("copper.invalid_public_point");
+    if (kind === 1) {
+      if (!track && !area && [row.cx, row.cy, row.radius, row.sweep_angle_deg]
+        .some(value => value != null && value !== "" && value !== "NULL")) throw new Error("copper.invalid_public_line");
+      return edge;
+    }
+    if (kind !== 2 && (track || kind !== 3 || !("sweep_angle_deg" in row))) throw new Error("copper.native_segment_unsupported");
     edge.center = { x: Number(row["cx" + suffix]), y: Number(row["cy" + suffix]) };
     edge.radius = Number(row["radius" + suffix]);
-    if (Number(row.radius_y) > 0 && Math.abs(Number(row.radius_y) - edge.radius) > 1)
+    if ((track || area) && Number(row.radius_y) > 0 && Math.abs(Number(row.radius_y) - edge.radius) > 1)
       throw new Error("copper.native_ellipse_unsupported");
-    edge.clockwise = Number(row.clockwise) !== 0;
+    if (!track && !area) {
+      const sweep = Number(row.sweep_angle_deg);
+      if (row.cx == null || row.cy == null || !Number.isSafeInteger(edge.center.x) || !Number.isSafeInteger(edge.center.y) ||
+          !Number.isSafeInteger(edge.radius) || !(edge.radius > 0) || !Number.isFinite(sweep) ||
+          (kind === 3 ? Math.abs(sweep) !== 360 : !sweep || Math.abs(sweep) >= 360))
+        throw new Error("copper.invalid_public_arc");
+      edge.clockwise = sweep < 0;
+      const ends = this.math.distance(edge.a, edge.b);
+      if ((kind === 3) !== (ends === 0) ||
+          [edge.a, edge.b].some(p => Math.abs(this.math.distance(p, edge.center) - edge.radius) > 2) ||
+          Math.abs(this.math.sweep(edge) - sweep * Math.PI / 180) * edge.radius > 4)
+        throw new Error("copper.public_arc_mismatch");
+    } else edge.clockwise = Number(row.clockwise) !== 0;
     if (!edge.radius) edge.radius = this.math.distance(edge.a, edge.center);
     return track ? resolveCopperTraceArc(edge) : edge;
   }
   ring(contour: CopperContour, output = false): CurveRing {
-    const blob = this.codec.bytes(contour.ringData);
-    if (blob.length && contour.segments.length) throw new Error("copper.ring_duplicate_material");
-    const ring = blob.length ? this.math.lines(this.codec.decode(blob)) : contour.segments.map(row => this.edge(row));
+    if (!contour.area) {
+      const rows = contour.segments;
+      if (!rows.length) throw new Error("copper.empty_contour");
+      for (const [i, row] of rows.entries()) {
+        const next = rows[(i + 1) % rows.length];
+        if (Number(row.x2) !== Number(next.x1) || Number(row.y2) !== Number(next.y1))
+          throw new Error("copper.open_contour");
+        if (Number(row.segment_type) === 3 && (rows.length !== 1 || Number(row.seq_no) !== 0))
+          throw new Error("copper.invalid_circle");
+      }
+    }
+    if (contour.segments.length === 1 && Number(contour.segments[0].segment_type) === 3) {
+      const circle = this.edge(contour.segments[0]);
+      const arcs = this.math.circle(circle.center!, circle.radius!);
+      return circle.clockwise ? this.math.reverseRing(arcs) : arcs;
+    }
+    const ring = contour.segments.map(row => this.edge(row, false, contour.area));
     if (output) return ring;
     // V5 RegionNorm 只清理本次计算的输入，不回写或猜改持久化 BASE。
     const cleaned = this.normalizer.clean(ring);
@@ -59,7 +89,14 @@ export class CopperCurveCodec {
         const material = kind === "altium_region" ? clip.run("union", [{ outer: ring, holes: [] }]) : clip.positiveOutline(ring);
         if (!material.length) throw error;
         // 交点取整可能令极小回折岛反向。按 PolyTree 岛孔角色规范方向，再做完整整数拓扑检查。
-        return checkEngineeringOutput(new RegionCheck().normalize(material));
+        // PolyTree 可能把点接触的孔和外环输出为一条路径。保留共端点，
+        // 仅按树中角色统一绕向，交叉、重叠和孔归属由整数输出校验判定。
+        const orient = (path: CurveRing, outer: boolean) =>
+          (this.math.area(path) > 0) === outer ? path : this.math.reverseRing(path);
+        const checked = checkEngineeringOutput(material.map(({ outer, holes }) => ({
+          outer: orient(outer, true), holes: holes.map(hole => orient(hole, false)),
+        })));
+        return checked.map(region => ({ ...region, altiumClipped: true }));
       }
     });
   }

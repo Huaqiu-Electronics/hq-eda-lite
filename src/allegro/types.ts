@@ -39,6 +39,8 @@ export interface AllegroSeg {
   clockwise: boolean;
   sourceKey: number;
   sourcePathKey: number;
+  /** PIN 和 SHAPE 均有回链的原生单段热桥。 */
+  thermalIsland?: number;
 }
 
 /** Point i describes the edge that arrives at this point (FIG / pour rings). */
@@ -101,6 +103,8 @@ export interface AllegroPadLayer {
   /** 完整的局部热符号链。仅在所属负片岛已核实后写成该引脚的开窗。 */
   thermal?: { key: number; rings: AllegroPt[][]; x: number; y: number; mirrored?: boolean };
   thermalConnected?: boolean;
+  /** Native16 热槽完整且七个字均为空。符号链解析失败不等于空槽。 */
+  emptyThermalSlot?: boolean;
   /** 普通盘槽明确引用同层且已验证的符号定义。 */
   regularFlashName?: string;
   /** 负片同网连接按制片警告使用普通长圆盘。 */
@@ -172,6 +176,8 @@ export interface AllegroPoly {
   pts: AllegroPt[];
   /** SHAPE 源键，标识独立铜岛及其 VOID 的父对象。 */
   sourceKey?: number;
+  /** BOUNDARY 正反向成员表核实的源组键。 */
+  sourceBaseKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];
   /** 动态铜岛对应的原始 BOUNDARY，不含派生避让与热连接。 */
@@ -278,11 +284,11 @@ export interface AllegroBoard {
    */
   layerTypes: Array<"signal" | "plane">;
   /**
-   * photoplot Suppress YES|DYNAMIC → writers → layer_stack.via_suppressed（导出只读表）。
+   * BRD 胶片静态抑制或设计动态抑制 → writers → layer_stack.via_suppressed（导出只读表）。
    */
   viaSuppressByLayer: boolean[];
   /**
-   * photoplot Suppress DYNAMIC → writers → layer_stack.pin_suppressed=2。
+   * BRD 已核验内层的动态抑制 → writers → layer_stack.pin_suppressed=2。
    * YES 仍写 pin_suppressed=1；导出只读表，不读 log。
    */
   suppressDynamicByLayer: boolean[];
@@ -290,6 +296,10 @@ export interface AllegroBoard {
    * BRD FILM「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
    */
   plotNegByLayer: boolean[];
+  /** 铜胶片声明 PIN 时为真。缺席则该层不写元件盘。无独立铜片时保持为真。 */
+  filmPinByLayer: boolean[];
+  /** 铜胶片声明 VIA CLASS 时为真。缺席则该层不写过孔盘。无独立铜片时保持为真。 */
+  filmViaByLayer: boolean[];
   /**
    * BRD 铜胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
    * 导出只读该字段，不读 Gerber 头。
@@ -307,6 +317,10 @@ export interface AllegroBoard {
    * 导出只读该字段，把已导入 0xFA 工艺字画到对应铜层。
    */
   filmToolingByLayer: boolean[];
+  /** 出片日志声明 OUTPUT-UNITS MM → layer_stack.fpc_layer 含 film_metric。 */
+  filmMetric?: boolean;
+  /** 出片日志声明的英寸坐标小数位 → layer_stack.fpc_layer 含 film_inch_digits_N。 */
+  filmInchDigits?: number;
   segLayout16: boolean;
   nets: AllegroNet[];
   comps: AllegroComp[];

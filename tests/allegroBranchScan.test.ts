@@ -62,6 +62,15 @@ test("17.2 imports only the declared PIN–SHAPE bridge even outside the placeme
     put(100,pair[0]); put(112,pair[1]);
     assert.deepEqual(read().map(s => [s.sourceKey,s.widthMm,s.netName]),[[45,0.01,"N"]]);
   }
+  // Only CONTACT shifts in 25.1. The obsolete position proves no connection.
+  put(0,0x160100);
+  assert.deepEqual(read().map(s => s.sourceKey),[46]);
+  put(444,0,88,99,0,43,41);
+  assert.deepEqual(read().map(s => s.sourceKey),[45]);
+  put(464,47); // A cycle cannot grant special width handling.
+  assert.deepEqual(read().map(s => s.sourceKey),[46]);
+  put(0,0x140400);
+  put(444,88,99,0,43,41,0);
   // Contact reached from both ends of the same island: require one successor.
   put(444,43,41);
   assert.deepEqual(read().map(s => s.sourceKey),[45]);

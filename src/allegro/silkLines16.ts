@@ -1,3 +1,4 @@
+import { isLayout25, listShift } from "./layout25.js";
 import type { OutlineFilm16 } from "./silkFilm16.js";
 import { i32, readArcTriple, u32 } from "./buf.js";
 import { emptyPt, type AllegroBoard, type AllegroGfx } from "./types.js";
@@ -11,34 +12,42 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
                             view?: OutlineFilm16, compKeys?: ReadonlyMap<number,number>): AllegroGfx[] {
   if (start < 0 || data.length < 0x64) return [];
   // 17.2 inserts two words before instance lists and one before LINE/edge payloads.
-  const v17 = (u32(data,0) >>> 16) === 0x14;
+  const header = listShift(u32(data,0));
+  const v17 = (u32(data,0) >>> 16) === 0x14 || isLayout25(u32(data,0));
   if (v17 ? !view : (u32(data,0) >>> 16) !== 0x13) return [];
   const shift = v17 ? 4 : 0;
-  const root = u32(data, 0x5c);
+  if (data.length < header + 0x64) return [];
+  const root = u32(data, header + 0x5c);
   const heads = new Map<number, number>();
   const lines = new Map<number, number>(), edges = new Map<number, number>();
   // 同一段键可能出现在其他载荷中。仅冲突键按 LINE 回指分桶，同父重键仍拒绝。
+  const lineOwners = new Map<number,Map<number,number>>();
   const byOwner = new Map<number,Map<number,number>>();
   const put = (map: Map<number, number>, key: number, at: number) => {
     if (key) map.set(key, map.has(key) ? -1 : at);
   };
-  if (root) heads.set(root, u32(data, 0x60));
+  // A segment next key can look like a LINE tag followed by that LINE’s key.
+  // Resolve collisions separately for each record type and exact parent at +12.
+  const putOwned = (index: Map<number, number>, owners: Map<number, Map<number, number>>, id: number, at: number) => {
+    if (!id) return;
+    const previous = index.get(id);
+    if (previous === undefined) {
+      index.set(id, at);
+      return;
+    }
+    if (previous >= 0) {
+      owners.set(id, new Map([[u32(data, previous + 12), previous]]));
+      index.set(id, -1);
+    }
+    put(owners.get(id)!, u32(data, at + 12), at);
+  };
+  if (root) heads.set(root, u32(data, header + 0x60));
   for (let i = start; i + 24 + shift <= data.length; i += 4) {
     const h = u32(data, i), id = u32(data, i + 4);
     if ((h & 0xffff) === 0x2d && owners.has(id) && (!compKeys?.has(id) || compKeys.get(id) === u32(data,i+12)) &&
         i + 40 + shift*2 <= data.length) put(heads, id, u32(data, i + 36 + shift*2));
-    if ((h & 0xffff) === 0x14) put(lines, id, i);
-    if (id && ((h >= 0x15 && h <= 0x17) || h === 1 || h === 0x40000001)) {
-      const previous = edges.get(id);
-      if (previous === undefined) edges.set(id,i);
-      else {
-        if (previous >= 0) {
-          byOwner.set(id,new Map([[u32(data,previous+12),previous]]));
-          edges.set(id,-1);
-        }
-        put(byOwner.get(id)!,u32(data,i+12),i);
-      }
-    }
+    if ((h & 0xffff) === 0x14) putOwned(lines, lineOwners, id, i);
+    if ((h >= 0x15 && h <= 0x17) || h === 1 || h === 0x40000001) putOwned(edges, byOwner, id, i);
   }
   const mm = (v: number) => board.units.rawToMm(v);
   const point = (at: number) => ({ ...emptyPt(), xMm: mm(i32(data, at)), yMm: mm(i32(data, at+4)) });
@@ -98,7 +107,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
     const seen = new Set<number>(), pending: AllegroGfx[] = [];
     let key = first;
     while (key && key !== owner) {
-      const at = lines.get(key) ?? -1;
+      const at = lineOwners.get(key)?.get(owner) ?? lines.get(key) ?? -1;
       if (at < 0 || seen.has(key) || u32(data, at+12) !== owner) break;
       seen.add(key);
       const h = u32(data, at), pkg = owner !== root;

@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { BoardEdit } from "../src/board/boardEdit.js";
+import { buildEmptyHqpcbx } from "../src/kicad/skeleton.js";
+import { emptyPt, type AllegroGfx } from "../src/allegro/types.js";
+import { emptyStats, type WriteCtx } from "../src/allegro/write/context.js";
+import { writeGfx } from "../src/allegro/write/gfx.js";
 import { AllegroUnits, kAlgUnitMils, kAlgUnitMm } from "../src/allegro/units";
 import { mmToStore } from "../src/allegro/layers";
 import { readBoundaryRing, voidCircle } from "../src/allegro/ring16";
-import { padContourDbu, positionDbu } from "../src/allegro/write/position";
+import { arcCenterDbu, padContourDbu, positionDbu } from "../src/allegro/write/position";
 import { allegroRectHole } from "../src/export/gerbvPourApertures";
 
 test("整圆两个非轴向端点在半格处共享横坐标，保留圆心、半径和描边", () => {
@@ -101,5 +106,87 @@ test("a rectangular VOID requires four connected perpendicular sides, independen
     // Even a one-DBU slope is a different source shape.
     gap[3]!.y1++;
     assert.equal(allegroRectHole(gap), null);
+  }
+});
+
+/** 经正式路径表核验独立制片的直线、闭合边与圆心，避免只测坐标函数。 */
+function plotPaths(units: AllegroUnits, gfx: AllegroGfx[]) {
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  const src = { units, gfx } as WriteCtx["src"];
+  writeGfx({edit,board:edit,src,copper:2,nets:{netIdByName:new Map()},stats:emptyStats()});
+  return {paths:edit.rows("graphic_path"), segments:edit.rows("graphic_path_segment")};
+}
+
+test("独立制片的坐标保留微英寸半格方向，路径原点、首尾段与弧心一致", () => {
+  const units = new AllegroUnits(kAlgUnitMils, 10000);
+  const mm = (v: number) => units.rawToMm(v);
+  // 2.5 和 7.5 微英寸在六位坐标字上分别取 2 和 8。互换符号仍保持相同规则。
+  for (const onBottom of [false,true]) {
+    const p = (x:number,y:number) => ({...emptyPt(),xMm:mm(x),yMm:mm(y)});
+    const half = mm(25);
+    const common = { layerIndex:0, use:"assembly" as const, onBottom, filmMember16:true,
+      placedLine:true, widthMm:half, filled:false, closed:true };
+    const {paths,segments} = plotPaths(units,[
+      {...common,pts:[p(-75,-25),p(25,-25),
+        {...p(75,25),isArc:true,cxMm:mm(25),cyMm:mm(25),radiusMm:mm(50)}]},
+      {...common,pts:[p(-25,75)],radiusMm:half},
+    ]);
+    assert.equal(paths.length,2);
+    assert.equal(segments.length,3);
+    const [a,b,c] = segments;
+    assert.deepEqual([paths[0]!.origin_x_mm,paths[0]!.origin_y_mm],["-191","-63"]);
+    assert.deepEqual([a!.x1_mm,a!.y1_mm,a!.x2_mm,a!.y2_mm],["-191","-63","63","-63"]);
+    assert.deepEqual([b!.x1_mm,b!.y1_mm,b!.cx_mm,b!.cy_mm,b!.radius_mm],["63","-63","63","63","127"]);
+    assert.deepEqual([c!.x1_mm,c!.y1_mm,c!.x2_mm,c!.y2_mm],["191","63","-191","-63"]);
+    // 线宽与圆径是尺寸，即使数值恰落在同一半格也不能走位置换算。
+    assert.equal(paths[0]!.line_width_mm,String(mmToStore(half)));
+    assert.deepEqual([paths[1]!.origin_x_mm,paths[1]!.origin_y_mm,paths[1]!.width_mm],["-63","191","127"]);
+  }
+});
+
+test("普通路径、离网点与公制独立制片保持纳米舍入", () => {
+  const mils = new AllegroUnits(kAlgUnitMils,10000);
+  const metric = new AllegroUnits(kAlgUnitMm,10000);
+  for (const [units,filmMember16,x] of [[mils,false,mils.rawToMm(25)],
+    [mils,true,mils.rawToMm(25)+1e-8],[metric,true,metric.rawToMm(75)]] as const) {
+    const {segments}=plotPaths(units,[{use:"assembly",layerIndex:0,placedLine:true,filmMember16,
+      closed:false,filled:false,widthMm:0.15,pts:[{...emptyPt(),xMm:x},{...emptyPt(),yMm:1}]}]);
+    assert.equal(segments.length,1);
+    assert.equal(segments[0]!.x1_mm,String(mmToStore(x)));
+  }
+});
+
+test("一微英寸源格的铜区圆心按 I/J 相对偏移量化，同一圆心可从两侧起弧", () => {
+  const u = new AllegroUnits(kAlgUnitMils, 1000);
+  // 半格时必须先换算两个英寸坐标再相减。只对绝对圆心取偶会丢失其中一条弧。
+  for (const [start, center, word] of [
+    [805553, 802699.5, 802700], [799846, 802699.5, 802699],
+    [2314988, 2317810.5, 2317811], [2320633, 2317810.5, 2317811],
+    [2163280, 2161874.5, 2161874],
+    [3339824, 3339824.507282, 3339825], [1530000, 1537000.4985895, 1537000],
+  ] as const) {
+    for (const sign of [-1, 1]) {
+      const from = u.rawToMm(sign * start);
+      for (const mm of [u.rawToMm(sign * center), sign * center * u.rawToMm(1)]) {
+        const nm = arcCenterDbu(u, from, mm);
+        assert.equal(Math.round(nm / 25.4), sign * word);
+        assert.ok(Math.abs(mm * 1e6 - nm) < 1);
+      }
+    }
+  }
+});
+
+test("铜区相对圆心只消除一微英寸网格的二次舍入，离网起点、其他单位和整格保留原值", () => {
+  for (const u of [new AllegroUnits(kAlgUnitMils, 1000), new AllegroUnits(kAlgUnitMils, 10000),
+    new AllegroUnits(kAlgUnitMils, 100), new AllegroUnits(kAlgUnitMm, 1000)]) {
+    for (const center of [0, 1234, -54321, 802699.5, 3339824.507282]) {
+      const mm = u.rawToMm(center);
+      const from = u.rawToMm(805553);
+      // 非原生段（如整圆分段产生的辅助端点）不能被当作板上整格起点。
+      assert.equal(arcCenterDbu(u, from + u.rawToMm(0.25), mm), positionDbu(u, mm));
+      if (u.boardUnits !== kAlgUnitMils || u.unitsDiv !== 1000 || Number.isInteger(center)) {
+        assert.equal(arcCenterDbu(u, from, mm), positionDbu(u, mm));
+      }
+    }
   }
 });

@@ -5,7 +5,7 @@ import { numInt, numReal, parseArc, propertyValue, readAt, readLayer, readNetId,
 import { chamferedRectPts, mergeCustomPadOutline } from "./customPadUnion";
 import { KicadBoard, KicadFp, KicadFpModel, KicadPad } from "./types";
 import { pushCubicCurveLines, readLayerList, clonePts, parseArcNode, readFilled, readHatch, closedShapePaint, polygonPlotWidth, parseCircleNode } from "./scanShapes";
-import { isFpGfxLayer, parseTextNode } from "./scanText";
+import { isFpGfxLayer, parseTextNode, textPayload } from "./scanText";
 
 function parsePad(node: KicadNode): KicadPad | null {
   const number = atomAt(node, 1);
@@ -227,7 +227,7 @@ export function parseFootprint(node: KicadNode): KicadFp | null {
     propertyValue(node, "Reference") ||
     (() => {
       for (const t of children(node, "fp_text")) {
-        if (atomAt(t, 1) === "reference") return atomAt(t, 2);
+        if (atomAt(t, 1) === "reference") return textPayload(t, 2);
       }
       return "";
     })();
@@ -235,7 +235,7 @@ export function parseFootprint(node: KicadNode): KicadFp | null {
     propertyValue(node, "Value") ||
     (() => {
       for (const t of children(node, "fp_text")) {
-        if (atomAt(t, 1) === "value") return atomAt(t, 2);
+        if (atomAt(t, 1) === "value") return textPayload(t, 2);
       }
       return "";
     })();

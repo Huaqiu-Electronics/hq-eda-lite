@@ -27,6 +27,129 @@ function via(id: string, x: number, radius = 200000, clearance = 100000): Copper
     connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 }, source: {} };
 }
 
+test("only a continuous AD bend in a cutout can use the next segment's direct contact", () => {
+  const clip = new ClipRegionBool(), cut = rect(1000000, 1000000, 4000000, 8000000);
+  const copper = rect(5000000, 1000000, 3000000, 8000000);
+  const line = (id: string, x1: number, x2: number): CopperContact => ({
+    ...via(id, x1), kind: "track", body: rect(x1 - 50000, 4950000, x2 - x1 + 100000, 100000),
+    source: { x1_mm: x1, y1_mm: 5000000, x2_mm: x2, y2_mm: 5000000, width_dbu: 100000, segment_type: 1 },
+  });
+  const a = line("a", 2000000, 4000000), b = line("b", 4000000, 6000000);
+  const run = (...tracks: CopperContact[]) => new FullContact(tracks, base, clip, false, cut);
+  const pair = run(a, b);
+  // Even a locally blocked segment can rely on its continuous neighbor across an AD cutout.
+  assert.deepEqual(pair.rejectCoveredTracks(new Set([a]), () => true), []);
+  assert.deepEqual(pair.scan(copper, true), []);
+  assert.deepEqual(pair.scan([], true).map(o => o.id), ["a", "b"]);
+  assert.deepEqual(new FullContact([a,b], base, clip).scan(copper, true).map(o => o.id), ["a"]);
+  for (const peer of [{ ...b, net: 2 }, { ...b, layer: 3 }, line("b", 4000001, 6000000),
+      { ...b, source: { ...b.source, width_dbu: 200000 } }]) {
+    assert.equal(run(a, peer).scan(copper, true)[0].id, "a");
+  }
+  assert.equal(run(a, b, line("c", 4000000, 6500000)).scan(copper, true)[0].id, "a");
+});
+
+test("frozen keepout offsets respect geometry identity and opening radius", () => {
+  const run = new CopperNativeRun();
+  const left = rect(1000000, 1000000, 2000000, 2000000), right = rect(6000000, 1000000, 2000000, 2000000);
+  for (const copperOut of [left, right, left]) for (const minWidth of [0, 200000, 500000]) {
+    const plan = { base, board: [], obstacles: [], tracks: [], minWidth, limits: { copperOut, routeOut: [] } };
+    const actual = run.run({ ...plan, frozenLayer: true }).curves;
+    assert.deepEqual(actual, new CopperNativeRun().run(plan).curves);
+    assert.equal(math.contains(actual, { x: 2000000, y: 2000000 }), copperOut !== left);
+  }
+});
+
+test("interior via prefilter needs both separation from the restored plane and safe copper in the gap", () => {
+  const clip = new ClipRegionBool(), pad = via("one", 1000000), second = via("two", 4000000);
+  const full = new FullContact([pad, second], base, clip);
+  const near = rect(1250000, 4900000, 100000, 200000);
+  const pending = new Set([pad]);
+  assert.deepEqual(full.interiorVias(pending, near, near), pending);
+  assert.equal(full.interiorVias(pending, near, []), undefined);
+  const tangent = rect(1200000, 4900000, 100000, 200000);
+  assert.equal(full.interiorVias(pending, tangent, near), undefined);
+  const close = [...near, ...rect(4299999, 4900000, 100000, 200000)];
+  assert.equal(full.interiorVias(new Set([pad, second]), close, close), undefined);
+  assert.deepEqual(full.interiorVias(pending, base, base), new Set());
+  assert.equal(full.denied.length, 0);
+  assert.equal(full.rounds, 0);
+});
+
+test("mixed full contacts defer uncertain tracks and reuse covered tracks before publication", () => {
+  const target = via("target", 5000000, 200000, 200000);
+  const track: CopperContact = { ...via("track", 8000000), kind: "track",
+    body: rect(7900000, 4900000, 400000, 200000),
+    source: { x1_mm: 8000000, y1_mm: 5000000, x2_mm: 8200000, y2_mm: 5000000 } };
+  const plan = { base, board: [], tracks: [], minWidth: 100000,
+    obstacles: [{ curves: rect(4700000, 4700000, 600000, 600000), clearance: 10000 },
+      ...Array.from({ length: 2000 }, (_, i) => ({
+        curves: rect(200000 + (i % 50) * 50000, 200000 + Math.floor(i / 50) * 50000, 10000, 10000), clearance: 0,
+      }))] };
+  const reference = new CopperNativeRun().run({ ...plan, contacts: [target, track] });
+  const dense = new CopperNativeRun().run({ ...plan, contacts: [target, track,
+    ...Array.from({ length: 62 }, (_, i) => via(String(i), 7000000))] });
+  assert.equal(reference.report.full_predicate_calls.publications, 2);
+  assert.equal(dense.report.full_predicate_calls.publications, 1);
+  assert.equal(dense.report.full_contact_rejected, reference.report.full_contact_rejected);
+  assert.deepEqual(dense.curves, reference.curves);
+
+  // A fully covered trace used to force a second full publication after the via prefilter.
+  const buried: CopperContact = { ...track, id: "buried", center: undefined, body: rect(4900000, 4950000, 200000, 100000),
+    source: { x1_mm: 4950000, y1_mm: 5000000, x2_mm: 5050000, y2_mm: 5000000 } };
+  const contacts = [target, buried, track];
+  const expected = new CopperNativeRun().run({ ...plan, contacts });
+  const actual = new CopperNativeRun().run({ ...plan, contacts: [...contacts,
+    ...Array.from({ length: 61 }, (_, i) => via(String(i), 7000000))] });
+  assert.equal(actual.report.full_predicate_calls.covered_tracks, 1);
+  assert.equal(actual.report.full_predicate_calls.publications, 1);
+  assert.equal(actual.report.full_contact_rejected, 2);
+  assert.equal(actual.report.full_contact_rejected, expected.report.full_contact_rejected);
+  assert.ok(actual.report.full_contact_scanned >= 64);
+  assert.deepEqual(actual.curves, expected.curves);
+});
+
+test("covered track proof uses fresh cuts, keeps holes, and requires the full recovery margin", () => {
+  const clip = new ClipRegionBool();
+  const trace: CopperContact = { ...via("t", 5000000), kind: "track",
+    body: rect(4950000, 4950000, 100000, 100000) };
+  const domain = { safe: base, eroded: base, radius: 50000, guard: 6032,
+    blockers: [], openedBlockers: [], narrowSource: [], thermalOpenings: [] };
+  const field = new OrdinaryCopper(clip, domain);
+  assert.equal(field.coveredTrack(trace), false);
+  field.append([via("cut", 5000000)]);
+  assert.equal(field.coveredTrack(trace), true);
+  const frame = clip.run("difference", base, rect(4990000, 4990000, 20000, 20000));
+  for (const cuts of [frame, rect(4900000, 4900000, 200000, 200000)]) {
+    assert.equal(new OrdinaryCopper(clip, { ...domain, openedBlockers: cuts }).coveredTrack(trace), false);
+  }
+  for (const extra of [{ narrowSource: base }, { sharpRadius: 50000 }, { radius: 0 }]) {
+    assert.equal(new OrdinaryCopper(clip, { ...domain, openedBlockers: base, ...extra }).coveredTrack(trace), false);
+  }
+});
+
+test("dense internal via prefilter publishes once with the same rejection and copper as a full rebuild", () => {
+  const target = via("target", 5000000, 200000, 200000);
+  const shared = via("shared", 8000000);
+  const plan = { base, board: [], tracks: [], minWidth: 100000,
+    obstacles: [{ curves: rect(4700000, 4700000, 600000, 600000), clearance: 10000 },
+      ...Array.from({ length: 1500 }, (_, i) => ({
+        curves: rect(200000 + (i % 50) * 50000, 200000 + Math.floor(i / 50) * 50000, 10000, 10000), clearance: 0,
+      }))] };
+  // 相同圆盘按 through 走全量审核，避开仅对 via 启用的内部预筛。
+  const expected = new CopperNativeRun().run({ ...plan, contacts: [{ ...target, kind: "through" }, shared] });
+  assert.equal(expected.report.full_contact_rejected, 1);
+  assert.equal(expected.report.full_predicate_calls.publications, 2);
+  const dense = new CopperNativeRun().run({ ...plan,
+    contacts: [target, ...Array.from({ length: 511 }, (_, i) => ({ ...shared, id: String(i) }))],
+  });
+  assert.equal(dense.report.full_predicate_calls.local_via_rejections, 1);
+  assert.equal(dense.report.full_predicate_calls.publications, 1);
+  assert.equal(dense.report.full_contact_rejected, expected.report.full_contact_rejected);
+  assert.equal(dense.report.full_contact_rounds, expected.report.full_contact_rounds);
+  assert.deepEqual(dense.curves, expected.curves);
+});
+
 test("Full reuses the rectangular clearance but checks each new copper plane", () => {
   const pad = { ...via("rect", 1000000), body: rect(800000, 4800000, 400000, 400000) };
   const full = new FullContact([pad], base, new ClipRegionBool());
@@ -69,6 +192,18 @@ test("high copper holes include distant X, touching heights and later consumers 
   assert.equal(shared[0].outer, input[0].outer);
   assert.deepEqual(higherScanBands(input, early, 100)[0].holes, [holes[0]]);
   assert.equal(input[0].holes.length, 128);
+});
+
+test("scan bands keep entire islands and holes at matching heights without mutating the shared offset", () => {
+  const outer = rect(30000000, 0, 1000000, 1000000)[0].outer;
+  const holes = [100000, 800000].map(y => math.reverseRing(rect(30100000, y, 10000, 10000)[0].outer));
+  const touching = rect(0, 201000, 10000, 10000)[0];
+  const source = [{ outer, holes }, touching, ...rect(0, 201001, 10000, 10000)];
+  const range = { minX: 0, minY: 100000, maxX: 10000, maxY: 200000 };
+  assert.deepEqual(higherScanBands(source, range, 1000), [{ outer, holes: [holes[0]] }, touching]);
+  assert.deepEqual(higherScanBands(source, { ...range, minY: 800000, maxY: 900000 }, 0),
+    [{ outer, holes: [holes[1]] }]);
+  assert.equal(source[0].holes.length, 2);
 });
 
 test("a pad gap touching only unsafe copper cannot trigger an early rejection", () => {
@@ -121,6 +256,20 @@ test("Full rechecks a previous interior witness against changed copper and audit
   assert.deepEqual(full.scan(partial, true), []);
   assert.equal(full.calls.body_intersection_ms, 1);
   assert.deepEqual(full.scan(rect(1200000, 4900000, 200000, 200000)), [pad]);
+});
+
+test("shallow pad overlap is only a provisional witness and tangency still needs a full intersection", () => {
+  const clip = new ClipRegionBool(), pad = via("disk", 1000000);
+  const full = new FullContact([pad], base, clip);
+  const edge = rect(1198000, 4900000, 200000, 200000);
+  assert.ok(clip.run("intersection", pad.body, edge).length);
+  assert.deepEqual(full.scan(edge), []);
+  assert.equal(full.calls.overlap_hits, 1);
+  assert.equal(full.calls.body_intersection_ms, undefined);
+  assert.deepEqual(full.scan(edge, true), []);
+  assert.equal(full.calls.body_intersection_ms, 1);
+  assert.deepEqual(full.scan(rect(1200000, 4900000, 200000, 200000)), [pad]);
+  assert.equal(full.calls.body_intersection_ms, 2);
 });
 
 test("Full excludes a disk corner but checks the tangent and an overlapping edge", () => {
@@ -322,6 +471,56 @@ test("Full repair cascades from original sources and stops without mutating the 
   assert.equal(math.contains(result.curves, { x: 200000, y: 5000000 }), false);
   assert.equal(math.contains(result.curves, { x: 2000000, y: 5000000 }), true);
   assert.deepEqual(plan, original);
+});
+
+test("Full counts distant rejections but skips offsets only outside the complete Y band", () => {
+  const disk = (id: string, y: number) => {
+    const center = { x: 5000000, y };
+    return { ...via(id, center.x), center, body: [{ outer: math.circle(center, 200000), holes: [] }] };
+  };
+  // 同高度但远离 X 的来源仍保留。靠近上边的圆心和圆盘都在区外，间距外扩后会切入。
+  const sameBand = via("left", -8000000), near = disk("near", 10250000);
+  const far = [disk("above", 14000000), disk("below", -4000000)];
+  for (const minWidth of [0, 200000]) {
+    const run = (contacts: CopperContact[]) => new CopperNativeRun().run({
+      base, board: [], obstacles: [], tracks: [], minWidth, contacts,
+    });
+    const reference = run([sameBand, near]);
+    const actual = run([far[0], sameBand, near, far[1]]);
+    assert.equal(actual.report.full_contact_rejected, 4);
+    assert.equal(actual.report.full_predicate_calls.skipped_offset_sources, 2);
+    assert.deepEqual(actual.curves, reference.curves);
+    assert.equal(math.contains(actual.curves, { x: 5000000, y: 9980000 }), false);
+    const unchanged = run(far);
+    assert.deepEqual(unchanged.curves, run([]).curves);
+    assert.equal(unchanged.report.full_contact_rounds, 1);
+    assert.equal(unchanged.report.full_predicate_calls.publications, 1);
+    assert.equal(unchanged.report.full_predicate_calls.unchanged_publications, 1);
+  }
+});
+
+test("a local prefilter with no effective new obstacles still requires its first complete publication", () => {
+  const contacts = Array.from({ length: 64 }, (_, i) => {
+    const center = { x: 5000000, y: 15000000 + 1000 * i };
+    return { ...via(String(i), center.x), center, body: [{ outer: math.circle(center, 200000), holes: [] }] };
+  });
+  const plan = { base, board: [], obstacles: [], tracks: [], minWidth: 200000 };
+  const result = new CopperNativeRun().run({ ...plan, contacts });
+  assert.equal(result.report.full_contact_rejected, 64);
+  assert.equal(result.report.full_predicate_calls.publications, 1);
+  assert.equal(result.report.full_predicate_calls.unchanged_publications, undefined);
+  assert.deepEqual(result.curves, new CopperNativeRun().run(plan).curves);
+});
+
+test("Full offset prefilter includes the opening radius and every body component", () => {
+  const contact = via("multi", 5000000);
+  contact.center.y = -4000000;
+  contact.body = [...rect(5000000, -4000000, 200000, 200000), ...rect(5000000, 10180000, 200000, 200000)];
+  const run = (minWidth: number) => new CopperNativeRun().run({
+    base, board: [], obstacles: [], tracks: [], minWidth, contacts: [contact],
+  });
+  assert.equal(run(0).report.full_predicate_calls.skipped_offset_sources, 1);
+  assert.equal(run(200000).report.full_predicate_calls.skipped_offset_sources, 0);
 });
 
 test("legacy contacts missing a Full gap do not invent a new clearance contract", () => {

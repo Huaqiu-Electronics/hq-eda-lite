@@ -11,7 +11,7 @@ import { cellInt, cellNum, type ProjectTables } from "../../orm";
 import { conductorLayers } from "../board/layerSpan";
 import { LayerType } from "../kicad/layers";
 import type { GerbvTextOptions, InkGroup } from "./gerbvTextOptions";
-import { kicadGlyphRegions } from "./kicadGlyphRegions";
+import { kicadGlyphRegions, kicadKnockoutRegions } from "./kicadGlyphRegions";
 import { solderPadFrame } from "./gerbvPhotoplot";
 import { isUnplacedOwned } from "../board/objectViews";
 import {
@@ -92,6 +92,8 @@ function projectToGerbvLayers(
     allegroArtworkLayers ? { skipLayers: allegroArtworkLayers } : undefined,
   );
   context.tBench = renderGerbvVias(context);
+  if (session.exportProfile.vendor === "allegro" && session.etchAfterPadsLayerIds.size)
+    renderGerbvTraces(session, true);
   context.tBench = renderGerbvGraphics(context);
   if (allegroArtworkLayers) {
     context.tBench = renderGerbvPins(context, {
@@ -226,7 +228,8 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       mm(cellNum(row, "text_height_mm")),
     );
     const heightMm = rawHeightMm > 0 ? rawHeightMm : 0.4;
-    let strokeMm = mm(cellNum(row, "stroke_width_mm"));
+    const declaredStrokeMm = mm(cellNum(row, "stroke_width_mm"));
+    let strokeMm = declaredStrokeMm;
     let charWidthMm = 0;
     /** KiCad justify mirror：导入常把镜像收成 +180° 且 is_mirrored=0，需还原真镜像 */
     let kicadMirror = false;
@@ -370,7 +373,13 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
         cellInt(row, "is_inverted") !== 0 ||
         cellInt(row, "is_inverted_rect") !== 0,
       invertedRect: cellInt(row, "is_inverted_rect") !== 0,
+      // Cadence Mode Negative 把图签笔画按 LPC 清除，不画阴文 knockout 框。
+      clear: exportProfile.vendor === "allegro" && context.planeNegLayerIds.has(lid),
     };
+    // PCB_TEXT 以声明笔宽排版，只有挖空轮廓和边距使用有效笔宽。
+    if (isKicadLabel && !isAllegroStick && !wantTtf && textOpts.inverted && declaredStrokeMm > 0) {
+      textOpts.layoutStrokeWidth = declaredStrokeMm;
+    }
     // 基线锚定的反白字使用独立框角。历史九点对齐文字仍围绕原来的锚点排版。
     if (isAltiumLabel && wantTtf && textOpts.invertedRect && baseline === "baseline") {
       textOpts.boxOrigin = { x: mm(cellNum(row, "box_left_mm")), y: mm(cellNum(row, "box_bottom_mm")) };
@@ -388,8 +397,11 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       textOpts.ttfMaxChordMm = exportProfile.font.ttfMaxChordMm;
       textOpts.ttfOutlineEngine = exportProfile.font.ttfOutlineEngine;
       textOpts.ttfHoleFill = exportProfile.font.ttfHoleFill;
-      // 正文字形的孔属于当前字形，不交给通用图形的最近切口策略。
-      if (isKicadLabel && wantTtf && !textOpts.inverted) textOpts.kicadGlyphRegions = kicadGlyphRegions;
+      // 正文按字切孔，反白还要在整段文字的外框内一次性扣除所有字形。
+      if (isKicadLabel && wantTtf) {
+        if (textOpts.inverted) textOpts.kicadKnockoutRegions = kicadKnockoutRegions;
+        else textOpts.kicadGlyphRegions = kicadGlyphRegions;
+      }
     }
     if (isAltiumLabel) {
       // 单行文字的原生墨区和折行框各自独立。按字号取形，再将墨区定位到左下锚点。

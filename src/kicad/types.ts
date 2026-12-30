@@ -91,6 +91,8 @@ export type KicadArc = {
   radiusMm: number;
   clockwise: boolean;
   widthMm: number;
+  /** `(stroke (type …))`；虚线弧在 write 侧按 STROKE_PARAMS 展开。 */
+  strokeType?: string;
   layer: string;
   ownerRef: string;
   /** KiCad `gr_arc`/`fp_arc` with start≈end (360°); mid is the opposite point. */
@@ -111,6 +113,11 @@ export type KicadCircle = {
   radiusMm: number;
   widthMm: number;
   filled: boolean;
+  /** `(stroke (type …))`；虚线圆按 360° 弧展开。 */
+  strokeType?: string;
+  /** KiCad `GetEnd()`：虚线圆从该圆周点起笔。 */
+  startXMm?: number;
+  startYMm?: number;
   layer: string;
   ownerRef: string;
 };

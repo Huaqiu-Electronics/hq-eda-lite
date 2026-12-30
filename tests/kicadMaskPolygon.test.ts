@@ -27,7 +27,7 @@ for (const mode of ["lite", "v5"]) for (const width of [0, 0.02]) {
       (title_block (date "2001-02-03"))
       (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user))
       (setup (solder_mask_min_width 0.1)) (net 0 "")
-      (gr_text "\${DATE}/\${CURRENT_DATE}" (at 5 4) (layer "F.SilkS")
+      (gr_text "\${DATE}/\${ISSUE_DATE}/\${CURRENT_DATE}" (at 5 4) (layer "F.SilkS")
         (effects (font (size 1 1) (thickness 0.15))))
       (gr_poly (pts (xy 1 1) (xy 5 1) (xy 5 5) (xy 1 5) (xy 1 1)
         (xy 2 2) (xy 2 4) (xy 4 4) (xy 4 2) (xy 2 2) (xy 1 1))
@@ -38,7 +38,7 @@ for (const mode of ["lite", "v5"]) for (const width of [0, 0.02]) {
     if (mode === "v5") execFileSync(cli!, ["convert", pcb, hq], { stdio: "inherit", timeout: 90000 });
     else convertKicadForGerber({ kicadPath: pcb, hqpcbxPath: hq });
     const p = loadProject(hq);
-    const dates = [start, localDate()].map(d => "2001-02-03/" + d);
+    const dates = [start, localDate()].map(d => "${DATE}/2001-02-03/" + d);
     assert.ok(p.rows("graphic_label").some(r => dates.includes(r.text)));
     const masks = p.rows("area_figure").filter(g => Number(g.layer_id) === 1000);
     assert.equal(masks.length, 2);
@@ -48,7 +48,9 @@ for (const mode of ["lite", "v5"]) for (const width of [0, 0.02]) {
     const xs = p.rows("area_figure_segment").filter(s => contours.some(c => c.id === s.contour_id))
       .map(s => Number(s.x1));
     // 有描边时用半线宽加 5 微米外侧误差。成面后不再保留重复的描边路径。
-    assert.deepEqual([Math.min(...xs), Math.max(...xs)], width ? [985000, 5015000] : [1000000, 5000000]);
+    // KiCad 10.0.8 的最小桥宽成面会计入 5 µm 的 ERROR_OUTSIDE，零线宽也参与。
+    const expansion = 5000 + width * 1e6 / 2;
+    assert.deepEqual([Math.min(...xs), Math.max(...xs)], [1000000 - expansion, 5000000 + expansion]);
     assert.ok(p.rows("graphic_path").every(g => Number(g.layer_id) !== 1000));
     const mask = projectToGerberFiles(p).files.find(f => f.name === "Soldermask_Top.GBR");
     assert.ok(mask);

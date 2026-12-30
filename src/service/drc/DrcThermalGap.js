@@ -34,9 +34,10 @@ function parseObject(value) {
 function thermalRuleResolver(db) {
   const pours = new Map();
   if (hasTable(db, "copper_pour")) {
-    for (const row of safeAll(db, "SELECT CAST(id AS TEXT) AS oid, raw_geom_json FROM copper_pour")) {
-      const raw = parseObject(row.raw_geom_json);
-      const values = parseObject(raw.fill_options_json ?? raw.fill_options ?? raw);
+    for (const row of safeAll(db, `SELECT CAST(id AS TEXT) AS oid, properties_json FROM copper_pour`)) {
+      const raw = parseObject(row.properties_json);
+      if (raw.version !== 1) continue;
+      const values = parseObject(raw.fill_options_json);
       const connection = values.pad_connection ?? (values.thermal_relief ? "thermal" : "solid");
       try {
         const rules = readThermalRules(values, connection);

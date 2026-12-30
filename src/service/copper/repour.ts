@@ -33,12 +33,10 @@ export function writeCopperGeometry(db: DatabaseSync, pourId: string, rootId: st
     VALUES(?,?,?,?,?,?,'lite_solid')
   `);
   const insertRegion = db.prepare("INSERT INTO copper_pour_region(id,geometry_id,seq_no) VALUES(?,?,?)");
-  const insertContour = db.prepare(`
-    INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no,is_closed) VALUES(?,?,?,?,1)
-  `);
-  const insertSegment = db.prepare(`
-    INSERT INTO copper_pour_segment(id,contour_id,seq_no,segment_type,x1,y1,x2,y2) VALUES(?,?,?,1,?,?,?,?)
-  `);
+  const insertContour = db.prepare("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no) VALUES(?,?,?,?)");
+  const insertSegment = db.prepare(`INSERT INTO copper_pour_segment
+    (id,contour_id,seq_no,segment_type,x1,y1,x2,y2,cx,cy,radius,sweep_angle_deg,extra_json)
+    VALUES(?,?,?,1,?,?,?,?,NULL,NULL,NULL,NULL,NULL)`);
 
   const geometryId = allocateGeometry();
   insertGeometry.run(geometryId, pourId, role, sourceRevision, generation, state);
@@ -62,7 +60,7 @@ export function writeCopperGeometry(db: DatabaseSync, pourId: string, rootId: st
   return geometryId;
 }
 
-/** 兼容已有单区调用；正式执行统一走 V5 原生重铺的 TS 批次链。 */
+/** 单区重铺与批量重铺共用同一执行流程。 */
 export function repourSolidCopper(db: DatabaseSync, pourId: string) {
   return new CopperBatch().run(db, [pourId])[0];
 }

@@ -443,25 +443,6 @@ export function resolveKicadPlotFont(
         ? resolveExactFontFile(fam, { bold, italic })
         : null);
     if (file) {
-      // 同目录金标由 KiCad 10.0.8 绘出。本机未安装 DejaVu Sans Mono 时，
-      // 当前 fontconfig 会落到 Inconsolata，但 0781/0022/0849/0870 金标字形与
-      // Courier New 逐像素一致。缺族时按金标绘图所用的 Courier New 取面。
-      if (
-        !fontconfigHasFamily(fam) &&
-        fam.toLowerCase() === "dejavu sans mono"
-      ) {
-        const courier =
-          fontconfigFontFile("Courier New", { bold, italic }) ||
-          resolveExactFontFile("Courier New", { bold, italic });
-        if (courier) {
-          return {
-            file: courier,
-            substituted: true,
-            face: fam,
-            faceIndex: fontconfigFaceIndexOf(courier),
-          };
-        }
-      }
       return {
         file,
         substituted: !fontconfigHasFamily(fam),

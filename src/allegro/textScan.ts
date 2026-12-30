@@ -127,7 +127,7 @@ function boardTextUse(
   return { use: "dimension", onBottom: false };
 }
 
-function readSgText(data: Buffer, off: number, textOff: number): string {
+function readSgText(data: Buffer, off: number, textOff: number, keepSpaces = false): string {
   if (off < 0 || off + textOff >= data.length) return "";
   const len = u16(data, off + kSgLenOff);
   if (len === 0 || len > 256) return "";
@@ -136,7 +136,8 @@ function readSgText(data: Buffer, off: number, textOff: number): string {
   let raw = data.subarray(start, start + len);
   const nul = raw.indexOf(0);
   if (nul >= 0) raw = raw.subarray(0, nul);
-  return raw.toString("latin1").trim();
+  const body = raw.toString("latin1");
+  return keepSpaces && body.trim() ? body : body.trim();
 }
 
 function readAngleDeg(data: Buffer, wrapAt: number, layout: TextLayout): number {
@@ -547,6 +548,7 @@ function collectEtchTexts(
   copperCount: number,
   filmWidths: ReadonlyMap<string,number>,
   boardSubToCopper?: Map<number, number>,
+  defKeys?: ReadonlySet<number>,
 ): AllegroText[] {
   const layout = layoutOf(magic);
   // 两个来源的正文键分别索引。板级同名子类不能覆盖 ETCH 记录。
@@ -570,12 +572,15 @@ function collectEtchTexts(
     // 16.x 的 BOARD 字由胶片链单独解析，此处只映射其它布局。
     const boardCopper = data[i + 2] === kClassBoard ? boardSubToCopper?.get(data[i + 3]!) : undefined;
     if (!isEtch && boardCopper === undefined) continue;
+    // 17.x 包装 +12 为父键。定义侧模板文字不进入板级铜片。
+    if (defKeys?.has(u32(data, i + 12))) continue;
     const sub = isEtch ? data[i + 3]! : boardCopper!;
     if (sub >= copperCount) continue;
     const sgAt = isEtch && native ? native.get(i) :
       (isEtch ? etchStrings : boardStrings).get(u32(data, i + layout.ptrOff));
     if (sgAt === undefined) continue;
-    const body = readSgText(data, sgAt, layout.textOff);
+    // 前后空格占用字位，保留原文。
+    const body = readSgText(data, sgAt, layout.textOff, true);
     if (!body) continue;
     const xMm = units.rawToMm(i32(data, i + layout.xyOff));
     const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
@@ -588,6 +593,7 @@ function collectEtchTexts(
     const metrics = refdesMetrics(data, i, fonts);
     (isEtch ? out : boardLabels).push({
       text: body,
+      strokeGridMm: units.rawToMm(1),
       xMm,
       yMm,
       heightMm: metrics.heightMm,
@@ -631,6 +637,7 @@ export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: Readonl
     board.copperCount,
     filmWidths,
     boardSubToCopper,
+    (board.magic & kMagicMask) >= kMagic17 && (board.magic & kMagicMask) < kMagicLate17 ? board.fpDefKeys : undefined,
   );
   board.texts = refs.concat(tooling, etchTexts);
   const silk = refs.filter((t) => t.use === "silk").length;

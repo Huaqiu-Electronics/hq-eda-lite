@@ -97,3 +97,43 @@ for (const mode of ["lite", "v5"]) {
     ]);
   });
 }
+
+for (const mode of ["lite", "v5"]) {
+  const cli = process.env.HQPCB_CLI;
+  test(`KiCad ${mode} 虚线矩形只描边，实线矩形仍保留实心区域`, {
+    skip: mode === "v5" && !cli,
+  }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-dash-fill-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const kicadPath = path.join(dir, "rect.kicad_pcb");
+    const hqpcbxPath = path.join(dir, "rect.hqpcbx");
+    // 板级顶铜和旋转后的封装丝印分别覆盖两条扫描路径。每层只允许实线矩形成面。
+    fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator "pcbnew")
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user))
+      (setup) (net 0 "")
+      (gr_rect (start 1 1) (end 6 3) (stroke (width 0.1) (type dash_dot))
+        (fill yes) (layer "F.Cu"))
+      (gr_rect (start 8 1) (end 13 3) (stroke (width 0.1) (type solid))
+        (fill yes) (layer "F.Cu"))
+      (footprint "Frame" (layer "F.Cu") (at 20 10 -90)
+        (property "Reference" "G1" (at 0 0) (layer "F.SilkS") (hide yes))
+        (fp_rect (start -2 -1) (end 2 1) (stroke (width 0.1) (type dash))
+          (fill yes) (layer "F.SilkS"))
+        (fp_rect (start 3 -1) (end 7 1) (stroke (width 0.1) (type default))
+          (fill yes) (layer "F.SilkS"))))`);
+    if (mode === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(cli!, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+    const project = loadProject(hqpcbxPath);
+    // 先查工程表，排除导出端临时隐藏多余实心面的可能。
+    assert.equal(project.rows("area_figure").length, 2);
+    const files = projectToGerberFiles(project).files;
+    // G36 检查每层只剩一个实心面，D02 检查虚线起笔仍在原位。
+    // 封装坐标先旋转再翻转 Y，Gerber 坐标以 nm 计，允许省略前导零。
+    for (const [name, start] of [["CopperTop.GTL", "X1000000Y-1000000"],
+                                 ["SilkTop.GTO", "X21000000Y-8000000"]]) {
+      const data = files.find(f => f.name === name)!.data.toString();
+      assert.equal(data.match(/G36\*/g)?.length, 1);
+      assert.match(data, new RegExp(start.replace("X", "X0*").replace("Y-", "Y-0*") + "D02\\*"));
+    }
+  });
+}

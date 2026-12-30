@@ -22,14 +22,16 @@ export function resolveBoardText(
   const vars = sheet.textVars ?? {};
   const fieldOf = (token: string): string | undefined => {
     if (token === "TITLE") return sheet.title;
-    if (token === "DATE" || token === "ISSUE_DATE") return sheet.date;
-    if (token === "REVISION" || token === "REV") return sheet.revision;
+    // KiCad 只保留完整的内建名。DATE、FILE、PROJECT 仍可由工程定义。
+    if (token === "ISSUE_DATE") return sheet.date;
+    // REV 是用户变量，只有 REVISION 读取标题栏的 rev 字段。
+    if (token === "REVISION") return sheet.revision;
     if (token === "COMPANY") return sheet.company;
     const cm = /^COMMENT([1-9])$/.exec(token);
     if (cm) return sheet.comments[Number(cm[1]) - 1] ?? "";
     if (!sourcePath) return undefined;
-    if (token === "FILENAME" || token === "FILE") return fileName;
-    if (token === "PROJECTNAME" || token === "PROJECT") return project;
+    if (token === "FILENAME") return fileName;
+    if (token === "PROJECTNAME") return project;
     if (token === "FILEPATH") return sourcePath;
     return undefined;
   };

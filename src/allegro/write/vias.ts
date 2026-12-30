@@ -29,7 +29,8 @@ function copperKey(layers: AllegroPadLayer[]): string {
       // 同一栈的不同实例可以分别落在实铜、内孔或异网岛内。
       const slot = t ? ["T", t.key, +!!t.mirrored, ...[t.x, t.y,
         l.thermalSizeXMm!, l.thermalSizeYMm!].map(mmToStore)] :
-        a ? ["A", a.fig, ...[a.x, a.y, a.w, a.h].map(mmToStore)] : [];
+        a ? ["A", a.fig, ...[a.x, a.y, a.w, a.h].map(mmToStore)] :
+        l.regularRelief ? ["R", l.figType, mmToStore(l.sizeXMm), mmToStore(l.sizeYMm)] : [];
       return [l.layerIndex, mmToStore(Math.max(l.sizeXMm, l.sizeYMm)), mmToStore(c),
         mmToStore(Math.max(l.thermalSizeXMm ?? 0, l.thermalSizeYMm ?? 0)), ...slot].join(":");
     })
@@ -103,11 +104,17 @@ function ensureViaStack(
     // Regular is null/0 or the layer is absent from layerGeometries (Null REGULAR-PAD).
     const src = byIndex.get(lid);
     if (!src) continue;
+    // 铜片未声明 VIA CLASS 时，该层不写过孔盘。
+    if (ctx.src.filmViaByLayer?.[lid] === false) continue;
     const regular = Math.max(src.sizeXMm, src.sizeYMm);
     const clearRaw = Math.max(src.clearSizeXMm ?? 0, src.clearSizeYMm ?? 0);
     const clear = clearRaw > 0.05 ? clearRaw : stackAnti;
     if (regular > 0.01) {
       writeCircle(lid, scope, regular, "1");
+    }
+    if (src.regularRelief) {
+      writeGeom(lid, scope, src, "4");
+      continue;
     }
     const a = src.antipadActive && src.antipad;
     if (a) {

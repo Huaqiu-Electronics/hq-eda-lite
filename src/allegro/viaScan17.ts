@@ -3,6 +3,8 @@
 import { i32, u32 } from "./buf.js";
 import { indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
 import { readFiguresForPad } from "./padFig17.js";
+import { readThermalFigures } from "./thermalFigures16.js";
+import { readStringTable } from "./strings.js";
 import {
   kClassVia,
   kKeyMax,
@@ -36,6 +38,8 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
 
   const padOffByKey = indexPadstackOffsets(data);
   const figures = readFiguresForPad(data, new Set(), board.units, false);
+  const strings = board.plotNegByLayer?.some(Boolean) ? readStringTable(data) : undefined;
+  const thermals = strings ? readThermalFigures(data, board.units, strings.objectStart, 4) : undefined;
 
   const vias: AllegroVia[] = [];
   let definitionVias = 0;
@@ -75,7 +79,8 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
     };
     const padOff = padOffByKey.get(pad);
     if (padOff !== undefined) {
-      const geom = readPadGeom17(data, padOff, board.units, board.copperCount, figures);
+      if (strings) via.stackName = (strings.names.get(u32(data, padOff + 12)) ?? "").trim();
+      const geom = readPadGeom17(data, padOff, board.units, board.copperCount, figures, thermals);
       if (geom) {
         via.sizeMm = Math.max(geom.xMm, geom.yMm);
         if (geom.drillMm > 0.01) via.drillMm = geom.drillMm;

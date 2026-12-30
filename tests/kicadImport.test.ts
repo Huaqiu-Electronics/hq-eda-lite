@@ -695,6 +695,18 @@ test("KiCad 同时请求粗体和斜体时按顺序匹配字体样式", () => {
   assert.equal(font.file, expected);
 });
 
+test("KiCad 等宽字体保留 Fontconfig 选定的文件和字面索引", () => {
+  const family = "DejaVu Sans Mono";
+  for (const bold of [false, true]) {
+    const pattern = family + (bold ? ":style=Bold" : "");
+    const [file, index] = execFileSync("fc-match", ["-f", "%{file}\t%{index}", pattern],
+      { encoding: "utf8" }).split("\t");
+    const result = resolveKicadPlotFont(family, { bold });
+    assert.equal(result.file, file);
+    assert.equal(result.faceIndex, Number(index));
+  }
+});
+
 test("KiCad plot font file follows fontconfig, not filename stem", () => {
   // 0719：族名 Arial Rounded MT Bold，文件是 Arial Rounded Bold.ttf；勿落到 Arial Unicode。
   const rounded = resolveKicadPlotFont("Arial Rounded MT Bold");
@@ -703,10 +715,6 @@ test("KiCad plot font file follows fontconfig, not filename stem", () => {
   const missing = resolveKicadPlotFont("DefinitelyMissingFaceXYZ");
   assert.equal(missing.substituted, true);
   assert.match(String(missing.file || ""), /Verdana/i);
-  // 0781 金标：缺 DejaVu Sans Mono 时按 Courier New 出片，不用当前 fontconfig 的 Inconsolata。
-  const dejaVuMono = resolveKicadPlotFont("DejaVu Sans Mono");
-  assert.equal(dejaVuMono.substituted, true);
-  assert.match(String(dejaVuMono.file || ""), /Courier New\.ttf$/i);
   // 0225：Helvetica Black 无 bold 开关，FindFont 仍按粗体替换 Verdana Bold。
   const black = resolveKicadPlotFont("Helvetica Black");
   assert.equal(black.substituted, true);

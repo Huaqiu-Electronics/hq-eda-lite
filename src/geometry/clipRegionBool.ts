@@ -3,19 +3,22 @@ import { ClipperRuntime } from "./clipperRuntime";
 import { CurveMath } from "./curveMath";
 import type { CurveEdge, CurveOp, CurveRing, CurveSet } from "./curveTypes";
 import { ENGINEERING_ERROR_DBU, ENGINEERING_GUARD_DBU, engineeringRound, engineeringArcCount } from "./engineeringPrecision";
-import { engineeringStroke } from "./engineeringStroke";
+import { engineeringPathStroke, engineeringStroke, StraightStroke, type StrokePath } from "./engineeringStroke";
+import { nestClipperPaths } from "./engineeringOutput";
 
 export const CLIP_SCALE = 1;
 export const CLIP_CHORD_DBU = ENGINEERING_ERROR_DBU;
 // 弦高之外保留端点与整数舍入预算，由调用方补偿障碍外侧。
 export const CLIP_CLEAR_DBU = ENGINEERING_GUARD_DBU;
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+type IntegerPath = number[] | Float64Array;
 
 /** 单个铜区的适配器计时与工作量。输入含临时单路径释放，release 只计批容器和结果树。 */
 export function newClipProfile() {
   return { ring_convert_ms: 0, wasm_input_ms: 0, wasm_execute_ms: 0, wasm_output_ms: 0,
     wasm_release_ms: 0, boolean_calls: 0, offset_calls: 0, input_vertices: 0, output_vertices: 0,
     offset_source_hits: 0, offset_input_hits: 0, input_set_hits: 0, input_ring_hits: 0,
-    wasm_ring_hits: 0, input_cache_skips: 0 };
+    wasm_ring_hits: 0, input_cache_skips: 0, indexed_path_calls: 0, polytree_fallbacks: 0 };
 }
 
 /** 原版 Clipper2 WASM 的 PCB 平面适配器；内存仅限一次同步调用。 */
@@ -34,8 +37,8 @@ export class ClipRegionBool {
     sets: WeakMap<CurveSet, number[][]>;
     outers: WeakMap<CurveRing, number[]>;
     holes: WeakMap<CurveRing, number[]>;
-    wasm: WeakMap<number[], Path64>;
-    seenWasm: WeakSet<number[]>;
+    wasm: WeakMap<IntegerPath, Path64>;
+    seenWasm: WeakSet<IntegerPath>;
     owned: Path64[];
     bytes: number;
   };
@@ -66,10 +69,46 @@ export class ClipRegionBool {
     return extra => this.execute("difference", subject, extra.length ? clips.concat(this.rings(extra)) : clips);
   }
 
+  /** 只传递与串行差集完全相同的整数点列，孔方向和来源顺序均在本线程确定。 */
+  packDifference(base: CurveSet, fixed: CurveSet) {
+    const left = this.rings(base), right = this.rings(fixed);
+    const length = (n: number, path: number[]) => n + path.length + 1;
+    const data = new Float64Array(1 + left.reduce(length, 0) + right.reduce(length, 0));
+    let cursor = 0;
+    data[cursor++] = left.length;
+    for (const paths of [left, right]) for (const path of paths) {
+      data[cursor++] = path.length;
+      data.set(path, cursor);
+      cursor += path.length;
+    }
+    return data;
+  }
+
+  packedDifference(data: Float64Array) {
+    const left: Float64Array[] = [], right: Float64Array[] = [];
+    for (let i = 1; i < data.length;) {
+      const count = data[i++];
+      (left.length < data[0] ? left : right).push(data.subarray(i, i + count));
+      i += count;
+    }
+    return this.execute("difference", left, right);
+  }
+
+  private straight?: StraightStroke;
   /** 中心线圆头描边；输入和半径均使用 DBU。 */
   stroke(edge: CurveEdge, radius: number): CurveSet {
     if (!Number.isFinite(radius) || radius <= 0) throw new Error("geom.clip_radius");
+    const paths = (this.straight ??= new StraightStroke(this.curveError)).paths(edge, radius);
+    if (paths) return this.execute("union", paths, []);
     return this.run("union", engineeringStroke(edge, radius, this.curveError));
+  }
+
+  strokePath(path: StrokePath, radius: number): CurveSet {
+    if (!Number.isFinite(radius) || !(path.halfWidth > 0) || radius < path.halfWidth || !path.edges.length)
+      throw new Error("geom.clip_radius");
+    if (path.edges.length === 1 && !path.closed && path.startCap === "round" && path.endCap === "round")
+      return this.stroke(path.edges[0], radius);
+    return this.run("union", engineeringPathStroke(path, radius, this.curveError));
   }
 
   private offsetSource?: { input: CurveSet; normalized?: CurveSet; path?: Paths64 };
@@ -212,13 +251,16 @@ export class ClipRegionBool {
   }
 
   /** 仅跨调用复用 JS 点列；WASM 容器在本次同步布尔操作结束时全部释放。 */
-  private execute(op: Exclude<CurveOp, "positive">, left: number[][], right: number[][]): CurveSet {
+  private execute(op: Exclude<CurveOp, "positive">, left: IntegerPath[], right: IntegerPath[]): CurveSet {
     if (op === "intersection" && (!left.length || !right.length)) return [];
+    const coordinates = (sum: number, ring: IntegerPath) => sum + ring.length;
+    const indexed = left.length + right.length >= 128 &&
+      left.reduce(coordinates, 0) + right.reduce(coordinates, 0) >= 2 * 50000;
     const subject = this.paths(left);
     let clip: Paths64 | undefined;
     try {
       if (right.length) clip = this.paths(right);
-      return this.boolean(op, subject, clip);
+      return this.boolean(op, subject, clip, indexed);
     } finally {
       const start = performance.now();
       clip?.delete(); subject.delete();
@@ -232,30 +274,71 @@ export class ClipRegionBool {
     try { return this.boolean("positive", subject); } finally { subject.delete(); }
   }
 
-  private boolean(op: CurveOp, subject: Paths64, clip?: Paths64): CurveSet {
+  private boolean(op: CurveOp, subject: Paths64, clip?: Paths64, indexed = false): CurveSet {
     const start = performance.now();
-    const m = ClipperRuntime.get(), engine = new m.Clipper64(), tree = new m.PolyPath64();
+    const m = ClipperRuntime.get(), engine = new m.Clipper64();
+    const output = indexed ? new m.Paths64() : new m.PolyPath64();
     try {
       engine.AddSubject(subject);
       if (clip) { if (op === "union") engine.AddSubject(clip); else engine.AddClip(clip); }
       const kind = op === "union" || op === "positive" ? m.ClipType.Union : op === "difference" ? m.ClipType.Difference : m.ClipType.Intersection;
       const ready = performance.now();
       this.profile.wasm_input_ms += ready - start;
-      if (!engine.ExecutePoly(kind, op === "positive" ? m.FillRule.Positive : m.FillRule.NonZero, tree)) throw new Error("geom.clip_failed");
+      const fill = op === "positive" ? m.FillRule.Positive : m.FillRule.NonZero;
+      const ok = "size" in output ? engine.ExecutePath(kind, fill, output) : engine.ExecutePoly(kind, fill, output);
+      if (!ok) throw new Error("geom.clip_failed");
       const done = performance.now();
       this.profile.boolean_calls++;
       this.profile.wasm_execute_ms += done - ready;
-      const result = this.regions(tree);
+      const result = "size" in output ? this.indexedRegions(output) : this.regions(output);
       this.profile.wasm_output_ms += performance.now() - done;
-      return result;
+      if (result) return result;
     } finally {
       const start = performance.now();
-      tree.delete(); engine.delete();
+      output.delete(); engine.delete();
       this.profile.wasm_release_ms += performance.now() - start;
     }
+    // 歧义环不猜测孔归属。使用同一批原始整数输入重新构建原生树。
+    this.profile.polytree_fallbacks++;
+    return this.boolean(op, subject, clip);
   }
 
-  private paths(rings: number[][]): Paths64 {
+  private indexedRegions(paths: Paths64) {
+    this.profile.indexed_path_calls++;
+    const rings: CurveRing[] = [];
+    const count = paths.size();
+    // 分裂合并后仅余少量独立环时，原生树可能按内部来源登记顺序返回。
+    if (count > 1 && count < 128) return;
+    for (let i = 0; i < count; i++) {
+      // Paths64.get 返回独立的 Path64 副本，与 PolyPath64.polygon 的借用语义不同。
+      const path = paths.get(i);
+      try { rings.push(this.lines(path)); } finally { path.delete(); }
+    }
+    return nestClipperPaths(rings);
+  }
+
+  // 与 MakePath64 的 (x,y,0) Int64 布局一致。DBU 在有符号 32 位内时直接写
+  // 低字和符号扩展，避免开运算的百万级逐点 BigInt 分配。assign 同步复制。
+  private words = new Int32Array(0);
+  private makePath(ring: IntegerPath): Path64 {
+    const m = ClipperRuntime.get();
+    if (!littleEndian || ring.length > 262144 || ring.length % 2) return m.MakePath64(Array.from(ring));
+    const length = ring.length * 3;
+    if (this.words.length < length) this.words = new Int32Array(Math.max(1024, 2 ** Math.ceil(Math.log2(length))));
+    const words = this.words;
+    for (let i = 0, j = 0; i < ring.length; i += 2, j += 6) {
+      const x = ring[i], y = ring[i + 1];
+      if (x !== (x | 0) || y !== (y | 0)) return m.MakePath64(Array.from(ring));
+      words[j] = x; words[j + 1] = x >> 31;
+      words[j + 2] = y; words[j + 3] = y >> 31;
+      // z 的两个字始终为零。
+    }
+    const path = new m.Path64();
+    try { path.assign(new BigInt64Array(words.buffer, 0, length / 2)); return path; }
+    catch (error) { path.delete(); throw error; }
+  }
+
+  private paths(rings: IntegerPath[]): Paths64 {
     const start = performance.now();
     const m = ClipperRuntime.get(), paths = new m.Paths64();
     try {
@@ -264,7 +347,7 @@ export class ClipRegionBool {
         let path = this.inputCache?.wasm.get(ring), temporary = false;
         if (path) this.profile.wasm_ring_hits++;
         else {
-          path = m.MakePath64(ring);
+          path = this.makePath(ring);
           const bytes = ring.length * 8 + 64;
           if (this.inputCache?.seenWasm.has(ring) && this.inputCache.bytes + bytes <= 16 * 1024 * 1024) {
             this.inputCache.wasm.set(ring, path);
@@ -384,9 +467,9 @@ export class ClipRegionBool {
     for (let i = 0; i < count; i++) {
       const node = tree.child(i);
       if (!node.isHole()) {
-        const outer = this.lines(node), holes: CurveRing[] = [];
+        const outer = this.lines(node.polygon()), holes: CurveRing[] = [];
         const children = node.count();
-        for (let j = 0; j < children; j++) holes.push(this.lines(node.child(j)));
+        for (let j = 0; j < children; j++) holes.push(this.lines(node.child(j).polygon()));
         result.push({ outer, holes });
       }
       // 深度优先追加，孔内岛仍排在父岛之后，避免每个子树分配中间数组。
@@ -395,16 +478,19 @@ export class ClipRegionBool {
     return result;
   }
 
-  private lines(node: PolyPath64): CurveRing {
-    const path: Path64 = node.polygon(), view = path.view();
+  private lines(path: Path64): CurveRing {
+    const view = path.view();
     this.profile.output_vertices += view.length / 3;
     // 直接连接相邻点；保留库的起点、方向、闭环共享点和全部顶点，不持有 WASM 视图。
     const edges: CurveRing = [];
     if (!view.length) return edges;
-    const first = { x: Number(view[0]) / this.scale, y: Number(view[1]) / this.scale };
+    const words = new Int32Array(view.buffer, view.byteOffset, view.length * 2);
+    const coord = (i: number) => littleEndian && words[2 * i + 1] === (words[2 * i] >> 31)
+      ? words[2 * i] : Number(view[i]);
+    const first = { x: coord(0) / this.scale, y: coord(1) / this.scale };
     let a = first;
     for (let i = 3; i < view.length; i += 3) {
-      const b = { x: Number(view[i]) / this.scale, y: Number(view[i + 1]) / this.scale };
+      const b = { x: coord(i) / this.scale, y: coord(i + 1) / this.scale };
       edges.push({ a, b });
       a = b;
     }

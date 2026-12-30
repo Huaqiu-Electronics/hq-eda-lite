@@ -1,6 +1,7 @@
-/** BRD FILM defines copper identity and polarity. The plot log supplies per-film pad settings. */
+/** 独立日志诊断接口与 BRD 导入分开。导入只使用铜片链和原生组标志。 */
 import fs from "node:fs";
 import { copperFilms, type CopperFilm } from "./copperFilm.js";
+import { readEtchLayerEntries } from "./layers.js";
 import { readStringTable } from "./strings.js";
 import path from "node:path";
 import { usesBoardOutline } from "./boardFilm16.js";
@@ -129,26 +130,43 @@ function readPhotoplotLog(logPath: string): string | null {
   }
 }
 
-/**
- * 导入落库：photoplot Suppress YES|DYNAMIC → via_suppressed。
- * 导出禁止再读 log（只读 layer_stack / GerberExportProfile）。
- */
+/** 同目录 Gerber 与历史 audit 目录都可能保存本次出片日志。内容冲突时不选用。 */
+export function findPhotoplotLogInDir(dir: string): string | null {
+  const hits = ["audit/photoplot.log", "Gerber/photoplot.log", "photoplot.log"]
+    .map((rel) => path.join(dir, rel))
+    .filter((file) => fs.existsSync(file));
+  if (!hits.length) return null;
+  const texts = hits.map((file) => readPhotoplotLog(file));
+  if (texts.some((text) => text == null)) return null;
+  if (texts.some((text) => text !== texts[0])) return null;
+  return texts[0]!;
+}
+
+export function findPhotoplotLog(brdPath: string): string | null {
+  return findPhotoplotLogInDir(path.dirname(brdPath));
+}
+
+/** 与主导入共用板内制片链。单独的日志诊断不会回写任何板参数。 */
 export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
   flags: boolean[];
   dynamicFlags: boolean[];
   note: string;
 } {
   const films = boardFilms(brdPath,layerNames);
-  const { layers } = readCopperPlotOptions(brdPath,films);
-  return { flags: layers.map(p => p.suppress), dynamicFlags: layers.map(p => p.dynamic),
-    note: "BRD FILM 对应的 photoplot 抑制声明" };
+  return { flags: films.map(f=>!!f?.suppressUnused), dynamicFlags: films.map(f=>!!f?.suppressDynamic),
+    note: "BRD 原生制片组未连盘设置" };
 }
 
 function boardFilms(brdPath: string, layerNames: string[]) {
   if (!fs.existsSync(brdPath)) return layerNames.map(() => undefined);
   const data = fs.readFileSync(brdPath);
   const { names, objectStart } = readStringTable(data);
-  return copperFilms(data,objectStart,names,layerNames);
+  // 只有板内物理层与请求顺序一致时才能将设计选项映射到胶片。
+  // 独立诊断保留无 ETCH 表的旧胶片读取能力，主导入仍要求合法的 ETCH 表。
+  let etch;
+  try { etch = readEtchLayerEntries(data,names,objectStart); }
+  catch { etch = undefined; }
+  return copperFilms(data,objectStart,names,layerNames,undefined,etch);
 }
 /** Standalone API uses the same board decoder as the import pipeline. */
 export function loadArtworkEtchAfterPads(brdPath: string, layerNames: string[]) {
@@ -168,6 +186,12 @@ function exactBlocks(text: string) {
   return blocks;
 }
 
+/** 出片日志中唯一出现的胶片名，用于在同层多张铜片中确定实际出片的一张。 */
+export function plottedFilmNames(brdPath: string): Set<string> {
+  const blocks = exactBlocks(findPhotoplotLog(brdPath) ?? "");
+  return new Set([...blocks].filter(([, body]) => body).map(([name]) => name));
+}
+
 /** The BRD owns polarity and identifies the only eligible plot block. */
 export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[]) {
   const blocks = exactBlocks(text);
@@ -175,13 +199,32 @@ export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[
     let body = film ? blocks.get(film.name) ?? "" : "";
     if (PLOT_NEG.exec(body)?.[1]?.toUpperCase() !== (film?.negative ? "YES" : "NO")) body = "";
     const mode = SUPPRESS.exec(body)?.[1]?.toUpperCase();
-    return { suppress: mode === "YES" || mode === "DYNAMIC", dynamic: mode === "DYNAMIC", pins: pinOptions(body) };
+    return { declared: mode === "YES" || mode === "NO" || mode === "DYNAMIC",
+      suppress: mode === "YES" || mode === "DYNAMIC", dynamic: mode === "DYNAMIC", pins: pinOptions(body) };
   });
 }
 
 export function readCopperPlotOptions(brdPath: string, films: (CopperFilm | undefined)[]) {
-  const text = readPhotoplotLog(path.join(path.dirname(brdPath),"audit","photoplot.log")) ?? "";
-  return { layers: copperPlotOptions(text,films), ...outlineOptions(text) };
+  const logged = findPhotoplotLog(brdPath);
+  const text = logged ?? "";
+  return { layers: copperPlotOptions(text,films), logPresent: logged != null,
+    metricOutput: photoplotMetricOutput(text), inchDigits: photoplotInchDigits(text), ...outlineOptions(text) };
+}
+
+/** 出片日志明确声明 INCHES 且 FORMAT 小数位少于 6 时，返回该坐标小数位。 */
+export function photoplotInchDigits(text: string): number {
+  const units = [...text.matchAll(/^[ \t]*OUTPUT-UNITS[ \t]+(\S+)[ \t]*\r?$/gm)].map(m => m[1]!.toUpperCase());
+  if (!units.length || units.some(u => u !== "INCHES")) return 0;
+  const formats = new Set([...text.matchAll(/^[ \t]*FORMAT[ \t]+\d\.(\d)[ \t]*\r?$/gm)].map(m => Number(m[1])));
+  if (formats.size !== 1) return 0;
+  const digits = [...formats][0]!;
+  return digits >= 1 && digits < 6 ? digits : 0;
+}
+
+/** 出片日志参数段明确声明 OUTPUT-UNITS MM 时，胶片坐标按毫米网格输出。 */
+export function photoplotMetricOutput(text: string): boolean {
+  const units = [...text.matchAll(/^[ \t]*OUTPUT-UNITS[ \t]+(\S+)[ \t]*\r?$/gm)].map(m => m[1]!.toUpperCase());
+  return units.length > 0 && units.every(u => u === "MM");
 }
 
 /** 只在本次导入使用，作用域为单一铜胶片。 */
@@ -242,13 +285,10 @@ export function loadArtworkPlotNegative(
   layerNames: string[],
 ): { flags: boolean[]; note: string; boardOutline?: boolean; solderPadStacks?: Set<string>;
      pinFilms?: PinFilm[] } {
-  let logPath = path.resolve(logOrBoardDir);
-  if (!logPath.endsWith("photoplot.log")) {
-    const asFile = path.join(logPath, "photoplot.log");
-    const asAudit = path.join(logPath, "audit", "photoplot.log");
-    logPath = fs.existsSync(asFile) ? asFile : asAudit;
-  }
-  const text = readPhotoplotLog(logPath);
+  const resolved = path.resolve(logOrBoardDir);
+  const text = resolved.endsWith("photoplot.log")
+    ? readPhotoplotLog(resolved)
+    : findPhotoplotLogInDir(resolved);
   if (text == null) {
     return {
       flags: layerNames.map(() => false),
@@ -276,7 +316,7 @@ export function loadArtworkPlotNegative(
 /** 丝印和独立板框的未定义笔宽，值为设计单位。重复声明不选用。 */
 export function artworkLineWidths(brdPath: string): Map<string, number> {
   const widths = new Map<string, number>();
-  const log = readPhotoplotLog(path.join(path.dirname(brdPath), "audit", "photoplot.log"));
+  const log = findPhotoplotLog(brdPath);
   if (!log) return widths;
   const films = Array.from(log.matchAll(FILM));
   const seen = new Set<string>();

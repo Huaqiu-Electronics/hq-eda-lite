@@ -2,8 +2,6 @@
  * Pcbnew `FONT::LinebreakText` for KiCad Newstroke（无 markup 的常见板级 text_box）。
  * 列宽 / 字号 / 笔宽单位均为 mm；字宽用 hershey-newstroke 的 `o`（与 js-gerbv 同表）。
  */
-import { createRequire } from "node:module";
-import path from "node:path";
 
 type Glyph = { o?: number; s?: number[][] };
 
@@ -11,19 +9,11 @@ let advances: Map<string, number> | null = null;
 
 function loadAdvances(): Map<string, number> {
   if (advances) return advances;
-  // CJS dist 与 ESM/tsx 均可：从本包 package.json 解析 js-gerbv。
-  const req = createRequire(
-    path.join(__dirname, "../../../package.json"),
-  );
-  let glyphs: Record<string, Glyph> = {};
-  try {
-    const mod = req("@huaqiu/js-gerbv/lib/hershey-newstroke.json") as {
-      glyphs?: Record<string, Glyph>;
-    };
-    if (mod?.glyphs) glyphs = mod.glyphs;
-  } catch {
-    /* 缺字库时 measure 回退 '?' 宽 */
-  }
+  // 从当前模块解析字宽表，源码和独立 dist 都使用本包随附的 Newstroke。
+  // 字库缺失时终止转换，避免用问号宽度排整段文字并改变后续行的位置。
+  const { glyphs } = require("@huaqiu/js-gerbv/lib/hershey-newstroke.json") as {
+    glyphs: Record<string, Glyph>;
+  };
   advances = new Map();
   for (const [ch, g] of Object.entries(glyphs)) {
     const o = typeof g?.o === "number" && g.o > 0 ? g.o : 10;

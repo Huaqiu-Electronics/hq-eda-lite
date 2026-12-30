@@ -201,3 +201,76 @@ test("开窗弧按同网直边的两个真交点顺序分段，保留弧向与�
     assert.deepEqual(owner!.holes[0],split);
   }
 });
+
+/** 同网岛上边沿圆弧凹入，直边分别在 x=±4 进入和离开半径 5 的孔。 */
+function notchBoard() {
+  const b=fixture(disk(5));
+  // 显式 BOUNDARY 关联的实铜覆过另一个独立岛的整圆孔。
+  b.pours[1]!.sourceBaseKey=3;
+  Object.assign(b,{units:{rawToMm:(v:number)=>v/100}});
+  b.pours[1]!.pts=[point(-7,-7),point(-7,-3),point(-3,-3),
+    {...point(3,-3),isArc:true,radiusMm:Math.sqrt(18)},point(7,-3),point(7,-7),point(-7,-7)];
+  return b;
+}
+
+test("同网实铜切入整圆时保留两段直边、源弧和剩余孔弧，BASE 独立",()=>{
+  for (const reverse of [false,true]) {
+    const b=notchBoard(), [owner,cover]=b.pours;
+    const original=owner!.holes[0]!, contour=cover!.pts;
+    if (reverse) b.pours.reverse();
+    normalizeCoveredAllegroVoids(b);
+    const actual=owner!.holes[0]!;
+    assert.deepEqual(actual.map(p=>[p.xMm,p.yMm,p.isArc]),
+      [[-4,-3,true],[-3,-3,false],[3,-3,true],[4,-3,false],[-4,-3,true]]);
+    assert.equal(actual[2]!.radiusMm,Math.sqrt(18));
+    assert.equal(actual.at(-1)!.radiusMm,5);
+    assert.equal(owner!.sourceHoles![0],original);
+    assert.equal(cover!.pts,contour);
+  }
+});
+
+test("内孔干涉、负片、异网、多重裁剪和非零笔宽保留原生整圆",()=>{
+  for (const mode of ["hole","negative","foreign","otherLayer","two","stroke","touch"]) {
+    const b=notchBoard(), [owner,cover]=b.pours;
+    const ring=owner!.holes[0]!;
+    if (mode==="hole") cover!.holes=[box(1)];
+    if (mode==="negative") b.plotNegByLayer[0]=true;
+    if (mode==="foreign") cover!.netName="VCC";
+    if (mode==="otherLayer") cover!.layerIndex=1;
+    if (mode==="two") b.pours.push({...cover!,sourceKey:4});
+    if (mode==="stroke") cover!.pts[3]!.widthMm=0.2;
+    if (mode==="touch") cover!.pts[2]=point(-4,-3);
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(owner!.holes[0],ring,mode);
+  }
+});
+
+test("两个实铜外弧在共同网格交点处分段，保持两侧圆心与原始编辑边界",()=>{
+  const b=notchBoard(),[left,right]=b.pours;
+  left!.holes=[];
+  left!.pts=[point(0,-5),{...point(0,5),isArc:true,radiusMm:5},
+    point(0,7),point(12,7),point(12,-7),point(0,-7),point(0,-5)];
+  right!.pts=[point(6,5),{...point(6,-5),isArc:true,cxMm:6,radiusMm:5},
+    point(6,-7),point(-6,-7),point(-6,7),point(6,7),point(6,5)];
+  const base=b.pours.map(p=>p.pts);
+  normalizeCoveredAllegroVoids(b);
+  for (const [i,p] of b.pours.entries()) {
+    const xy=p.pts.filter(t=>t.isArc).map(t=>[t.xMm,t.yMm,t.cxMm,t.radiusMm]);
+    assert.deepEqual(xy,i ? [[3,4,6,5],[3,-4,6,5],[6,-5,6,5]] :
+      [[3,-4,0,5],[3,4,0,5],[0,5,0,5]]);
+    assert.equal(p.sourceOuter,base[i]);
+  }
+});
+
+test("两个独立源形之间只保留原有分段，静态直边不改写原生整圆",()=>{
+  for (const mode of ["unlinked","self","straight"]) {
+    const b=notchBoard(), [owner,cover]=b.pours;
+    cover!.sourceBaseKey=mode==="self" ? cover!.sourceKey : undefined;
+    if (mode==="straight") cover!.pts[3]=point(3,-3);
+    const ring=owner!.holes[0]!;
+    normalizeCoveredAllegroVoids(b);
+    assert.ok(owner!.holes[0]!.every(p=>p.isArc && p.radiusMm===5));
+    if (mode!=="straight") assert.equal(owner!.holes[0],ring);
+    assert.ok(!b.notes.some(t=>t.includes("裁圆孔")));
+  }
+});

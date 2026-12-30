@@ -4,13 +4,6 @@ import { u32 } from "./buf.js";
 
 const kStringOff = 0x1200;
 
-function bytesOk(raw: Buffer): boolean {
-  for (const byte of raw) {
-    if (byte < 0x20 && byte !== 0x09 && byte !== 0x0d && byte !== 0x0a) return false;
-  }
-  return true;
-}
-
 /**
  * @returns object-area start. On failure the map is empty and objectStart is data.length.
  */
@@ -40,7 +33,7 @@ export function readStringTable(data: Buffer): {
     const end = data.indexOf(0, pos + 4);
     if (end < 0) return fail();
     const raw = data.subarray(pos + 4, end);
-    if (!bytesOk(raw)) return fail();
+    // 表项以 NUL 结束。AL0224 的 id 1311 正文是 `0\x10`，控制字节仍是源字符串。
     parsed.set(id, raw.toString("latin1"));
     pos = (end + 4) & ~3;
   }

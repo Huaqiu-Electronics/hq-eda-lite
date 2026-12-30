@@ -21,7 +21,7 @@ export function altiumTraceArc(seg: SegInput): SegInput {
 }
 
 /** 绘制走线与铜胶片带入的板框描边。 */
-export function renderGerbvTraces(context: GerbvSession) {
+export function renderGerbvTraces(context: GerbvSession, afterPads = false) {
   const {
     proj,
     planeNegLayerIds,
@@ -34,14 +34,20 @@ export function renderGerbvTraces(context: GerbvSession) {
     filmOutlineLayerIds,
     filmUndefZeroLayerIds,
   } = context;
+  const allegroNeg = (lid: number) =>
+    exportProfile.vendor === "allegro" && planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid);
+  // 负片胶片把 ETCH 排在 PIN/VIA 之后时，走线清除须晚于避让暗闪。
+  const late = (lid: number) => allegroNeg(lid) && context.etchAfterPadsLayerIds.has(lid);
   // —— traces（直线 / 弧 / 贝塞尔）——
   // 几何只取正式子段，网络归属由路径持有。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
-    // Allegro Plot negative：不画正片走线。
+    if (late(lid) !== afterPads) continue;
+    // Allegro Plot negative：走线按金标 LPC 清除。
     // Altium Internal Plane：plane 层 Track 金标为 NonConductor 开窗（按原 width 描边；
     // AD057 C,0.254×17 + C,0.5×3；AD013/025/052… 同构；含与板边重合的 2×pullback 段）。
-    if (planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid)) continue;
+    if (planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid) && !allegroNeg(lid)) continue;
+    const clear = allegroNeg(lid);
     // KiCad 的正式线宽也是光圈直径，细线不能按显示下限加粗。
     const width = mm(cellNum(row, "width_mm"));
     if (fromKicad && !(width > 0)) continue;
@@ -58,7 +64,14 @@ export function renderGerbvTraces(context: GerbvSession) {
       "radius_mm",
       "extra_json"
     );
-    const seg = adArc ? altiumTraceArc(rawSeg) : resolveTraceArcCenter(rawSeg);
+    let seg = adArc ? altiumTraceArc(rawSeg) : resolveTraceArcCenter(rawSeg);
+    // Allegro 整圆走线的弧中点位于直径对端，圆心取两端中点。
+    if (exportProfile.vendor === "allegro" && rawSeg.st === 2 && rawSeg.x1 === rawSeg.x2 &&
+        rawSeg.y1 === rawSeg.y2 && (rawSeg.rad ?? 0) > 0 && rawSeg.cx != null && rawSeg.cy != null) {
+      const span = Math.hypot(rawSeg.cx - rawSeg.x1, rawSeg.cy - rawSeg.y1);
+      if (Math.abs(span - 2 * rawSeg.rad!) < Math.abs(span - rawSeg.rad!))
+        seg = { ...rawSeg, cx: (rawSeg.x1 + rawSeg.cx) / 2, cy: (rawSeg.y1 + rawSeg.cy) / 2 };
+    }
     // min_width>0：Mask 走线稍后与焊盘同一批胀缩合并（GenerateLayerPoly tracks）。
     if (
       exportProfile.mergeMaskMinWidth &&
@@ -101,6 +114,7 @@ export function renderGerbvTraces(context: GerbvSession) {
             w,
             sampleOpts,
             fromKicad,
+            clear,
           );
         } else if (plot.kind === "poly") {
           const lines: SegInput[] = [];
@@ -117,7 +131,7 @@ export function renderGerbvTraces(context: GerbvSession) {
               rad: 0,
             });
           }
-          strokeSegs(ensure(lid), lines, w, sampleOpts, fromKicad);
+          strokeSegs(ensure(lid), lines, w, sampleOpts, fromKicad, clear);
         } else {
           strokeSegs(
             ensure(lid),
@@ -137,16 +151,17 @@ export function renderGerbvTraces(context: GerbvSession) {
             w,
             sampleOpts,
             fromKicad,
+            clear,
           );
         }
         continue;
       }
     }
-    strokeSegs(ensure(lid), [seg], w, sampleOpts, fromKicad || adArc);
+    strokeSegs(ensure(lid), [seg], w, sampleOpts, fromKicad || adArc, clear);
   }
 
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
-  if (filmOutlineLayerIds.size > 0) {
+  if (!afterPads && filmOutlineLayerIds.size > 0) {
     const outlineFigIds = new Set<string>();
     /** 源 LINE 线宽。hqpcbx `diameter_mm` 与其它长度字段同为 DBU，导出描边用 mm；0 = 源未定义宽。 */
     const figWidthMm = new Map<string, number>();
@@ -187,7 +202,7 @@ export function renderGerbvTraces(context: GerbvSession) {
           if (!segs.length) continue;
           const srcW = figWidthMm.get(contourFig.get(cid) ?? "") ?? 0;
           const w = srcW > 0 ? srcW : filmUndefZeroLayerIds.has(lid) ? 0 : undefStrokeMm;
-          if (w > 0) strokeSegs(img, segs, w, sampleOpts, fromKicad);
+          if (w > 0) strokeSegs(img, segs, w, sampleOpts, fromKicad, allegroNeg(lid));
         }
       }
     }

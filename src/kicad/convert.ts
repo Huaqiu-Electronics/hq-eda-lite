@@ -15,10 +15,11 @@ import { loadKicadBoardFile } from "./scan";
 import { buildEmptyHqpcbx } from "./skeleton";
 import type { ImportStats } from "./types";
 import { reverseStrokeRingWithArcs, strokeRingPts } from "./write/graphics";
+import { manufacturingSections } from "./write/copper";
 import { pushKicadToBoard } from "./write/push";
-import { splitDashedRectangles } from "./write/strokeDash";
+import { normalizePatternedFills, splitDashedRectangles } from "./write/strokeDash";
 
-import { hasKicadProject, withZoneSource, type RefillZones } from "./refillZones";
+import { gerberRefill, withZoneSource, type RefillZones } from "./refillZones";
 import { materializeMissingZoneFills } from "./fillMissingZones";
 
 export type ConvertOpts = {
@@ -35,16 +36,14 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
   return convertBoard(options, "edit");
 }
 
-/** 制造导入按源工程重铺铜区，禁止导出时按宿主铺铜参数重建热桥。 */
+/** 制造导入：有同名工程时按工程重铺再导出。`refillZones: false` 才保留源板缓存。 */
 export function convertKicadForGerber(options: ConvertOpts): ImportStats {
   return convertBoard(options, "gerber");
 }
 
-/** 制造导入在源工程可用时重铺；编辑导入仍只在显式请求时重铺。 */
+/** 编辑导入只在显式请求时重铺。制造导出在有同名工程时默认重铺。 */
 function zoneRefill(options: ConvertOpts, purpose: "edit" | "gerber"): RefillZones | undefined {
-  if (options.refillZones !== undefined) return options.refillZones;
-  if (purpose === "gerber" && hasKicadProject(options.kicadPath)) return true;
-  return undefined;
+  return purpose === "gerber" ? gerberRefill(options.kicadPath, options.refillZones) : options.refillZones;
 }
 
 /** 两种用途共享解析、单位转换、段表写入及原子发布。 */
@@ -71,10 +70,11 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
     // 全量重铺已替换缓存。默认导入只补齐文件里完全没有 filled_polygon 的启用铜区。
     if (!refillZones) materializeMissingZoneFills(parsed, pair.pcbPath);
     return { board: parsed, projectName: pair.proPath && path.basename(pair.proPath) };
-  });
+  }, purpose);
   if (purpose === "gerber") {
     normalizePlotText(board);
     expandHatching(board);
+    normalizePatternedFills(board);
     splitDashedRectangles(board);
     normalizeMaskPolygons(board);
   }
@@ -100,7 +100,8 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
   }
 
   const skeleton = buildEmptyHqpcbx(board.copperCount);
-  const edit = new BoardEdit(skeleton);
+  // 制造文件与 V5 共用正式铜段列。编辑工程仍使用自身的铺铜服务表。
+  const edit = new BoardEdit(purpose === "gerber" ? manufacturingSections(skeleton) : skeleton);
   const stats = pushKicadToBoard(board, edit, purpose);
   const data = edit.serialize();
 

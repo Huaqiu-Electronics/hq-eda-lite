@@ -6,13 +6,14 @@ import type { GerbvImage } from "./gerbvNative";
 import { segFromRow, segsToLpcCmds } from "./gerbvShapeGeometry";
 
 /** 只投影导入时已确定的独立热开窗。局部 DBU 与普通引脚使用同一镜像和旋转顺序。 */
-export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
+export function thermalRegions(proj: ProjectTables, explicitViaSlots = false, resolvedOnly = false) {
   const geometries = proj.rows("pad_geometry").filter(g =>
     cellInt(g, "pad_use_type") === 4 || cellInt(g, "pad_use_type") === 3);
   const antipads = new Map<string, { x: number; y: number; w: number; h: number }>();
   // 负片普通长圆替代热闪时是 Clear，异网避让孔是 Dark。几何相同也不能混用极性。
   const reliefs = new Map<string, { x: number; y: number; w: number; h: number }>();
   const rectangles = new Set<string>();
+  const resolvedRects = new Set<string>();
   const direct = new Set<string>();
   const thermalSlots = new Set<string>();
   const byStack = new Map<string, { x: number; y: number; rotation: number; rings: SegInput[][] }>();
@@ -42,10 +43,13 @@ export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
       const key = stack + "/" + cellInt(g, "layer_id");
       if (cellInt(g, "pad_use_type") === 3) {
         // 过孔兼容栈内的通用避让圆没有实例连通结论。
-        if (explicitViaSlots && !["allegro_fig_2", "allegro_fig_11"].includes(g.figure_name)) continue;
+        const resolved = /^allegro_antipad_\d+$/.test(g.figure_name ?? "");
+        if (resolvedOnly && !resolved) continue;
+        if (explicitViaSlots && !resolved && !["allegro_fig_2", "allegro_fig_11"].includes(g.figure_name)) continue;
         const type = cellInt(g, "geometry_type");
         const rectangle = type === 1 && g.shape_class === "rect";
         if (rectangle) rectangles.add(key);
+        if (rectangle && resolved) resolvedRects.add(key);
         if (rectangle || type === 4 || type === 2) {
           const w = cellInt(g, "width_mm"), h = cellInt(g, "height_mm");
           // 显式零直径圆与缺少该层定义语义不同。
@@ -57,8 +61,12 @@ export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
         continue;
       }
       thermalSlots.add(key);
-      if (!explicitViaSlots && cellInt(g,"geometry_type") === 4 &&
-          (g.figure_name === "allegro_fig_11" || g.figure_name === "allegro_fig_12")) {
+      const type = cellInt(g,"geometry_type");
+      const rectRelief = type === 1 && g.shape_class === "rect";
+      const relief = /^allegro_relief_\d+$/.test(g.figure_name ?? "") && (type === 2 || type === 4 || rectRelief);
+      if (relief && rectRelief) resolvedRects.add(key);
+      if (relief || (!explicitViaSlots && !resolvedOnly && type === 4 &&
+          (g.figure_name === "allegro_fig_11" || g.figure_name === "allegro_fig_12"))) {
         const w = cellInt(g, "width_mm"), h = cellInt(g, "height_mm");
         if (w > 0 && h > 0)
           reliefs.set(key, { x:cellInt(g,"offset_x_mm"), y:cellInt(g,"offset_y_mm"), w, h });
@@ -90,7 +98,7 @@ export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
     // 仅有源避让槽时，沿用该槽的局部尺寸和偏移，不将长轴当圆径。
     const clear = !plane && reliefs.has(key);
     const anti = clear ? reliefs.get(key) : !thermalSlots.has(key) &&
-      (plane || !rectangles.has(key)) ? antipads.get(key) : undefined;
+      (plane || !rectangles.has(key) || resolvedRects.has(key)) ? antipads.get(key) : undefined;
     const origin = symbol ?? anti;
     if (!origin) return false;
     const rad = angle * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
@@ -104,7 +112,14 @@ export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
       // 方孔的两个尺寸可相等，仍须按矩形曝光。局部槽轴和引脚角仅在此合成一次。
       const dx = (Math.max(w-h,0)*c - Math.max(h-w,0)*s)/2;
       const dy = (Math.max(w-h,0)*s + Math.max(h-w,0)*c)/2;
-      if (plane && rectangles.has(key)) {
+      if (!plane && resolvedRects.has(key)) {
+        if (angle % 90 === 0 && image.addFlashRect) {
+          const swap = angle % 180 !== 0;
+          image.addFlashRect(x0, y0, swap ? h : w, swap ? w : h, clear);
+        } else if (image.addFlashRotRect) {
+          image.addFlashRotRect(x0, y0, w, h, angle, clear);
+        } else return false;
+      } else if (plane && rectangles.has(key)) {
         if (angle % 90 === 0 && image.addFlashRect) {
           const swap = angle % 180 !== 0;
           image.addFlashRect(x0, y0, swap ? h : w, swap ? w : h);

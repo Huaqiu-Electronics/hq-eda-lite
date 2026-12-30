@@ -80,10 +80,21 @@ function isolatedBarrel(board: AllegroBoard, net: string, lid: number, x: number
 }
 
 /** 每个放置引脚单独求值，缓存的源栈不能被一个实例的连通结果污染。 */
-export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
+export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], trackRelief = false) {
   const negative = board.plotNegByLayer.some(Boolean);
-  if (!negative && !board.viaSuppressByLayer?.some(Boolean) && !films?.some(f => f.darkFlashes.size)) return;
-  function resolve(l: AllegroPadLayer, lid: number, net: string, x: number, y: number, stack?: string) {
+  if (!negative && !board.viaSuppressByLayer?.some(Boolean) && !films?.some(f => f.darkFlashes.size)
+      && !board.pads.some(p => p.layerGeometries.some(l => l.regularFlashName))) return;
+  // 17.2 负片上，同网走线端点落在孔心时该实例使用普通盘清除。
+  const trackEnds = new Set<string>();
+  const endKey = (lid: number, net: string, x: number, y: number) => `${lid}|${x}|${y}|${net}`;
+  if (trackRelief) for (const s of board.segs) {
+    if (!board.plotNegByLayer[s.layerIndex] || !s.netName) continue;
+    trackEnds.add(endKey(s.layerIndex, s.netName, mmToStore(s.x1Mm), mmToStore(s.y1Mm)));
+    trackEnds.add(endKey(s.layerIndex, s.netName, mmToStore(s.x2Mm), mmToStore(s.y2Mm)));
+  }
+  const onTrack = (lid: number, net: string, x: number, y: number) =>
+    trackEnds.size > 0 && !!net && trackEnds.has(endKey(lid, net, x, y));
+  function resolve(l: AllegroPadLayer, lid: number, net: string, x: number, y: number, stack?: string, emptyPinSlot = false) {
     // 任一独立同网实铜岛包含引脚即可。孔仅对所属岛生效，边界不猜。
     let uncertain = false;
     for (const p of board.pours) {
@@ -102,24 +113,37 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
         continue;
       }
       if (l.thermal) return { ...l, thermalConnected: true };
-      // 仅当前同网实铜岛证明连通，且当前胶片声明替代的实例可用普通盘。
-      if (stack && !l.thermalSizeXMm && l.figType === 11 && films?.[lid]?.regularReliefs.has(stack))
+      // 负片同网实铜用热槽。通孔引脚显式空槽时以本层普通盘清除，避让盘留给未连接实例。
+      if ((emptyPinSlot || (stack && films?.[lid]?.regularReliefs.has(stack))) && [2, 5, 6, 11].includes(l.figType))
         return { ...l, regularRelief: true };
       return l;
     }
+    if (!uncertain && onTrack(lid, net, x, y))
+      return [2, 5, 6, 11].includes(l.figType) ? { ...l, regularRelief: true } : l;
     // 无同网岛时只发布 AntiPad；不拿热槽半径代替异网开口。
     return !uncertain && l.antipad ? { ...l, antipadActive: true } : l;
   }
   // 过孔扫描已将翻面实例映射到板层和板坐标。只对有完整符号的负片层选槽。
   for (const via of board.vias ?? []) {
     const x = mmToStore(via.xMm), y = mmToStore(via.yMm);
-    via.layerGeometries = via.layerGeometries.map(l =>
-      l.thermal && board.plotNegByLayer[l.layerIndex]
-        ? resolve(l, l.layerIndex, via.netName, x, y) : l);
+    via.layerGeometries = via.layerGeometries.map(l => {
+      const lid = l.layerIndex;
+      if (!board.plotNegByLayer[lid]) return l;
+      if (l.thermal) return resolve(l, lid, via.netName, x, y);
+      if (trackRelief && l.antipad || onTrack(lid, via.netName, x, y)) return resolve(l, lid, via.netName, x, y, via.stackName);
+      if (via.stackName && films?.[lid]?.regularReliefs.has(via.stackName)) {
+        // 本层没有热槽和避让槽时，胶片声明的普通盘就是清除图形。
+        if (!l.antipad && [2, 5, 6, 11].includes(l.figType)) return { ...l, regularRelief: true };
+        return resolve(l, lid, via.netName, x, y, via.stackName);
+      }
+      return l;
+    });
   }
   const owners = new Map(board.comps.map(c => [c.key, c]));
   for (const pin of board.pads) {
-    if (pin.drillMm <= 0 || !pin.layerGeometries.some(l => l.thermal || l.antipad)) continue;
+    if (pin.drillMm <= 0) continue;
+    const declaredRelief = !!pin.stackName && !!films?.some(f => f.regularReliefs.has(pin.stackName));
+    if (!declaredRelief && !pin.layerGeometries.some(l => l.thermal || l.antipad)) continue;
     const place = pin.boardLevel ? undefined : owners.get(pin.sourceInstKey);
     if (!pin.boardLevel && !place) continue;
     const angle = (place?.angleDeg ?? 0) * Math.PI / 180;
@@ -127,13 +151,21 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
     const x = mmToStore((place?.xMm ?? 0) + local * Math.cos(angle) - pin.yMm * Math.sin(angle));
     const y = mmToStore((place?.yMm ?? 0) + local * Math.sin(angle) + pin.yMm * Math.cos(angle));
     pin.layerGeometries = pin.layerGeometries.map(l => {
-      if (!l.thermal && !l.antipad) return l;
       const lid = (place?.onBottom || (pin.boardLevel && pin.onBottom)) ? board.copperCount - 1 - l.layerIndex : l.layerIndex;
+      // 负片本层既无热槽也无避让槽时，出片日志的普通盘替代不依赖其它层的槽。
+      if (!l.thermal && !l.antipad) {
+        if (board.plotNegByLayer[lid] && pin.stackName && films?.[lid]?.regularReliefs.has(pin.stackName) &&
+            [2, 5, 6, 11].includes(l.figType))
+          return { ...l, regularRelief: true };
+        return l;
+      }
       if (!board.plotNegByLayer[lid]) {
         const rotation = (Math.round(((place?.angleDeg ?? 0) + pin.angleDeg)*1000) % 360000 + 360000) % 360000;
-        // 定义和正片均声明该非镜像闪光时，保留普通槽偏移、符号尺寸及单环原生线弧。
+        // Native16 普通槽、热槽和 FDEF 共用同一名称键。正片使用定义的单环，保留普通槽偏移。
+        const nativeFlash = l.sourceFigType === 2 && !!l.thermal?.key;
         if (l.regularFlashName && !place?.onBottom && !pin.onBottom && l.figType === 2 &&
-            films?.[lid]?.darkFlashes.get(l.regularFlashName)?.has(rotation) && l.thermal?.rings.length === 1) {
+            (nativeFlash || films?.[lid]?.darkFlashes.get(l.regularFlashName)?.has(rotation)) &&
+            l.thermal?.rings.length === 1) {
           return { ...l, figType:22, sourceFigType:23, sizeXMm:l.thermalSizeXMm!, sizeYMm:l.thermalSizeYMm!,
             outline:l.thermal.rings[0]! };
         }
@@ -147,16 +179,23 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
         }
         return l;
       }
-      return resolve(l, lid, pin.netName, x, y, pin.stackName);
+      const emptyPinSlot = !!l.emptyThermalSlot && !!l.antipad && l.sizeXMm > 0 && l.sizeYMm > 0;
+      return resolve(l, lid, pin.netName, x, y, pin.stackName, emptyPinSlot);
     });
   }
 }
 
 /** 将指定 PIN 负片的实铜归属固化到实例，不能按栈名共享选择结果。 */
-export function resolveTopSolderPad(board: AllegroBoard, regularStacks: ReadonlySet<string>) {
+export function resolveTopSolderPad(board: AllegroBoard, regularStacks?: ReadonlySet<string>) {
   const owners = new Map(board.comps.map(c => [c.key, c]));
   for (const pin of board.pads) {
-    if (!regularStacks.has(pin.stackName)) continue;
+    // 原生独立负片按实例的顶层槽确认普通盘，不能借用同名栈的热槽。
+    if (regularStacks) {
+      if (!regularStacks.has(pin.stackName)) continue;
+    } else {
+      const top = pin.layerGeometries.filter(l => l.layerIndex === 0);
+      if (top.length !== 1 || top[0]!.thermal || top[0]!.antipad) continue;
+    }
     if (!pin.hasCopper || !pin.netName || pin.drillMm > 0 || pin.onBottom) continue;
     const place = pin.boardLevel ? undefined : owners.get(pin.sourceInstKey);
     if ((!pin.boardLevel && !place) || place?.onBottom) continue;

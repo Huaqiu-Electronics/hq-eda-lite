@@ -8,7 +8,7 @@ export type CurveEdge = {
   clockwise?: boolean;
 };
 export type CurveRing = CurveEdge[];
-export type CurveRegion = { outer: CurveRing; holes: CurveRing[] };
+export type CurveRegion = { outer: CurveRing; holes: CurveRing[]; altiumClipped?: boolean };
 export type CurveSet = CurveRegion[];
 export type CurveBox = { minX: number; minY: number; maxX: number; maxY: number };
 export type CurveOp = "union" | "intersection" | "difference" | "positive";

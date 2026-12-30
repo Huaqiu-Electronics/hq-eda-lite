@@ -178,9 +178,7 @@ export function copperClearance(
     // 过孔只检查其实际跨越的铜层。
     for (const pour of spatialCandidates(board, "copper_pour", hitIds)) {
       if (!spanLayers.has(pour.layer_id)) continue;
-      const pourNet =
-        (pour.net_id && pour.net_id !== "0" ? pour.net_id : "") ||
-        parseNetIdFromJson(pour.raw_geom_json);
+      const pourNet = pour.net_id;
       if (isSameKnownNet(pourNet, viaNet)) continue;
       const minX = Number(pour.min_x);
       const minY = Number(pour.min_y);
@@ -319,9 +317,7 @@ export function copperClearance(
 
       for (const pour of spatialCandidates(board, "copper_pour", hitIds)) {
         if (pour.layer_id !== legLayer) continue;
-        const pourNet =
-          (pour.net_id && pour.net_id !== "0" ? pour.net_id : "") ||
-          parseNetIdFromJson(pour.raw_geom_json);
+        const pourNet = pour.net_id;
         if (isSameKnownNet(pourNet, legNet)) continue;
         const minX = Number(pour.min_x);
         const minY = Number(pour.min_y);

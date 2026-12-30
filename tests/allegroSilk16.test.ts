@@ -706,3 +706,22 @@ test("17.2 SHAPE 按父键解析轮廓段，同父重键拒绝整链", () => {
   put(b,524,101);
   assert.deepEqual(read(),[]);
 });
+
+test("17.2 段的 next 低字与 LINE 类型重合时必须按放置回指解链", () => {
+  const b = Buffer.alloc(768);
+  put(b, 0, 0x140400);
+  put(b, 192, 0x1002d, 92, 91);
+  put(b, 192 + 44, 93);
+  put(b, 256, 0xfa0d0014, 93, 92, 92, 0, 0, 94);
+  const view = {use:"silk" as const, onBottom:true, widthMm:0.2, boardLayers:new Set([0xfa0d])};
+  const read = () => silkLines16(b, {units}, 192, new Set([92]), new Map(), [], new Map(), view);
+  // 仅重新编号第二段。第一段的 next 和 parent 连读时会出现伪 LINE 头。
+  for (const next of [95, 0x12340014]) {
+    put(b, 320, 0x15, 94, next, 93, 0, 0, 200, 0, 0, 1000, 0);
+    put(b, 384, 0x17, next, 93, 93, 0, 0, 200, 1000, 0, 1000, 1000);
+    assert.deepEqual(read().map(line => line.pts.map(p => [p.xMm,p.yMm])), [[[0,0],[1,0],[1,1]]]);
+  }
+  // 第二条同键且同父的 LINE 仍是歧义，必须拒绝整条链。
+  put(b, 512, 0xfa0d0014, 93, 92, 92, 0, 0, 94);
+  assert.deepEqual(read(), []);
+});

@@ -39,7 +39,7 @@ async function preview(t: TestContext, holeY = 4.47, native = false) {
     VALUES(2,7,0.5,0,'DrillThermal'),(2,7,0.5,1,'DrillThermal');
     UPDATE constraint_net SET samenetspace='DrillThermal'`);
   // 仅移除铜区来源，验证复用导入封装的原生铜区不会启用新行为。
-  if (native) db.exec("UPDATE copper_pour SET raw_geom_json=json_remove(raw_geom_json,'$.source_kicad')");
+  if (native) db.exec("UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json',json_remove(properties_json->>'$.fill_options_json','$.source_kicad') || '')");
   const result = new CopperFillSvc().preview(db, new CopperBatch().list(db)[0].id);
   const math = new CurveMath();
   const copper = (x: number, y: number) => math.contains(result.curves, { x: x * 1e6, y: -y * 1e6 });
@@ -72,7 +72,8 @@ test("孔侵入过深时不接受不足最小铜宽的桥", async t => {
 
 test("无 KiCad 来源的铜区仍按原生盘边搭接方式生成", async t => {
   const { plan, copper } = await preview(t, 4.47, true);
-  assert.ok(!plan.obstacles.some(o => o.mechanical));
+  // 来源只控制热桥搭接方式；机械孔在原生铜区也必须避让。
+  assert.deepEqual(plan.obstacles.filter(o => o.mechanical).map(o => o.clearance), [200000, 200000]);
   assert.ok(!plan.thermals?.some(p => p.kicadDrill));
   assert.ok(!copper(10.6, 6.4) && copper(10.8, 6.6));
 });

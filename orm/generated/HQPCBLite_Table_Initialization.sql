@@ -1,7 +1,7 @@
 -- HQ PCB V5 Data Dictionary Tables Initialization SQL
 -- Namespace: hq_pcb_v5_data_dictionary_sqlite
 -- Dialect: sqlite
--- Generated: 2026-12-14T04:58:50.931Z
+-- Generated: 2026-12-29T03:48:48.166Z
 -- Branch: trunk
 -- Version: 1.0
 -- Baseline: empty dictionary
@@ -111,6 +111,7 @@ CREATE TABLE "component_instance" (
   "placed_flag" INTEGER NOT NULL DEFAULT 0,
   "highlight_flag" INTEGER NOT NULL DEFAULT 0,
   "custom_attr_raw" TEXT NOT NULL DEFAULT '',
+  "group_id" INTEGER NOT NULL DEFAULT -1,
   PRIMARY KEY ("id")
 );
 
@@ -280,23 +281,15 @@ CREATE TABLE "copper_pour" (
   "figure_name" TEXT NOT NULL DEFAULT '',
   "geometry_type" INTEGER NOT NULL DEFAULT 0,
   "layer_id" INTEGER NOT NULL DEFAULT -1,
-  "is_filled" INTEGER NOT NULL DEFAULT 0,
-  "width_mm" INTEGER NOT NULL DEFAULT 0,
-  "height_mm" INTEGER NOT NULL DEFAULT 0,
-  "diameter_mm" INTEGER NOT NULL DEFAULT 0,
-  "corner_radius_mm" INTEGER NOT NULL DEFAULT 0,
-  "polygon_side_count" INTEGER NOT NULL DEFAULT 0,
-  "raw_geom_json" TEXT NOT NULL DEFAULT '',
   "net_id" INTEGER NOT NULL DEFAULT -1,
   "is_locked" INTEGER NOT NULL DEFAULT 0,
   "is_highlighted" INTEGER NOT NULL DEFAULT 0,
-  "zone_row_id" INTEGER NOT NULL DEFAULT -1,
-  "island_index" INTEGER NOT NULL DEFAULT 0,
   "min_x" INTEGER NOT NULL DEFAULT 0,
   "min_y" INTEGER NOT NULL DEFAULT 0,
   "max_x" INTEGER NOT NULL DEFAULT 0,
   "max_y" INTEGER NOT NULL DEFAULT 0,
   "is_teardrop" INTEGER NOT NULL DEFAULT 0,
+  "properties_json" TEXT NOT NULL DEFAULT '',
   PRIMARY KEY ("id")
 );
 
@@ -307,12 +300,10 @@ CREATE TABLE "copper_pour_contour" (
   "region_id" INTEGER NOT NULL DEFAULT -1,
   "contour_type" INTEGER NOT NULL DEFAULT 1,
   "seq_no" INTEGER NOT NULL DEFAULT 0,
-  "is_closed" INTEGER NOT NULL DEFAULT 0,
-  "ring_data" BLOB DEFAULT NULL,
   PRIMARY KEY ("id")
 );
 
-CREATE INDEX "idx_copper_contour_region" ON "copper_pour_contour" ("region_id", "seq_no");
+CREATE UNIQUE INDEX "idx_copper_contour_region" ON "copper_pour_contour" ("region_id", "seq_no");
 
 -- [Tables] Added table: CopperPourGeometry (copper_pour_geometry)
 -- 铜皮几何版本(copper_pour_geometry)。
@@ -326,6 +317,7 @@ CREATE TABLE "copper_pour_geometry" (
   "options_hash" TEXT NOT NULL DEFAULT '',
   "diagnostic" TEXT NOT NULL DEFAULT '',
   "origin" TEXT NOT NULL DEFAULT '',
+  "precision_data" BLOB DEFAULT NULL,
   PRIMARY KEY ("id")
 );
 
@@ -340,7 +332,7 @@ CREATE TABLE "copper_pour_region" (
   PRIMARY KEY ("id")
 );
 
-CREATE INDEX "idx_copper_region_geom" ON "copper_pour_region" ("geometry_id", "seq_no");
+CREATE UNIQUE INDEX "idx_copper_region_geom" ON "copper_pour_region" ("geometry_id", "seq_no");
 
 -- [Tables] Added table: copper_pour_segment
 -- 铜皮轮廓段(copper_pour_segment)。
@@ -353,18 +345,15 @@ CREATE TABLE "copper_pour_segment" (
   "y1" INTEGER NOT NULL DEFAULT 0,
   "x2" INTEGER NOT NULL DEFAULT 0,
   "y2" INTEGER NOT NULL DEFAULT 0,
-  "cx" INTEGER NOT NULL DEFAULT 0,
-  "cy" INTEGER NOT NULL DEFAULT 0,
-  "radius" INTEGER NOT NULL DEFAULT 0,
-  "radius_y" INTEGER NOT NULL DEFAULT 0,
-  "start_angle_deg" REAL NOT NULL DEFAULT 0.0,
-  "sweep_angle_deg" REAL NOT NULL DEFAULT 0.0,
-  "clockwise" INTEGER NOT NULL DEFAULT 0,
-  "extra_json" TEXT NOT NULL DEFAULT '',
+  "cx" INTEGER DEFAULT NULL,
+  "cy" INTEGER DEFAULT NULL,
+  "radius" INTEGER DEFAULT NULL,
+  "sweep_angle_deg" REAL DEFAULT NULL,
+  "extra_json" TEXT DEFAULT NULL,
   PRIMARY KEY ("id")
 );
 
-CREATE INDEX "idx_copper_segment_contour" ON "copper_pour_segment" ("contour_id", "seq_no");
+CREATE UNIQUE INDEX "idx_copper_segment_contour" ON "copper_pour_segment" ("contour_id", "seq_no");
 
 -- [Tables] Added table: definitions
 -- 通用定义表, 用于统一存储 PCB 设计中各类\"可复用定义/模板\"——它是系统中所有\"定义型实体\"的公共容器。与 objects 表存储\"实例\"不同，definitions 表存储的是\"模板/蓝图\"，被 objects.definition_id 引用。
@@ -469,6 +458,9 @@ CREATE TABLE "drill_geometry" (
   "diameter_mm" INTEGER NOT NULL DEFAULT 0,
   "slot_width_mm" INTEGER NOT NULL DEFAULT 0,
   "slot_height_mm" INTEGER NOT NULL DEFAULT 0,
+  "positive_tolerance" INTEGER NOT NULL DEFAULT 0,
+  "negative_rolerance" INTEGER NOT NULL DEFAULT 0,
+  "tool_size" INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY ("id")
 );
 
@@ -518,6 +510,7 @@ CREATE TABLE "graphic_label" (
   "box_width_mm" INTEGER NOT NULL DEFAULT 0,
   "box_height_mm" INTEGER NOT NULL DEFAULT 0,
   "is_mult_line" INTEGER NOT NULL DEFAULT 0,
+  "is_locked" INTEGER NOT NULL DEFAULT 0,
   "properties_json" TEXT DEFAULT '',
   PRIMARY KEY ("id")
 );
@@ -555,6 +548,7 @@ CREATE TABLE "graphic_path" (
   "dash_style" TEXT NOT NULL DEFAULT '',
   "corner_usage" TEXT NOT NULL DEFAULT '',
   "is_closed" INTEGER NOT NULL DEFAULT 0,
+  "is_locked" INTEGER NOT NULL DEFAULT 0,
   "raw_geom_json" TEXT NOT NULL DEFAULT '',
   PRIMARY KEY ("id")
 );
@@ -802,6 +796,7 @@ CREATE TABLE "padstack_def" (
   "object_type" INTEGER NOT NULL DEFAULT 0,
   "usage_raw" TEXT NOT NULL DEFAULT '',
   "drill_type" INTEGER NOT NULL DEFAULT 0,
+  "plating" INTEGER NOT NULL DEFAULT 0,
   "drill_layer_name" TEXT NOT NULL DEFAULT '',
   "layer_from_id" INTEGER NOT NULL DEFAULT -1,
   "layer_to_id" INTEGER NOT NULL DEFAULT -1,
@@ -978,6 +973,7 @@ CREATE TABLE "trace_segment" (
   "radius_mm" INTEGER NOT NULL DEFAULT 0,
   "clockwise" INTEGER NOT NULL DEFAULT 0,
   "raw_geom_json" TEXT NOT NULL DEFAULT '',
+  "analytic_arc" BLOB DEFAULT NULL,
   PRIMARY KEY ("id")
 );
 
@@ -1246,4 +1242,14 @@ CREATE TABLE "backdrill_operation" (
 
 CREATE UNIQUE INDEX "uq_backdrill_operation_target_hole_pair" ON "backdrill_operation" ("target_kind", "target_id", "source_drill_geometry_id", "from_layer_id", "to_layer_id");
 CREATE INDEX "idx_backdrill_operation_layer_pair_diameter" ON "backdrill_operation" ("from_layer_id", "to_layer_id", "backdrill_diameter");
+
+-- [Tables] Added table: component_group
+-- 器件分组
+CREATE TABLE "component_group" (
+  "id" INTEGER NOT NULL DEFAULT 0,
+  "name" TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY ("id")
+);
+
+CREATE INDEX "UX_component_group_name" ON "component_group" ("name");
 
