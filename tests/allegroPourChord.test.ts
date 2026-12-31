@@ -3,6 +3,11 @@ import test from "node:test";
 import { AllegroUnits } from "../src/allegro/units";
 import { renderGraphicPaths } from "../src/export/gerbvGraphicPaths";
 import { writeGfx } from "../src/allegro/write/gfx";
+import { readBoundaryRing } from "../src/allegro/ring16";
+import { etchCircle } from "../src/allegro/polyScan";
+import { renderGerbvCopperPours } from "../src/export/gerbvCopperPours";
+import { GERBER_EXPORT_PROFILES } from "../src/export/gerberExportProfile";
+import type { GerbvSession } from "../src/export/gerbvSession";
 import { writePours } from "../src/allegro/write/pours";
 import type { WriteCtx } from "../src/allegro/write/context";
 
@@ -163,5 +168,72 @@ test("BOARD_GEOMETRY 正式笔宽低于 0.01 mm 时仍按工程记录描边",()=
       altiumNegPlaneIds:new Set(),pins:{owners:new Map()}} as unknown as Parameters<typeof renderGraphicPaths>[0]);
     assert.ok(widths.length>=2);
     assert.ok(widths.every(v=>v===0.00254));
+  }
+});
+
+// 从单一源环分别生成 BASE 和 ACTUAL。两次入库不应变成两次曝光。
+test("单弧实铜以有向整圆段往返，四条独立弧和有笔宽的弧保留分段", () => {
+  const units = new AllegroUnits(3,1000);
+  for (const clockwise of [false,true]) {
+    let id = 0;
+    const rows: Record<string,Record<string,string>[]> = {};
+    const edit = {
+      nextId: () => String(++id), addNode: () => String(++id),
+      table: (name:string) => ({add:(row:Record<string,string>) => (rows[name] ??= []).push(row)}),
+    };
+    // 从正 Y 轴起笔，检查工程整圆的规范起点在正 X 轴上。
+    const circle = (width:number) => etchCircle({next:7, parent:7, fileOff:0, isArc:true, exactRadius:true,
+      sx:2000, sy:4000, ex:2000, ey:4000, centerX:2000, centerY:1000, radiusMm:3, width, clockwise},7,units)!;
+    const full = circle(0);
+    const independent = full.map(({singleCircle,...rest}) => rest);
+    const partial = circle(0);
+    partial[2]!.singleCircle = false;
+    const pours = [full, independent, circle(20), partial].map(pts=>({pts,holes:[],layerIndex:0,netName:""}));
+    const src = {units,pours,outlines:[],filmOutlines:[]};
+    writePours({edit,src,copper:2,stats:{notes:[]}} as unknown as WriteCtx);
+    const groups = rows.copper_pour_contour!.map(c=>rows.copper_pour_segment!.filter(s=>s.contour_id===c.id));
+    assert.deepEqual(groups.map(g=>g.map(s=>s.segment_type).join("")),["3","3","2222","2222","2222","2222","2222","2222"]);
+    for (const [r] of groups.slice(0,2)) {
+      assert.deepEqual([r.x1,r.y1,r.x2,r.y2,r.cx,r.cy,r.radius,r.sweep_angle_deg].map(Number),
+        [5000000,1000000,5000000,1000000,2000000,1000000,3000000,clockwise?-360:360]);
+    }
+
+    // 走正式铜段读取入口。图形表的椭圆采样不能把整周铜弧展开成一串直线。
+    const calls: object[][] = [];
+    const img = {appendRegionLpc(cmds:object[]){calls.push(cmds);}};
+    const context = {
+      proj:{rows:(name:string)=>rows[name]??[]}, copperLids:[Number(rows.copper_pour![0]!.layer_id)],
+      planeLayerIds:new Set(),planeNegLayerIds:new Set(),altiumNegPlaneIds:new Set(),viaSuppressLayerIds:new Set(),
+      etchAfterPadsLayerIds:new Set(),netNameById:new Map(),altiumSplitIslandsByLid:new Map(),
+      exportProfile:GERBER_EXPORT_PROFILES.allegro,ensure:()=>img,tBench:process.hrtime.bigint(),
+    };
+    renderGerbvCopperPours(context as unknown as GerbvSession);
+    assert.deepEqual(calls.map(c=>c.length).sort(),[2,5,5,5]);
+    assert.deepEqual(calls.find(c=>c.length===2),[{t:"L",x:5,y:1},{t:"A",cx:2,cy:1,x:5,y:1,cw:clockwise}]);
+  }
+});
+
+// 单弧 BOUNDARY 经显式父链关联，方向和起点均取自编辑边界。
+test("16.x 与 17.2 圆形 BASE 只接纳回父且没有笔宽的单弧，永久孔和图形各走原路径", () => {
+  for (const shift of [0,4] as const) for (const cw of [false,true]) {
+    const units = new AllegroUnits(3,1000);
+    const data = Buffer.alloc(84);
+    const put = (at:number,n:number) => data.writeUInt32LE(n,at);
+    put(0,cw ? 0x40000001 : 1);
+    put(4,8); put(8,7); put(12,7);
+    put(24+shift,1000); put(32+shift,1000);
+    // ARC 半径 1000 的双精度高字在前。圆心和 Y 坐标为零。
+    put(56+shift,0x408f4000);
+    const read = (role:"outline"|"void",copper=true) =>
+      readBoundaryRing(data,units,new Map([[8,0]]),7,8,role,shift,copper);
+    const base = read("outline")!;
+    assert.equal(base.length,5);
+    assert.ok(base.slice(1).every(e=>e.singleCircle && e.clockwise===cw));
+    assert.ok(read("void")!.every(e=>!e.singleCircle));
+    assert.ok(read("outline",false)!.every(e=>!e.singleCircle));
+    put(20+shift,1);
+    assert.equal(read("outline"),undefined);
+    put(20+shift,0); put(8,0);
+    assert.equal(read("outline"),undefined);
   }
 });

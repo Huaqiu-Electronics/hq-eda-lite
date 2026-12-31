@@ -42,6 +42,7 @@ import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectParams } from "./textUtil.js";
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "./types.js";
+import { importPlanePullback } from "./planePullback.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
   alignAltiumFillCenters, alignAltiumPadCenters, altiumOriginQuant, altiumPlotMmFromAu,
@@ -532,6 +533,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   // 形状流保存原生圆弧，离散区域流提供已填充铜岛。
   const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
   const regions6 = cfb.stream("Regions6/Data");
+  importPlanePullback(board, boardProps, gridNm, tracksData, shapeRegions, regions6);
   const extPrimData = extPrimDataEarly;
   const regionMaskModes = parseExtendedMaskInfo(extPrimData, "Region");
   const fillMaskModes = parseExtendedMaskInfo(extPrimData, "Fill");

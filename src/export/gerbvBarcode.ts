@@ -1,5 +1,6 @@
 import { cellInt, cellNum, type ProjectTables } from "../../orm";
 import type { Row } from "../board/boardEdit";
+import { auToMmFromOrigin } from "../altium/util";
 import { code128Runs } from "../altium/write/barcode";
 import { mm } from "./gerbvCommon";
 
@@ -58,6 +59,21 @@ export function barcodeCaptions(proj: Pick<ProjectTables, "rows">) {
   return captions;
 }
 
+/** 码条按一维条码的整数 AU 投影。图纸偏移只在相对坐标制片后加回。 */
+export function barcodePlotter(proj: Pick<ProjectTables, "rows">, origin?: { x: number; y: number }) {
+  if (!origin) return;
+  const meta = new Map(proj.rows("project_meta").map(r => [r.key, r.value]));
+  if (Number(meta.get("gerber_grid_nm")) !== 254) return;
+  const sheet = (k: string) => Number(String(meta.get(k) ?? "").trim() || NaN);
+  const sx = sheet("altium_sheet_x_mm"), sy = sheet("altium_sheet_y_mm");
+  if (!Number.isFinite(sx) || !Number.isFinite(sy)) return;
+  return (x: number, y: number): [number, number] => [
+    auToMmFromOrigin(Math.round(x / 0.00000254), origin.x, sx, 254),
+    auToMmFromOrigin(Math.round(y / 0.00000254), origin.y, sy, 254),
+  ];
+}
+
+/** 通过子标签锚点还原局部留白。外框始终随条码父对象旋转。 */
 export function barcodeLayout(code: Row, label: Row, x: number, y: number) {
   const kind = cellInt(code, "barcodeType");
   if (kind !== 1 && kind !== 2) return;
@@ -67,10 +83,12 @@ export function barcodeLayout(code: Row, label: Row, x: number, y: number) {
   const span = mm(cellNum(label, "box_width_mm"));
   const content = String(code.content);
   const bars = cellNum(code, "codeHeightMm") > 0;
+  // 码高为零时只有注字。条形按当前内容重建，避免编辑后沿用旧码。
   const runs = !bars ? "" : kind === 1 ? code39Runs(content) : code128Runs(content);
   if (bars && !runs) throw Error("Invalid linear barcode content");
   return { x: u, y: v, options: {
     width: mm(cellNum(code, "areaWidthMm")), height: mm(cellNum(code, "areaHeightMm")),
+    // 先逆旋转到码体坐标，再撤销局部镜像，纵向边距不受镜像影响。
     left: ((x-u)*c + (y-v)*s) * (cellInt(code, "isMirrored") ? -1 : 1),
     bottom: (y-v)*c - (x-u)*s, inner: span,
     fixed: cellNum(label, "box_height_mm") > 0, code39: kind === 1, runs, reversed: !!cellInt(code, "isInverted"),

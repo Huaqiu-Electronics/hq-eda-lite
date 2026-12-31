@@ -38,7 +38,8 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
     return test === 90;
   };
   const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
-    if (fromKicad) {
+    // Allegro 的 PIN 会保留毫度级非正交角，普通 R/O 光圈不能表示该旋转。
+    if (fromKicad || exportProfile.vendor === "allegro") {
       if (!isExactCardinal(angleDeg)) return { flash: false, swap: false };
       return { flash: true, swap: isExactCardinal90(angleDeg) };
     }

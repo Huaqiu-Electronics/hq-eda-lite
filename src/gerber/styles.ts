@@ -1,6 +1,7 @@
 /**
  * 亮暗主题只切换查看器外壳和底色，光绘层始终使用 V5 原色。
  * 视口接管拖动和缩放，内部光绘图像不接受指针事件。
+ * 图层的堆叠顺序只在 films 内生效，放大后选中层也不会盖住工具栏与提示。
  * 窄屏将图层面板移到画布下方，各自独立滚动。
  */
 export const styles = `
@@ -24,6 +25,7 @@ main{min-height:0;flex:1;display:grid;grid-template-columns:minmax(0,1fr) 300px}
 #stage.dragging{cursor:grabbing}
 #stage.over{box-shadow:inset 0 0 0 3px var(--accent)}
 #films,#films img{position:absolute;pointer-events:none}
+#films{isolation:isolate}
 #empty{position:absolute;top:48%;left:50%;transform:translate(-50%,-50%);text-align:center;width:90%;cursor:auto}
 #empty svg{width:76px;color:var(--accent)}
 h1{font-size:22px;margin:14px 0 0}

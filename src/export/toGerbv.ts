@@ -10,7 +10,7 @@
 import { cellInt, type ProjectTables } from "../../orm";
 import { conductorLayers } from "../board/layerSpan";
 import { LayerType } from "../kicad/layers";
-import { barcodeCaptions, barcodeLayout } from "./gerbvBarcode";
+import { barcodeCaptions, barcodeLayout, barcodePlotter } from "./gerbvBarcode";
 import { altiumStrokeOrigin, createTextLayout, textProperties } from "./textLayout";
 import { solderPadFrame } from "./gerbvPhotoplot";
 import { isUnplacedOwned } from "../board/objectViews";
@@ -114,6 +114,8 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
   // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
   const labels = proj.rows("graphic_label");
   const captions = barcodeCaptions(proj);
+  const plot = captions.size && exportProfile.vendor === "altium"
+    ? barcodePlotter(proj, altiumStrokeOrigin(proj)) : undefined;
   const layout = createTextLayout(proj, labels, pins.owners, exportProfile);
   for (const row of labels) {
     const text = String(row.text || "");
@@ -152,7 +154,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     const code = parent && barcodeLayout(parent, row, xMm, yMm);
     if (code) {
       // 条码和注字在同一局部坐标中一次绘制，镜像与旋转只做一次。
-      textOpts.barcode = code.options;
+      textOpts.barcode = { ...code.options, plot };
       textOpts.boxWidth = 0;
       textOpts.boxHeight = 0;
       img.addText(code.x, code.y, text, textOpts);

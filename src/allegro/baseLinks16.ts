@@ -53,19 +53,27 @@ function members172(data: Buffer, arrays: ReadonlyMap<number,number>, table: num
                     shapes: ReadonlyMap<number,number>, nets: ReadonlyMap<number,string>) {
   if (table + 32 > data.length) return;
   const extra = isLayout25(u32(data,0)) ? 4 : 0;
-  const at = arrays.get(u32(data,table+28)) ?? -1;
-  if (at < 0 || at + extra + 428 > data.length || u32(data,at+8) !== u32(data,table+4) ||
-      u32(data,at+12) !== 0) return;
-  const capacity = u32(data,at+16), count = u32(data,at+20);
-  if (capacity > 100 || count > capacity) return;
-  const keys = new Set<number>();
-  for (let j=0; j<count; ++j) {
-    const k = u32(data,at+28+extra+4*j);
-    if (!k || (!shapes.has(k) && !nets.has(k))) continue;
-    if (keys.has(k) || (shapes.has(k) && nets.has(k))) return;
-    keys.add(k);
+  let page = u32(data,table+28), previous = u32(data,table+4);
+  const pages = new Set<number>(), keys = new Set<number>();
+  while (page) {
+    const at = arrays.get(page) ?? -1;
+    // 首个 PTR_ARRAY 回指 TABLE，续页回指上一页。页间按键连接，已用范围可以不满。
+    if (at < 0 || at+extra+428 > data.length || pages.has(page) || u32(data,at+8)!==previous) return;
+    const capacity = u32(data,at+16), count = u32(data,at+20);
+    if (capacity > 100 || count > capacity) return;
+    for (let j=0; j<count; ++j) {
+      const k = u32(data,at+28+extra+4*j);
+      // 版本索引和空槽可重复。物理岛与网络键则必须在整条链中唯一。
+      if (!k || (!shapes.has(k) && !nets.has(k))) continue;
+      if (keys.has(k) || (shapes.has(k) && nets.has(k))) return;
+      keys.add(k);
+    }
+    pages.add(page);
+    previous = page;
+    page = u32(data,at+12);
+    if (page && u32(data,0)!==0x140400) return;
   }
-  return keys;
+  return pages.size ? keys : undefined;
 }
 
 /** 17.2 ETCH 可通过 0x26 回指所属 TABLE。只有记录归属、尾键和表键均能核实才接受。

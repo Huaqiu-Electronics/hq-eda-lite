@@ -22,6 +22,24 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
   let closeEdge: AllegroPt | null = null;
   const head = ring[0]!;
   const tail = ring[last]!;
+  // 只还原未被切分的单弧 SHAPE。四条独立弧即使共圆也保留原始边界。
+  if (ring.length === 5 && tail.singleCircle && head.xMm === tail.xMm && head.yMm === tail.yMm &&
+      ring.slice(1).every(p => p.singleCircle && p.isArc && p.widthMm === 0 && p.clockwise === tail.clockwise &&
+        p.cxMm === tail.cxMm && p.cyMm === tail.cyMm && p.radiusMm === tail.radiusMm)) {
+    const cx = mmToStore(tail.cxMm), cy = mmToStore(tail.cyMm), radius = mmToStore(tail.radiusMm);
+    if (radius > 0) {
+      // 并集外环按最低点顺时针开始。起点用量化后的圆心和半径构造，避免重复舍入。
+      const bottom = tail.clockwise && tail.xMm===tail.cxMm && tail.yMm===tail.cyMm-tail.radiusMm;
+      const x = String(cx + (bottom ? 0 : radius)), y = String(cy - (bottom ? radius : 0));
+      ctx.edit.table("copper_pour_segment").add({
+        id: ctx.edit.nextId("copper_pour_segment", TableId.CopperPourSegment),
+        contour_id: contourId, seq_no: "0", segment_type: "3",
+        x1: x, y1: y, x2: x, y2: y, cx: String(cx), cy: String(cy), radius: String(radius),
+        sweep_angle_deg: tail.clockwise ? "-360" : "360",
+      });
+      return;
+    }
+  }
   if (Math.abs(head.xMm - tail.xMm) < kDupMm && Math.abs(head.yMm - tail.yMm) < kDupMm) {
     closeEdge = tail;
     last--;

@@ -39,6 +39,32 @@ export function textProperties(row: Row): Record<string, unknown> | null {
   }
 }
 
+/** 自由字的墨区和显式单行框均使用局部轴。旋转与镜像不会交换本地宽高。 */
+function faceGroups(labels: Row[], owners: Map<string, Row>) {
+  type Measurements = NonNullable<GerbvTextOptions["altiumFaceGroup"]>;
+  const groups = new Map<string, Measurements>();
+  const byLabel = new Map<Row, Measurements>();
+  for (const row of labels) {
+    if (row.font_type !== "truetype" || !row.font_family || row.text_baseline !== "bottom" ||
+        row.text_align !== "left" || cellInt(row, "is_bold") || cellInt(row, "is_italic") ||
+        cellInt(row, "is_inverted") || cellInt(row, "is_inverted_rect") || !row.text ||
+        /[\r\n\t]/.test(row.text) || row.text.trim() !== row.text || isUnplacedOwned(owners, String(row.id))) continue;
+    const au = (key: string) => Math.round(mm(cellNum(row, key)) / 0.00000254);
+    const size = au("font_size_mm");
+    if (!(size > 0)) continue;
+    const frame = au("box_width_mm") > 0 || au("box_height_mm") > 0;
+    const width = au(frame ? "box_width_mm" : "text_width_mm");
+    const height = au(frame ? "box_height_mm" : "text_height_mm");
+    // 同一字族的项目内嵌字面与系统字面分开，不能把留白框当作自由字宽。
+    const key = JSON.stringify([row.font_id, row.font_family]);
+    const group = groups.get(key) ?? [];
+    if (width > 0 && height > 0) group.push({ text: row.text, size, width, height, frame });
+    groups.set(key, group);
+    byLabel.set(row, group);
+  }
+  return byLabel;
+}
+
 /** 同一批行只计算一次字面分组，保持对象键与 SQLite 读取的行一致。 */
 function inkGroups(labels: Row[], owners: Map<string, Row>, strokeOrigin?: { x: number; y: number }) {
   const groups = new Map<string, InkGroup>();
@@ -288,6 +314,7 @@ export function createTextLayout(
 ) {
   const strokeOrigin = exportProfile.vendor === "altium" ? altiumStrokeOrigin(proj) : undefined;
   const byLabel = inkGroups(labels, owners, strokeOrigin);
+  const byFace = strokeOrigin && faceGroups(labels, owners);
   const faces = new Map<string, ReturnType<typeof resolveFace>>();
   return (row: Row, props: Record<string, unknown> | null, clear = false) => {
     const { textOpts, xMm, yMm, text, mirrored, isAltiumLabel, isKicadLabel, wantTtf, hasTextBox, multiline,
@@ -310,6 +337,8 @@ export function createTextLayout(
       Object.assign(textOpts, face.options);
       if (isAltiumLabel) {
         textOpts.layout = "altium";
+        // 仅原字面可以校验保存的尺寸，替代字体不能提供设备标尺。
+        if (!substituted) textOpts.altiumFaceGroup = byFace?.get(row);
         if (strokeOrigin && !hasTextBox && !multiline && !textOpts.inverted && !textOpts.invertedRect) {
           textOpts.altiumStrokeOriginAu = strokeOrigin;
         }

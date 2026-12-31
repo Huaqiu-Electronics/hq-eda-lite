@@ -79,6 +79,8 @@ export function readBoundaryRing(data: Buffer, units: AllegroUnits, edges: Reado
     const e = points.pop()!, sign = e.clockwise ? -1 : 1;
     // 板框和热符号保留原有方向，永久孔使用与实际铜孔相同的整圆表示。
     if (role === "void") return voidCircle(e.cxMm, e.cyMm, e.radiusMm, e.widthMm);
+    // 零笔宽铜区 BOUNDARY 的整周方向独立于 ETCH。板框、热符号和工艺孔不取此标记。
+    if (role === "outline" && requireZeroWidth) e.singleCircle = true;
     let x = e.xMm - e.cxMm, y = e.yMm - e.cyMm;
     for (let i = 1; i < 4; i++) {
       [x, y] = [-sign * y, sign * x];

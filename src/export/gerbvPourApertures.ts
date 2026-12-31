@@ -120,6 +120,9 @@ export function planeFlashFromHole(
   { exportProfile, sampleOpts }: Pick<GerbvSession, "exportProfile" | "sampleOpts">,
 ): PourFlash | null {
   if (exportProfile.vendor === "allegro") {
+    // 两条显式有向半圆是区域的两条边。保留起笔点和扫角，不能把两条制片指令折成一次闪盘。
+    // 孔内判断仍使用解析圆。没有正式扫角的旧数据沿用闭环识别。
+    if (segs.length===2 && segs.every(e=>e.st===2 && Math.abs(e.sweepAngleDeg ?? 0)===180)) return null;
     return allegroRectHole(segs) ?? allegroCircleHole(segs);
   }
   if (segs.length < 3) return null;

@@ -208,6 +208,12 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
         (sub < 0xf9 && !!board.boardSubNames?.[sub]);
       if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
       if (kind === 7) return [0xfd07, 0xf807, 0xf707, 0xf007].includes(c) || !!board.manufacturingSubNames?.[sub];
+      // 16.6 原生组合片中的 KEEPIN 与 KEEPOUT 为系统子类。按成员逐项校验，
+      // ALL 与逐层成员可以共存，越界的物理层不能展开。
+      if (u32(data,0) === 0x131503) {
+        if ([0xfd0a,0xfb0b,0xfc0b,0xfd0b,0xfd0e].includes(c)) return true;
+        if (kind === 15 || kind === 19) return sub === 0xfd || sub < board.copperCount;
+      }
       if (kind === 9) return !!board.packageSubNames?.[sub];
       if (kind === 0x14) return sub === copperLayer;
       // DRC ERROR CLASS 与本层铜成员同片声明时一并出图。AL0192 内层因此才能带上 TITLE_BLOCK。

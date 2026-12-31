@@ -45,6 +45,8 @@ export interface AllegroSeg {
 
 /** Point i describes the edge that arrives at this point (FIG / pour rings). */
 export interface AllegroPt {
+  /** 仅标明从无笔宽单弧 SHAPE 展开的入弧，不写入工程属性。 */
+  singleCircle?: boolean;
   xMm: number;
   yMm: number;
   isArc: boolean;

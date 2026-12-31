@@ -57,3 +57,15 @@ test("排除折返、断口、零角、不同支撑圆和重复绕行",()=>{
     assert.equal(allegroCircleHole(edges),null);
   }
 });
+
+test("正式双半圆保留两个有向区域段，同时保持解析孔内判断",()=>{
+  for (const cw of [false,true]) {
+    // 有向扫角来自 copper_pour_segment，两个方向都要保留独立的半圆。
+    const arcs=ring(2,1905000,cw).map(e=>({...e,sweepAngleDeg:cw?-180:180}));
+    assert.equal(planeFlashFromHole(arcs,context),null);
+    assert.equal(allegroCircleHole(arcs)?.w,3.81);
+    // 同心同半径的原生整周 VOID 拆成三个 120° 计算段，仍应能生成闪盘。
+    const full=ring(3,1905000,cw).map(e=>({...e,sweepAngleDeg:cw?-120:120}));
+    assert.equal(planeFlashFromHole(full,context)?.w,3.81);
+  }
+});

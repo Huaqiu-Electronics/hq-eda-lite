@@ -12,7 +12,7 @@ import { parseAltiumTexts } from "../src/altium/textScan";
 import { AltiumFontType, emptyAltiumBoard, type AltiumPt, type AltiumText } from "../src/altium/types";
 import { auToMmTrack } from "../src/altium/util";
 import { barcodeAreas, code128Runs } from "../src/altium/write/barcode";
-import { code39Runs, barcodeCaptions } from "../src/export/gerbvBarcode";
+import { code39Runs, barcodeCaptions, barcodeLayout } from "../src/export/gerbvBarcode";
 import { pasteIslands } from "../src/altium/write/graphicAreas";
 import { pasteAreaGap } from "../src/altium/write/pads";
 
@@ -212,4 +212,13 @@ test("captioned codes round-trip as a barcode with one child label and no geomet
   assert.ok(!code.paramsJson);
   assert.deepEqual([child.origin_x_mm, child.origin_y_mm], ["9900000", "19800000"]);
   assert.deepEqual([child.box_width_mm, child.box_height_mm], ["9600000", "5800000"]);
+  // 从重开的模型回到条码局部坐标，逆转 90 度和镜像后应恢复原边距。
+  const layout = barcodeLayout(code, child, 9.9, 19.8)!.options;
+  assert.ok(Math.abs(layout.left - 0.2) < 1e-12 && Math.abs(layout.bottom - 0.1) < 1e-12);
+  assert.equal(layout.runs, code39Runs("A2"));
+  // 修改码高只关掉条形，反白底板和文字仍有各自的尺寸。
+  const caption = barcodeLayout({...code, codeHeightMm: "0"}, child, 9.9, 19.8)!.options;
+  assert.equal(caption.runs, "");
+  assert.equal(caption.width, 10);
+  assert.equal(caption.reversed, true);
 });

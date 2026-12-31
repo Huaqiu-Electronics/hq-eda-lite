@@ -31,6 +31,7 @@ import { drawingExtents16, drawingExtents17 } from "./drawingExtents16.js";
 import { readOutlineText16 } from "./outlineText16.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
+import { unionContactRings } from "./contactRings.js";
 import { normalizeCoveredAllegroVoids } from "./coveredVoids.js";
 import { expandHatchStrokes16 } from "./hatchStrokes16.js";
 import { readStringTable } from "./strings.js";
@@ -379,6 +380,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   resolveInternalPads172(data,objectStart,board,internal);
   if (explicitPins && technical.topSolderPad)
     resolveTopSolderPad(board, plot.logPresent ? plot.solderPadStacks : undefined);
+  // 实例级保盘与热桥需要两端原始键，完成连接解析才能归并。
+  if (magic===0x140400) unionContactRings(data,objectStart,board);
   if (native16) {
     normalizeNestedFaces(board);
     expandHatchStrokes16(data, objectStart, board);

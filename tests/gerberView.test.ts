@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { spawnSync } from "node:child_process";
 import test, { type TestContext } from "node:test";
 import JSZip from "jszip";
@@ -107,6 +108,56 @@ test("KiCad 项目版本 D2、溢出圆心和单行 G05 钻铣切换", async () 
   assert.match(holes.svg, /M 1000 2000 4000 2000/);
 });
 
+test("AD 圆弧区域后省略 G01 的直线不丢失，后续 I/J 仍按原方向插补", async t => {
+  const file = path.join(temp(t), "inner.G4");
+  for (const [mode, flag] of [["G02", 0], ["G03", 1]] as const) {
+    // G37 后直接换笔，直线分别省略圆心和显式写零。最后一段只给圆心与终点。
+    fs.writeFileSync(file, "%FSLAX24Y24*%%MOMM*%%ADD10C,0.2*%G75*" +
+      "G36*X20000Y10000D02*" + mode + "I-10000J0D01*D02*G37*D10*" +
+      "X30000Y0D02*Y40000D01*X50000I0J0D01*X70000I10000D01*M02*");
+    const { html } = await packGerberHtml(file);
+    const [film] = JSON.parse(html.toString().match(/id="data">(.+?)<\/script>/)![1]).layers;
+    assert.doesNotMatch(film.svg, /A 0 0 /);
+    assert.ok(film.svg.includes("M 3000 0 3000 4000 5000 4000 A 1000 1000 0 0 " + flag + " 7000 4000"));
+    assert.ok(Math.abs(film.h - (flag ? 4.2 : 5.2)) < 1e-8);
+  }
+});
+
+test("AD0165 首个 D02 缺省一轴时仅按唯一可解的直角弧还原起点", async () => {
+  const head = "%FSLAX25Y25*%%MOIN*%%ADD44C,0.00025*%D44*G75*";
+  const draw = async (body: string) => (await plotGerber(await openFilms([
+    { name: "corner.GKO", read: async () => Buffer.from(head + body + "M02*") },
+  ]))).layers[0];
+  // 源板左下圆角约 3 mm，若从 X=0 起笔就会横穿整板。
+  const arc = "Y-83153D02*G03*X-328189Y-94964I11811J0D01*";
+  const left = await draw(arc);
+  assert.match(left.svg, /M -3400 -831\.53 A 118\.11 118\.11 0 0 1 -3281\.89 -949\.64/);
+  assert.match(left.notes.join(""), /省略 X/);
+  const bottom = await draw("X-83153D02*G02*X-94964Y-328189I0J11811D01*");
+  assert.match(bottom.svg, /M -831\.53 -3400 A 118\.11 118\.11 0 0 0 -949\.64 -3281\.89/);
+  assert.match(bottom.notes.join(""), /省略 Y/);
+  // 继承上一次坐标、显式 X、合法的零起点及不满足直角条件的情况都不触发推断。
+  for (const body of ["X-340000Y0D02*" + arc, "X-340000" + arc,
+    "Y10000D02*G03X10000Y0I10000J0D01*", arc.replace("-94964", "-94963")]) {
+    assert.doesNotMatch((await draw(body)).notes.join(""), /还原起点/);
+  }
+});
+
+test("AD0960 接近整周的丝印弧使用原始圆心，保留非重合终点", async () => {
+  for (const [mode, flag, sign, j] of [["G03", 1, "", "-8548"], ["G02", 0, "-", "8548"]] as const) {
+    const data = "%FSLAX25Y25*%%MOIN*%%ADD13C,0.006*%D13*G75*" +
+      "X60081Y" + sign + "210284D02*" + mode + "X60098Y" + sign + "210293I4880J" + j + "D01*M02*";
+    const [film] = (await plotGerber(await openFilms([
+      { name: "silk.GTO", read: async () => Buffer.from(data) },
+    ]))).layers;
+    // I/J 给出的圆心是 (649.61, ±2017.36)。短弦的两个末位误差不能放大成圆心偏移。
+    const arc = "98.429012 98.429012 0 0 " + flag + " ";
+    assert.ok(film.svg.includes("M 600.81 " + sign + "2102.84 A " + arc + "564.13 " + sign + "1968.56 " +
+      arc + "698.41 " + sign + "1931.88 " + arc + "735.09 " + sign + "2066.16 " +
+      arc + "600.98 " + sign + "2102.93"));
+  }
+});
+
 test("AD 板框的半圆按两端点确定直径，保留整圆与普通弧", async () => {
   // 2.5 英寸格式不能精确表示半个末位，半径向上取整后 SVG 会把圆心推离弦中点。
   const input = [
@@ -117,8 +168,159 @@ test("AD 板框的半圆按两端点确定直径，保留整圆与普通弧", as
   ].join("\n");
   const [film] = (await plotGerber(await openFilms([{ name: "board.GKO", read: async () => Buffer.from(input) }]))).layers;
   assert.match(film.svg, /59\.055 59\.055 0 0 1 4887\.34 3175\.31/);
-  assert.match(film.svg, /10 10 0 0 0 20 0 10 10 0 0 0 0 0/);
+  // 即使对径点都能精确表示，缩放后也不应由两段半圆重新推算圆心。
+  assert.match(film.svg, /M 0 0 A 10 10 0 0 0 10 10 10 10 0 0 0 20 0 10 10 0 0 0 10 -10 10 10 0 0 0 0 0/);
   assert.match(film.svg, /20 20 0 0 1 20 20/);
+});
+
+test("单精度弦长缩短时，半圆仍经过指定方向的弧中点", async () => {
+  const head = "%FSLAX25Y25*%%MOIN*%%ADD10C,0.00050*%D10*G75*";
+  // 两端写入 SVG 后相距 84.66，转为单精度会比直径小约 0.00009。
+  assert.ok(Math.fround(2735.39) - Math.fround(2650.73) < 2 * Math.fround(42.33));
+  for (const [mode, flag, y] of [["G03", 1, "1174.63"], ["G02", 0, "1259.29"]] as const) {
+    const body = "X265073Y121696D02*" + mode + "*X273539Y121696I4233J0D01*M02*";
+    const [layer] = (await plotGerber(await openFilms([
+      { name: "ring.gbr", read: async () => Buffer.from(head + body) },
+    ]))).layers;
+    // 两段仍共用同一笔画，弧中点只有一个，终点和原始半径保持不变。
+    const arc = "42.33 42.33 0 0 " + flag + " ";
+    assert.ok(layer.svg.includes("A " + arc + "2693.06 " + y + " " + arc + "2735.39 1216.96"));
+  }
+});
+
+test("AD 小整圆在单精度直径缩短时保留四个极值和闭合点", async t => {
+  const file = path.join(temp(t), "circle.GM6");
+  const head = "%FSLAX25Y25*%%MOIN*%%ADD12C,0.00591*%%ADD13C,0.00394*%G75*";
+  // 转换器原本会把同端点整圆写成一对半圆，浏览器读取后的直径小于两倍半径。
+  assert.ok(Math.fround(513.66) - Math.fround(507.76) < 2 * Math.fround(2.95));
+  for (const [mode, flag, first, last] of [
+    ["G03", 1, "2237.83", "2231.93"], ["G02", 0, "2231.93", "2237.83"],
+  ] as const) {
+    const body = "X51366Y223488D02*" + mode + "I-295J0D01*M02*";
+    fs.writeFileSync(file, head + "D12*" + body);
+    const { html } = await packGerberHtml(file);
+    const [disk] = JSON.parse(html.toString().match(/id="data">(.+?)<\/script>/)![1]).layers;
+    assert.ok(Math.abs(disk.w - 0.299974) < 1e-9 && Math.abs(disk.h - disk.w) < 1e-9);
+    assert.match(disk.svg, /<circle cx="510\.71" cy="2234\.88" r="5\.905"\/>/);
+    // 只换成较窄的圆笔，真实内径必须保留。不能将所有同端点插补都变为实心圆。
+    fs.writeFileSync(file, head + "D13*" + body);
+    const [ring] = (await plotGerber(await openGerberPath(file))).layers;
+    const a = "2.95 2.95 0 0 " + flag + " ";
+    assert.ok(ring.svg.includes("M 513.66 2234.88 A " + a + "510.71 " + first + " " +
+      a + "507.76 2234.88 " + a + "510.71 " + last + " " + a + "513.66 2234.88"));
+    assert.match(ring.svg, /stroke-width="3\.94"/);
+  }
+});
+
+test("宽笔整圆遵守 IPNEG 和后续局部清除曝光", async t => {
+  const head = "%FSLAX24Y24*%%MOMM*%%ADD10C,2*%%ADD11C,1*%";
+  const circle = "D10*G75*X10000Y0D02*G03I-10000J0D01*";
+  // 笔宽恰等于中心线直径。整层负片清除整个圆盘，局部清除只去掉中心的小孔。
+  for (const negative of [true, false]) {
+    const data = head + (negative ? "%IPNEG*%" : "") + circle +
+      (negative ? "" : "G01*%LPC*%D11*X0Y0D03*%LPD*%") + "M02*";
+    const [film] = (await plotGerber(await openFilms([
+      { name: "circle.gbr", read: async () => Buffer.from(data) },
+    ]))).layers;
+    assert.match(film.svg, negative ? /id="film-ipneg"/ : /id="film_clear-1"/);
+    const raster = spawnSync("rsvg-convert", ["-w", "400"], { input: film.svg });
+    if ((raster.error as NodeJS.ErrnoException)?.code === "ENOENT") return t.skip("未安装 rsvg-convert");
+    assert.equal(raster.status, 0, raster.stderr.toString());
+    const png = PNG.sync.read(raster.stdout);
+    const alpha = (x: number, y: number) => png.data[(y * png.width + x) * 4 + 3];
+    assert.deepEqual([alpha(200, 200), alpha(300, 200), alpha(20, 20)],
+      negative ? [0, 0, 255] : [0, 255, 0]);
+  }
+});
+
+test("AD 斜向半圆修正取整误差，超过半周的弧保留原来的圆心方向", async () => {
+  const head = "%FSLAX25Y25*%%MOIN*%%ADD10C,0.00394*%D10*G75*";
+  // 第一段的直径在 X 方向跨越 279 个末位，Y 方向跨越 278 个末位。
+  const disk = head + "X124667Y287163D02*G03X124388Y287441I-139J139D01*" +
+    "G01D02*G03X124667Y287163I139J-139D01*M02*";
+  const large = head + "X105856Y135489D02*G03X70671Y135486I-17593J120D01*M02*";
+  const [dot, arc] = (await plotGerber(await openFilms([
+    { name: "a.GM7", read: async () => Buffer.from(disk) },
+    { name: "b.GTO", read: async () => Buffer.from(large) },
+  ]))).layers;
+  const diameter = (Math.hypot(279, 278) + 394) * 0.000254;
+  assert.ok(Math.abs(dot.w - diameter) < 1e-8 && Math.abs(dot.h - diameter) < 1e-8);
+  // 由端点和 I/J 计算圆心到弦的垂距。SVG 的大弧标记与垂距必须同时保留。
+  const chord = Math.hypot(35185, 3);
+  const altitude = (35185 * 120 + 3 * 17593) / chord;
+  const radius = Number(arc.svg.match(/A ([\d.]+) [\d.]+ 0 1 1 706\.71 1354\.86/)?.[1]);
+  assert.ok(Math.abs(radius * 100 - Math.hypot(chord / 2, altitude)) < 0.00001);
+
+  // 阻焊开窗两端的半径差略大于两个末位。用圆心到弦的有符号距离检验近半圆的弧顶。
+  const mask = head + "X-6882Y59072D02*G03X6888Y59070I6886J-17D01*M02*";
+  const [opening] = (await plotGerber(await openFilms([
+    { name: "mask.GTS", read: async () => Buffer.from(mask) },
+  ]))).layers;
+  const r = Number(opening.svg.match(/A ([\d.]+) [\d.]+ 0 1 1 68\.88 590\.7/)?.[1]) * 100;
+  const half = Math.hypot(6885, 1);
+  assert.ok(Math.abs(Math.sqrt(r * r - half * half) - (6885 * 17 - 6886) / half) < 0.003);
+});
+
+test("离线 HTML 的斜向大弧和短弧只包含扫过的轴向极值", async t => {
+  const dir = temp(t);
+  const head = "%FSLAX24Y24*%%MOMM*%%ADD10C,0.1*%D10*G75*";
+  // 与 V5 arcBounds 共用半径 5 mm 的弧。大弧经过左、上、下三个极值，短弧只经过右端。
+  const cases = [
+    ["X30000Y40000D02*G03X30000Y-40000I-30000J-40000D01*", "1 1", [-5.05, -5.05, 8.1, 10.1]],
+    ["X30000Y-40000D02*G02X30000Y40000I-30000J40000D01*", "1 0", [-5.05, -5.05, 8.1, 10.1]],
+    ["X30000Y40000D02*G02X30000Y-40000I-30000J-40000D01*", "0 0", [2.95, -4.05, 2.1, 8.1]],
+  ] as const;
+  cases.forEach(([arc], i) => fs.writeFileSync(path.join(dir, i + ".gbr"), head + arc + "M02*"));
+  const { html } = await packGerberHtml(dir);
+  const { layers } = JSON.parse(html.toString().match(/id="data">(.+?)<\/script>/)![1]);
+  assert.equal(layers.length, cases.length);
+  // 同时检查图幅中的半笔宽与 SVG 大弧、方向标志，防止反向插补落在弦的另一侧。
+  for (const layer of layers) {
+    const [, flags, bounds] = cases[Number(path.parse(layer.name).name)];
+    assert.deepEqual([layer.x, layer.y, layer.w, layer.h], bounds);
+    assert.ok(layer.svg.includes("A 5000 5000 0 " + flags + " "));
+  }
+});
+
+test("远离原点的微小 G36 区域在离线 HTML 使用局部坐标，板上位置保持不变", async t => {
+  const file = path.join(temp(t), "tiny.gbr");
+  fs.writeFileSync(file, "%FSLAX46Y46*%%MOMM*%%ADD10C,0*%D10*G36*" +
+    "X27418431Y-205444945D02*X27418350D01*X27418430Y-205444929D01*X27418431Y-205444945D01*G37*M02*");
+  const { html } = await packGerberHtml(file);
+  const film = JSON.parse(html.toString().match(/id="data">(.+?)<\/script>/)![1]).layers[0];
+  assert.ok(Math.abs(film.x - 27.41835) < 1e-10 && Math.abs(film.y + 205.444945) < 1e-10);
+  assert.deepEqual([film.w, film.h], [0.000081, 0.000016]);
+  assert.match(film.svg, /viewBox="0 0 0\.081 0\.016"/);
+  // 顶点不再落到同一个单精度数上，保留实际三角形方向及高度。
+  assert.match(film.svg, /M 0\.081 0 0 0 0\.08 0\.016 0\.081 0/);
+});
+
+test("KiCad 两个半圆拼接的小圆环在离线 HTML 中保留中心孔与笔宽", async t => {
+  const input = path.join(temp(t), "ring.gbr");
+  // 与 V5 splitCircle 共用负坐标和两次独立起笔。中心线半径 0.381 mm，线宽 0.508 mm。
+  fs.writeFileSync(input, [
+    "%FSLAX46Y46*%%MOMM*%%ADD10C,0.508*%D10*G75*",
+    "X-21245600Y-24500000D02*G02X-22007600I-381000J0D01*",
+    "G01X-22007600Y-24500000D02*G02X-21245600I381000J0D01*M02*",
+  ].join(""));
+  const result = await packGerberHtml(input);
+  const doc = JSON.parse(result.html.toString().match(/id="data">(.+?)<\/script>/)![1]);
+  const ring = doc.layers[doc.active];
+  assert.deepEqual([ring.w, ring.h], [1.27, 1.27]);
+  assert.match(ring.svg, /stroke-width="508"/);
+  assert.equal(ring.svg.match(/381 381 0 0 0/g)?.length, 2);
+  // 按内外径的解析值检查整圈，边缘一像素留给抗锯齿。
+  const raster = spawnSync("rsvg-convert", ["-w", "1000"], { input: ring.svg });
+  if ((raster.error as NodeJS.ErrnoException)?.code === "ENOENT") return t.skip("未安装 rsvg-convert");
+  assert.equal(raster.status, 0, raster.stderr.toString());
+  const png = PNG.sync.read(raster.stdout);
+  let errors = 0;
+  for (let y = 0; y < 1000; y++) for (let x = 0; x < 1000; x++) {
+    const r2 = (x - 499.5) ** 2 + (y - 499.5) ** 2;
+    const ink = png.data[(y * png.width + x) * 4 + 3] >= 128;
+    if (ink ? r2 < 99 ** 2 || r2 > 501 ** 2 : r2 > 101 ** 2 && r2 < 499 ** 2) errors++;
+  }
+  assert.equal(errors, 0);
 });
 
 test("离线 HTML 保留 Allegro 同点连画的圆点与往返线，以及 AD 独立小整圆的直径", async t => {
@@ -143,6 +345,116 @@ test("离线 HTML 保留 Allegro 同点连画的圆点与往返线，以及 AD �
   assert.equal(raster.status, 0, raster.stderr.toString());
   const png = PNG.sync.read(raster.stdout);
   assert.deepEqual([50, 150, 250, 550].map(x => png.data[(50 * png.width + x) * 4 + 3]), [255, 0, 255, 255]);
+});
+
+test("Allegro 丝印用单独 D01 原地落笔，D02 换点不连线", async t => {
+  const file = path.join(temp(t), "assy.art");
+  fs.writeFileSync(file, "%FSLAX24Y24*%%MOMM*%%ADD10C,1*%D10*G01X0Y0D02*D01*D01*" +
+    "G01D02*D01*X20000D02*D01*M02*");
+  const { html } = await packGerberHtml(file);
+  const [dots] = JSON.parse(html.toString().match(/id="data">(.+?)<\/script>/)![1]).layers;
+  assert.deepEqual([dots.w, dots.h], [3, 1]);
+  // 与 GerberViewTest::repeatedPoint 使用相同的两处圆心和中间空白点。
+  const raster = spawnSync("rsvg-convert", ["-w", "300"], { input: dots.svg });
+  if ((raster.error as NodeJS.ErrnoException)?.code === "ENOENT") return t.skip("未安装 rsvg-convert");
+  assert.equal(raster.status, 0, raster.stderr.toString());
+  const png = PNG.sync.read(raster.stdout);
+  assert.deepEqual([50, 150, 250].map(x => png.data[(50 * png.width + x) * 4 + 3]), [255, 0, 255]);
+});
+
+test("离线 HTML 对回绕区域逐轮廓填充，独立曝光重叠后仍有铜", async t => {
+  const input = path.join(temp(t), "plane.art");
+  const start = "%FSLAX24Y24*%%MOMM*%%ADD10C,0.4*%D10*";
+  // 与 V5 regions 共用坐标。两个同向矩形在中间 2 mm 内回绕两次。
+  const twice = "G36*X0Y0D02*X40000D01*Y40000D01*X0D01*Y0D01*" +
+    "X20000D01*X60000D01*Y40000D01*X20000D01*Y0D01*X0D01*G37*";
+  const rect = "G36*X0Y0D02*X60000D01*Y40000D01*X0D01*Y0D01*G37*";
+  const reversed = "G36*X40000Y0D02*X60000Y0D01*X60000Y40000D01*X40000D01*" +
+    "Y0D01*X0D01*Y40000D01*X40000D01*Y0D01*G37*";
+  const clear = "%LPC*%X10000Y10000D03*";
+  for (const [body, expected] of [
+    [twice + clear, [255, 0, 255, 0]],
+    [rect + "%LPC*%" + twice, [0, 255, 0, 0]],
+    [reversed + rect + clear, [255, 255, 255, 0]],
+  ] as const) {
+    fs.writeFileSync(input, start + body + "M02*");
+    const result = await packGerberHtml(input);
+    const doc = JSON.parse(result.html.toString().match(/id="data">(.+?)<\/script>/)![1]);
+    const film = doc.layers[doc.active];
+    assert.deepEqual([film.w, film.h], [6, 4]);
+    assert.equal(previewSvg(film), film.svg);
+    const raster = spawnSync("rsvg-convert", ["-w", "600"], { input: film.svg });
+    if ((raster.error as NodeJS.ErrnoException)?.code === "ENOENT") return t.skip("未安装 rsvg-convert");
+    assert.equal(raster.status, 0, raster.stderr.toString());
+    const png = PNG.sync.read(raster.stdout);
+    // 横向检查左右单绕区和中心重叠区，最后检查局部清除孔中心。
+    const alpha = (x: number, y: number) => png.data[(y * png.width + x) * 4 + 3];
+    assert.deepEqual([alpha(100, 200), alpha(300, 200), alpha(500, 200), alpha(100, 300)], expected);
+  }
+});
+
+test("G36 真自交在预览和 HTML 中提示毫米交点，独立区域交叠不误报", async t => {
+  const dir = temp(t);
+  const selected = path.join(dir, "cross.art");
+  const start = "%FSLAX24Y24*%%MOMM*%%MIA1B0*OFA5B1*%";
+  // 与 V5 一致，源坐标 (2, 2) 经 X 镜像和偏移后在显示坐标 (3, 3)。
+  fs.writeFileSync(selected, start + "G36*X0Y0D02*X40000Y40000D01*X0D01*X40000Y0D01*X0D01*G37*M02*");
+  fs.writeFileSync(path.join(dir, "overlap.art"), start +
+    "G36*X0Y0D02*X40000D01*Y30000D01*X0D01*Y0D01*G37*" +
+    "G36*X10000Y10000D02*X50000D01*Y40000D01*X10000D01*Y10000D01*G37*M02*");
+  const preview = await plotGerber(await openGerberPath(selected));
+  const result = await packGerberHtml(selected);
+  const offline = JSON.parse(result.html.toString().match(/id="data">(.+?)<\/script>/)![1]);
+  for (const doc of [preview, offline]) {
+    assert.match(doc.layers[doc.active].notes[0], /G36 轮廓自交.*\(3\.0000, 3\.0000\) mm/);
+    assert.deepEqual(doc.layers[1 - doc.active].notes, []);
+    // 只作诊断，不在预览中拆掉或替换原始路径。
+    assert.match(doc.layers[doc.active].svg, /M 0 0 4000 4000 0 4000 4000 0 0 0/);
+  }
+});
+
+test("KiCad 铜层尖点不会把真实的交点提示挤掉", async () => {
+  const tip = "%FSLAX46Y46*%%MOMM*%G36*X115988546Y-95490589D02*G01*X116036775Y-95541144D01*" +
+    "X116523418Y-95821936D01*X116024270Y-95533929D01*X115983317Y-95488470D01*" +
+    "X115974747Y-95448179D01*X115974747Y-95433740D01*X115988546Y-95490589D01*G37*";
+  // 两条相邻斜边几乎完全折返，后面的独立区域才有内部交点。
+  const cross = "G36*X0Y0D02*X4000000Y4000000D01*X0D01*X4000000Y0D01*X0D01*G37*";
+  const [a, b] = (await plotGerber(await openFilms([
+    { name: "a.gbr", read: async () => Buffer.from(tip + "M02*") },
+    { name: "b.gbr", read: async () => Buffer.from(tip + cross + "M02*") },
+  ]))).layers;
+  assert.deepEqual(a.notes, []);
+  assert.match(b.notes[0], /自交.*\(2\.0000, 2\.0000\)/);
+});
+
+test("KiCad 单孔钻孔层按实际孔径输出整圆", async () => {
+  for (const diameter of [1.1, 2.083]) {
+    const data = "M48\nMETRIC\nT1C" + diameter + "\n%\nT1\nX203.43Y-78.48\nM30\n";
+    const [film] = (await plotGerber(await openFilms([{ name: "npth.drl", read: async () => Buffer.from(data) }]))).layers;
+    assert.ok(film.drill && Math.abs(film.w - diameter) < 1e-9 && Math.abs(film.h - diameter) < 1e-9);
+    // 钻孔使用 SVG 圆，放大后不能退化为固定边数的多边形。
+    assert.equal(Number(film.svg.match(/<circle [^>]*r="([^"]+)"/)![1]), diameter * 500);
+  }
+});
+
+test("同极性的连续重复区域只着色一次，保留相邻尖角和清除后的再次曝光", async () => {
+  const head = "%FSLAX24Y24*%%MOMM*%%ADD10C,0.4*%D10*";
+  const tip = "G36*X0Y0D02*X60000D01*X30000Y40000D01*X0Y0D01*G37*";
+  const draw = async (body: string, ip = "") => {
+    const [film] = (await plotGerber(await openFilms([
+      { name: "tip.art", read: async () => Buffer.from(ip + head + body + "M02*") },
+    ]))).layers;
+    return film.svg.match(/<path d="[^"]+"\/>/g) ?? [];
+  };
+  // 只移动一个文件末位的顶点仍是另一条边。独立曝光不能合并为一条奇偶填充路径。
+  const single = await draw(tip);
+  assert.equal(single.length, 1);
+  assert.deepEqual(await draw(tip.repeat(3)), single);
+  assert.deepEqual(await draw(tip.repeat(2), "%IPNEG*%"), single);
+  assert.equal((await draw(tip + tip.replace("Y40000", "Y40001"))).length, 2);
+  // 同一蒙版内的重复清除也只绘制一次。穿过蒙版后，原来的暗区需要重新曝光。
+  assert.deepEqual(await draw(tip + "%LPC*%" + tip.repeat(2)), [...single, ...single]);
+  assert.deepEqual(await draw(tip + "%LPC*%X30000Y10000D03*%LPD*%" + tip), [...single, ...single]);
 });
 
 test("光圈宏只在自身范围内清除，重复闪光保留已有焊盘和再次曝光", async t => {
@@ -197,6 +509,64 @@ test("纯线板框缩小时保留一像素，毫米、英寸和曝光遮罩的�
   assert.equal(previewSvg(cleared), cleared.svg);
 });
 
+test("极窄机械层适应窗口时图像短边至少一像素，横竖线的毫米中心重合", async t => {
+  const dir = temp(t);
+  const start = "%FSLAX25Y25*%%MOIN*%%ADD14C,0.00394*%D14*";
+  // 两条线长 4.83001 英寸。在 580 px 的可绘区内，笔宽只占 0.416 px。
+  fs.writeFileSync(path.join(dir, "v.gbr"), start + "X0Y-241500D02*Y241501D01*M02*");
+  fs.writeFileSync(path.join(dir, "h.gbr"), start + "X-241500Y0D02*X241501D01*M02*");
+  const { html } = await packGerberHtml(dir);
+  const page = html.toString();
+  // 执行实际离线脚本。仅模拟页面节点，布局、图层选择和缩放由查看器自行计算。
+  const node = () => ({
+    style: {}, classList: { toggle() {} }, setAttribute() {}, append() {}, scrollIntoView() {},
+    addEventListener() {}, querySelector: () => ({}), replaceChildren() {},
+  });
+  const elements = new Map<string, ReturnType<typeof node>>();
+  function get(id: string) {
+    if (!elements.has(id)) elements.set(id, node());
+    return elements.get(id)!;
+  }
+  Object.assign(get("data"), { textContent: page.match(/id="data">(.+?)<\/script>/)![1] });
+  Object.assign(get("stage"), { clientWidth: 580, clientHeight: 635 });
+  Object.assign(get("zoom"), { offsetTop: 580 });
+  const images: Record<string, string>[] = [];
+  vm.runInNewContext(page.match(/<script>([\s\S]+?)<\/script>/)![1], {
+    document: { documentElement: { lang: "zh" }, getElementById: (id: string) => id === "online" ? null : get(id),
+      createElement: node }, window: { addEventListener() {} }, Blob, URL: { createObjectURL: () => "blob:film" },
+    Image: class { style = {}; constructor() { images.push(this.style); } },
+  });
+  assert.equal(images.length, 2);
+  for (const style of images) {
+    const w = parseFloat(style.width), h = parseFloat(style.height);
+    assert.equal(Math.min(w, h), 1);
+    assert.ok(Math.abs(Math.max(w, h) - 510.4) < 0.01);
+    // 奇数末位的端点令线中心偏离原点不到千分之一像素。
+    assert.ok(Math.abs(parseFloat(style.left) + w / 2 - 290) < 0.001);
+    assert.ok(Math.abs(parseFloat(style.top) + h / 2 - 290) < 0.001);
+  }
+});
+
+test("G36 原地直线不扩大图幅或关闭细线显示，保留模态 D01 和同端点圆弧", async t => {
+  const file = path.join(temp(t), "thin.gbr");
+  const embedded = (html: Buffer) => JSON.parse(html.toString().match(/id="data">(.+?)<\/script>/)![1]);
+  const start = "%FSLAX46Y46*%%MOMM*%%ADD10C,0.002*%D10*G75*G01*";
+  // 机械层可能用连续 D01 重复同一点。显式重复单轴或双轴也没有填充面积。
+  const empty = "G36*X200000000Y50000000D02*D01*D01*X200000000D01*Y50000000D01*D02*G37*";
+  fs.writeFileSync(file, start + empty + "X0Y0D02*X100000000D01*M02*");
+  const [line] = embedded((await packGerberHtml(file)).html).layers;
+  assert.ok(Math.abs(line.w - 100.002) < 1e-7 && Math.abs(line.h - 0.002) < 1e-7);
+  assert.match(previewSvg(line), /non-scaling-stroke/);
+  assert.equal(line.svg.match(/<path /g)?.length, 1);
+  // 原地切换成 D01 后省略操作码的移动仍是填充边。只有 I/J 的圆弧也必须保留。
+  fs.writeFileSync(file, start + "G36*X0Y0D02*D01*X2000000*Y2000000*X0Y0*G37*" +
+    "G36*X4000000Y0D02*G03I1000000J0D01*G37*M02*");
+  const [filled] = embedded((await packGerberHtml(file)).html).layers;
+  assert.equal(filled.svg.match(/<path /g)?.length, 2);
+  assert.match(filled.svg, / A /);
+  assert.equal(previewSvg(filled), filled.svg);
+});
+
 test("V5 默认 3.5 钻孔格式保留完整精度并按 G91 累加", async () => {
   const src = [
     "G92", "M48", "METRIC", "FMAT,2", "T01C0.80000", "DETECT,ON", "ATC,ON", "%", "G91", "T01",
@@ -219,6 +589,31 @@ test("零宽辅助图元不扩张图幅，增量直线的 LPC 遮罩具有二维
   assert.deepEqual([film.x, film.y, film.w, film.h], [1.5, -1, 11, 2]);
   // LPC 只作用于此前的 1 mm 走线，即使清除圆直径为 2 mm。
   assert.match(film.svg, /<mask id="film_clear-1"[^>]*maskUnits="userSpaceOnUse"[^>]+height="1000"/);
+});
+
+test("多次 LPC 不应反复削弱未被清除的外边缘", async t => {
+  const pad = "%FSLAX46Y46*%%MOMM*%%ADD10R,2X2*%%ADD11C,0.25*%D10*X1000000Y1000000D03*";
+  // 交替挖孔和闪光，边缘始终不接触清除区域。图幅和定位不随蒙版白底扩展。
+  const pass = "%LPC*%D11*X1000000Y1000000D03*%LPD*%X1500000Y1000000D03*";
+  const [film] = (await plotGerber(await openFilms([
+    { name: "edge.gto", read: async () => Buffer.from(pad + pass.repeat(12) + "M02*") },
+  ]))).layers;
+  assert.deepEqual([film.x, film.y, film.w, film.h], [0, 0, 2, 2]);
+  const masks = [...film.svg.matchAll(/<mask [^>]*x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"><g><rect ([^>]+)>/g)];
+  assert.equal(masks.length, 12);
+  for (const [, x, y, w, h, rect] of masks) {
+    assert.ok(+x < 0 && +y < 0 && +x + +w > 2000 && +y + +h > 2000);
+    assert.ok(rect.startsWith('x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '"'));
+  }
+  // 左边缘落在像素内部 1/4 处，透明度应保留约 75%，中心仍需镂空。
+  const svg = film.svg.replace('viewBox="0 0 2000 2000"', 'viewBox="-2.5 0 2000 2000"');
+  const raster = spawnSync("rsvg-convert", ["-w", "200"], { input: svg });
+  if ((raster.error as NodeJS.ErrnoException)?.code === "ENOENT") return t.skip("未安装 rsvg-convert");
+  assert.equal(raster.status, 0, raster.stderr.toString());
+  const png = PNG.sync.read(raster.stdout);
+  const alpha = (x: number) => png.data[(100 * png.width + x) * 4 + 3];
+  assert.ok(alpha(0) > 170 && alpha(0) < 210);
+  assert.equal(alpha(100), 0);
 });
 
 test("Gerber ZIP 按相对路径分层，离线 HTML 安全嵌入标题和图层", async t => {

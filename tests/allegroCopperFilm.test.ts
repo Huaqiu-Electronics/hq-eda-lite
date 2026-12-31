@@ -204,3 +204,25 @@ test("不同铜片的板框按各自制片笔宽展开，保留显式宽度、�
   resolveOutlinePens(board, read(b));
   assert.deepEqual(board.gfx.map(p => [p.layerIndex, p.widthMm]), [[0, 0.75], [0, 0.2], [1, 0.2]]);
 });
+
+test("共享轮廓无法表示的细笔画保留实际制片宽度和单弧方向，零笔宽不出图", () => {
+  const data = fixture([[0xfd01,18,12,6],[0xfd01,...copper]]);
+  const point = { ...emptyPt(), xMm: 3, yMm: 4 };
+  const turn = { ...point, isArc: true, radiusMm: 5, clockwise: true };
+  const path = { layerIndex: 0xfd, netName: "", holes: [], lineWidthMm: 0, pts: [point,turn] };
+  function project(raw: number, width = 0) {
+    for (const at of [start,start+256]) data.writeUInt32LE(raw, at+24);
+    const board = { units: new AllegroUnits(3,1000), gfx: [] as AllegroGfx[],
+      filmOutlineByLayer: [true,true], filmOutlines: [{...path,lineWidthMm:width}] };
+    resolveOutlinePens(board, read(data));
+    return board;
+  }
+  // 此夹具每毫米 1000 个数据库单位。3 表示 0.003 mm，10 恰好等于共享描边的下限。
+  const b = project(3);
+  assert.deepEqual(b.filmOutlineByLayer,[false,false]);
+  assert.deepEqual(b.gfx.map(g=>[g.layerIndex,g.widthMm,g.closed,g.pts]),[[0,0.003,false,path.pts],[1,0.003,false,path.pts]]);
+  // 胶片未定义笔宽为零时，仍保留 LINE 显式给出的 0.002 mm。
+  assert.deepEqual(project(0,0.002).gfx.map(g=>g.widthMm),[0.002,0.002]);
+  assert.equal(project(0).gfx.length,0);
+  assert.equal(project(10).gfx.length,0);
+});

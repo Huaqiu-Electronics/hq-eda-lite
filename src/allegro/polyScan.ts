@@ -135,7 +135,8 @@ export function etchCircle(node: SegNode, owner: number, units: AllegroUnits): A
   let dx = node.sx - node.centerX, dy = node.sy - node.centerY;
   if (!dx && !dy) return;
   const first = { ...emptyPt(), xMm: units.rawToMm(node.sx), yMm: units.rawToMm(node.sy) };
-  const arc = { ...first, isArc:true, clockwise:node.clockwise, widthMm:units.rawToMm(node.width),
+  // 几何运算保留四分点，写库时只允许同一条无笔宽源弧还原成整圆。
+  const arc = { ...first, isArc:true, singleCircle:node.width===0, clockwise:node.clockwise, widthMm:units.rawToMm(node.width),
     cxMm:units.rawToMm(node.centerX), cyMm:units.rawToMm(node.centerY), radiusMm:node.radiusMm };
   const pts = [first], sign = node.clockwise ? -1 : 1;
   // 在源单位中旋转半径向量，避免先将圆心舍入至整数，也不把圆弧离散成折线。

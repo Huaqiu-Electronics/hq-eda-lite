@@ -32,7 +32,7 @@ export type GerbvTextOptions = {
   knockoutMargin?: number;
   /** 正式条码及子标签的局部尺寸。空条列表示只显示可读文字。 */
   barcode?: { width: number; height: number; inner: number; fixed: boolean; code39: boolean; runs: string;
-    left: number; bottom: number; reversed: boolean };
+    left: number; bottom: number; reversed: boolean; plot?: (x: number, y: number) => [number, number] };
   mirrorX?: boolean;
   /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */
   roundGlyphXKi?: boolean;
@@ -51,6 +51,8 @@ export type GerbvTextOptions = {
   inkSize?: { width: number; height: number } | "auto";
   altiumStrokeOriginAu?: { x: number; y: number };
   altiumInkGroup?: InkGroup;
+  /** 当前工程同一正体字面的本地量度，全部以整数 AU 表示。 */
+  altiumFaceGroup?: Array<{ text: string; size: number; width: number; height: number; frame: boolean }>;
   altiumDeviceEm?: number;
   ttfMaxChordMm?: number;
   ttfMaxChordDeviceUnits?: number;

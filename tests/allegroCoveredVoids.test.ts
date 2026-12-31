@@ -391,8 +391,10 @@ test("同网独立圆环覆盖同心开窗时保留中心孔及原 BASE，材料
     other!.holes=[halves(1)];
     if (reverse) board.pours.reverse();
     normalizeCoveredAllegroVoids(board);
-    // 小孔保留两段原生半圆；编辑本岛时不应改变另一岛的内孔。
-    assert.deepEqual(owner!.holes,[halves(1)]);
+    // 裁小的整周孔不接管独立铜环的原生半圆，两岛各自保留来源。
+    assert.equal(owner!.holes[0]!.length,4);
+    assert.ok(owner!.holes[0]!.every(p=>p.isArc && p.radiusMm===1 && !p.clockwise));
+    assert.deepEqual(other!.holes,[halves(1)]);
     assert.deepEqual(owner!.sourceHoles,[hole]);
     assert.notEqual(owner!.holes[0],other!.holes[0]);
     assert.equal(board.pours.length,2);
@@ -421,5 +423,173 @@ test("偏心、断弧、反向折返、额外开窗及不同物理归属不能�
     edit(b);
     normalizeCoveredAllegroVoids(b);
     assert.deepEqual(b.pours[0]!.holes,[hole]);
+  }
+});
+
+test("斜边外包重叠时依整数投影证明同心开窗覆盖，接触或穿越则保留原孔", () => {
+  for (const reverse of [false,true]) for (const flip of [1,-1]) {
+    // 斜边为 x + flip*y = c。大孔外包支撑值为 4 mm，在一个存储单位两侧分别验证。
+    for (const c of [4.000001,4,3.999999,2]) {
+      const large=disk(2), small=disk(1), b=fixture(large);
+      const [owner,other]=b.pours;
+      other!.holes=[small];
+      other!.pts=[point(-5,-5*flip),point(5,-5*flip),point(5,(c-5)*flip),
+        point(c-5,5*flip),point(-5,5*flip)];
+      if (reverse) other!.pts.reverse();
+      normalizeCoveredAllegroVoids(b);
+      assert.deepEqual(owner!.holes,[c>4 ? small : large]);
+      assert.equal(other!.holes[0],small);
+      if (c>4) assert.equal(owner!.sourceHoles![0],large);
+    }
+  }
+});
+
+test("ETCH 后画的无孔岛独立曝光，带孔岛仍须先裁孔",()=>{
+  for (const after of [false,true]) for (const withWindow of [false,true]) {
+    const b=notchBoard(), [owner,cover]=b.pours;
+    b.etchAfterPadsByLayer=[after];
+    // 额外孔处于目标圆及其外包之外，覆盖轮廓保持不变。
+    if (withWindow) cover!.holes.push(disk(0.1,6).map(p=>({...p,yMm:p.yMm-6,cyMm:-6})));
+    normalizeCoveredAllegroVoids(b);
+    const out=owner!.holes[0]!;
+    assert.equal(out.every(p=>p.isArc && p.radiusMm===5),after && !withWindow);
+    assert.equal(out.some(p=>p.isArc && p.radiusMm===Math.sqrt(18)),!after || withWindow);
+  }
+});
+
+test("后画无孔岛不与先曝光的外弧互相分段，保留带孔岛交点",()=>{
+  for (const after of [false,true]) for (const empty of [false,true]) {
+    const b=notchBoard(), [owner,cover]=b.pours;
+    b.etchAfterPadsByLayer=[after];
+    owner!.pts=disk(5);
+    owner!.holes=[disk(0.5)];
+    if (!empty) cover!.holes.push(disk(0.1,6).map(p=>({...p,yMm:p.yMm-6,cyMm:-6})));
+    const count=owner!.pts.length;
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(owner!.pts.length>count,!after || !empty);
+  }
+});
+
+test("后画无孔岛仅在两外环真正穿越时用有限弦裁圆，保留编辑孔",()=>{
+  for (const mode of ["cross","reverse","inside","touch","open","width","foreign","two"]) {
+    const b=notchBoard(),[owner,cover]=b.pours;
+    b.etchAfterPadsByLayer=[true];
+    owner!.pts=[...box(9),point(-9,-9)];
+    const original=owner!.holes[0]!;
+    const end=mode==="inside"?7:mode==="touch"?9:12;
+    cover!.pts=[point(-7,3),point(-7,end),point(7,end),point(7,3),point(-7,3)];
+    if (mode==="reverse") b.pours.reverse();
+    if (mode==="open") owner!.pts.pop();
+    if (mode==="width") owner!.pts[2]!.widthMm=1;
+    if (mode==="foreign") cover!.netName="VCC";
+    if (mode==="two") b.pours.push({...cover!,sourceKey:9});
+    normalizeCoveredAllegroVoids(b);
+    const out=owner!.holes[0]!;
+    if (mode==="cross" || mode==="reverse") {
+      assert.deepEqual(out.map(p=>[p.xMm,p.yMm,p.isArc]),[[4,3,true],[-4,3,false],[4,3,true]]);
+      assert.equal(out.at(-1)!.radiusMm,5);
+      assert.equal(owner!.sourceHoles![0],original);
+    } else assert.ok(out.every(p=>p.isArc && p.radiusMm===5),mode);
+  }
+});
+
+test("两个偏心整周开窗只保留公共的两条圆弧，填满的孔与无法验证的孔分开处理",()=>{
+  for (const mode of ["lens","filled","partial","two","foreign","stroke","reverse"]) {
+    const b=fixture(disk(2,-1)),[p,q]=b.pours;
+    Object.assign(b,{units:{rawToMm:(v:number)=>v/1000}});
+    p!.sourceBaseKey=3;
+    // 单弧外环的四分点是计算点。所有支撑圆均同心、同向且无笔宽。
+    const r=mode==="partial" ? 3 : 6;
+    q!.pts=[point(r,0),...[point(0,r),point(-r,0),point(0,-r),point(r,0)].map(pt=>
+      ({...pt,isArc:true,singleCircle:true,radiusMm:r}))];
+    q!.holes=[disk(mode==="filled" ? 0.5 : 2,mode==="filled" ? 3 : 1)];
+    if(mode==="two") b.pours.push({...q!,sourceKey:4});
+    if(mode==="foreign") q!.netName="VCC";
+    if(mode==="stroke") q!.holes[0]![1]!.widthMm=1;
+    if(mode==="reverse") b.pours.reverse();
+    const before=p!.holes;
+    normalizeCoveredAllegroVoids(b);
+    if(mode==="filled") {
+      assert.equal(p!.holes.length,0);
+      assert.equal(p!.sourceHoles,before);
+    } else if(mode==="lens" || mode==="reverse") {
+      const ring=p!.holes[0]!;
+      // 交点为 (0,±√3)，原生三等分点不应出现在实际弧之间。
+      assert.deepEqual(ring.map(z=>[z.xMm,z.yMm,z.cxMm]),[[0,1.732,1],[0,-1.732,-1],[0,1.732,1]]);
+      assert.ok(ring.every(z=>z.isArc && z.clockwise && z.radiusMm===2));
+      assert.equal(p!.sourceHoles,before);
+    } else assert.equal(p!.holes,before,mode);
+  }
+});
+
+test("后画无孔岛裁开复合孔时同步拆分主外弧，未参与的岛保留独立曝光",()=>{
+  for(const mode of ["through","reverse","onlyOuter","two","touch"]) {
+    const b=notchBoard(),[p,q]=b.pours;
+    b.etchAfterPadsByLayer=[true];
+    // 主外弧和下方复合孔都被一条无孔实铜穿入。交点分别落在两条竖边和底边。
+    p!.pts=[point(5,0),{...point(-5,0),isArc:true,radiusMm:5},point(-5,-5),point(5,-5),point(5,0)];
+    p!.holes=[halves(2)];
+    const y=mode==="onlyOuter"?3:mode==="touch"?2:-1;
+    q!.pts=[point(-3,y),point(-3,7),point(3,7),point(3,y),point(-3,y)];
+    if(mode==="reverse") b.pours.reverse();
+    if(mode==="two") b.pours.push({...q!,sourceKey:4});
+    const before=p!.pts,original=p!.holes;
+    normalizeCoveredAllegroVoids(b);
+    if(mode==="through" || mode==="reverse") {
+      assert.equal(p!.sourceOuter,before);
+      assert.equal(p!.sourceHoles,original);
+      assert.deepEqual(p!.pts.slice(1,3).map(z=>[z.xMm,z.yMm]),[[3,4],[-3,4]]);
+      const edges=p!.holes[0]!.slice(1);
+      assert.equal(edges.filter(z=>!z.isArc).length,1);
+      assert.deepEqual(edges.filter(z=>z.yMm===-1).map(z=>z.xMm).sort((a,b)=>a-b),[-1.73,1.73]);
+    } else assert.equal(p!.pts,before,mode);
+  }
+});
+
+test("同一复合孔被两个分离圆岛穿入时一次裁剪，原生整圆不留下四分断点",()=>{
+  for(const mode of ["through","reverse","overlap","foreign","inside"]) {
+    const b=notchBoard(),[p,q]=b.pours;
+    b.etchAfterPadsByLayer=[true];
+    const top=mode==="inside" ? 4 : 2.2;
+    p!.pts=[point(-5,-5),point(5,-5),point(5,top),point(-5,top),point(-5,-5)];
+    p!.holes=[halves(2)];
+    // 两个原生整周分别切入两个半圆，四分点都不是实际交点。
+    const circle=(x:number)=>{
+      const r=0.65,y=2.05;
+      return [point(x+r,y),...[point(x,y+r),point(x-r,y),point(x,y-r),point(x+r,y)].map(pt=>
+        ({...pt,cxMm:x,cyMm:y,isArc:true,singleCircle:true,radiusMm:r}))];
+    };
+    q!.pts=circle(-1);
+    b.pours.push({...q!,sourceKey:4,netName:mode==="foreign"?"VCC":"GND",pts:circle(mode==="overlap"?0.2:1)});
+    if (mode==="reverse") b.pours.reverse();
+    const original=p!.holes;
+    normalizeCoveredAllegroVoids(b);
+    if (mode==="overlap" || mode==="inside") assert.equal(p!.holes,original,mode);
+    else {
+      const edges=p!.holes[0]!.slice(1);
+      assert.equal(p!.sourceHoles,original);
+      assert.deepEqual(edges.filter(e=>e.radiusMm===0.65).map(e=>e.cxMm),mode==="foreign"?[-1]:[-1,1]);
+      assert.ok(edges.every(e=>e.isArc && !e.singleCircle));
+      assert.equal(edges.length,mode==="foreign"?4:6);
+    }
+  }
+});
+
+test("带孔同网岛裁边时保留公共圆孔，相切则保留原窗",()=>{
+  for(const y of [6,1,1.75,1.9]) {
+    const b=notchBoard(),[p,q]=b.pours;
+    b.etchAfterPadsByLayer=[true];
+    p!.pts=[point(-5,-5),point(5,-5),point(5,5),point(-5,5),point(-5,-5)];
+    p!.holes=[halves(2)];
+    q!.pts=[point(-3,-1),point(-3,7),point(3,7),point(3,-1),point(-3,-1)];
+    q!.holes=[disk(0.25).map(e=>({...e,yMm:e.yMm+y,cyMm:y}))];
+    const original=p!.holes;
+    normalizeCoveredAllegroVoids(b);
+    if (y===6 || y===1) {
+      assert.equal(p!.holes.length,y===1?2:1);
+      if(y===1) assert.deepEqual(p!.holes[1],q!.holes[0]);
+      assert.equal(p!.sourceHoles,original);
+      assert.equal(p!.holes[0]!.slice(1).filter(e=>!e.isArc).length,1);
+    } else assert.equal(p!.holes,original);
   }
 });

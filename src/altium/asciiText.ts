@@ -276,6 +276,15 @@ export function fillAsciiText(
   const stroke = text.fmt.fontType === AltiumFontType.Stroke;
   const strokeJc6InsetAfterAnchor = (isFrame || text.invertedRect) &&
     !defaultFrame && stroke && justCode === 6 ? text.fmt.strokeWidthMm : 0;
+  // 正片排版框与字号按源 AU 一次换算。缺少显式尺寸时仍使用两角恢复出的框。
+  if (isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.TrueType) {
+    const size = asciiLenAu(props.get("HEIGHT") ?? "");
+    const w = asciiLenAu(props.get("INVRECTWIDTH") ?? "");
+    const h = asciiLenAu(props.get("INVRECTHEIGHT") ?? "");
+    if (size > 0) text.heightMm = auToMmRaw(size);
+    if (w > 0) text.boxWidthMm = auToMmRaw(w);
+    if (h > 0) text.boxHeightMm = auToMmRaw(h);
+  }
   const boxW = text.boxWidthMm;
   // 无框居中 TrueType 的 X/Y 受存档时的字形网格影响。高级捕捉保存的两轴中心独立于该网格。
   const centeredTtf = !isFrame && !text.inverted && !text.invertedRect && (justCode === 5 || justCode === 6) &&

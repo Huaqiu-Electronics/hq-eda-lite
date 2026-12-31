@@ -172,3 +172,33 @@ test("多页 PTR_ARRAY 内的键不能伪造第二个文字包装，断链仍拒
   put(1600,0xfd010030,82,80,83);
   assert.deepEqual(read(),[]);
 });
+
+test("Native16 在放置文字链上读取无状态 ETCH 文字，板级同类字不重复", () => {
+  const b = fixture();
+  const put = (at: number, ...words: number[]) =>
+    words.forEach((w,i) => b.writeUInt32LE(w >>> 0,at+4*i));
+  // 板级和放置实例同层，分别回到板头和实例。文字的前导空格占一个字位。
+  put(280,0x01060030);
+  put(336,0x01060031);
+  put(384,0x01060030);
+  put(440,0x01060031);
+  b.write(" 2",464);
+  put(480,0x2d,91,92,0);
+  put(524,84);
+  const read = () => readOutlineText16(b,160,units,[],new Set([91]),new Map([["ETCH/1",6]]),2);
+  assert.deepEqual(read().map(t=>[t.use,t.copperLayer,t.text]),[["etch",1," 2"]]);
+  assert.deepEqual(readOutlineText16(b,160,units,[],new Set(),new Map([["ETCH/1",6]]),2),[]);
+  // 异层同键不会覆盖本层有效正文，同层重键必须拒绝。
+  put(620,0x02060031,85,84,0,0,3<<16);
+  assert.equal(read().length,1);
+  put(620,0x01060031);
+  assert.deepEqual(read(),[]);
+  b.fill(0,620);
+  // 错误尾键、错层、锚点不一致、正文不回指及首键缺失都不能借模板补字。
+  for (const [at,word] of [[392,92],[440,0x060031],[452,1],[448,89],[524,0]] as const) {
+    const before=b.readUInt32LE(at);
+    put(at,word);
+    assert.deepEqual(read(),[]);
+    put(at,before);
+  }
+});

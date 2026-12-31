@@ -90,7 +90,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units"> & P
       const closed = first.pts[0]!.xMm === tail.xMm && first.pts[0]!.yMm === tail.yMm;
       if (closed && result.length === 1 && end.isArc) {
         // 同端点圆弧保留起笔位置和方向。只保存圆心与半径会丢失这两项。
-        if (film?.process) return result;
+        if (film?.process || film?.use === "etch" || film?.use === "outline") return result;
         return [{ ...first, closed: true, radiusMm: end.radiusMm,
           pts: [{ ...emptyPt(), xMm: end.cxMm, yMm: end.cyMm }] }];
       }

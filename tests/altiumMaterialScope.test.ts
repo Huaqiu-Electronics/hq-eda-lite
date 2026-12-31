@@ -107,6 +107,7 @@ test("explicit stack exclusions alone produce per-plane clearances", () => {
 
 test("linear dimensions commit both witness lines, both arrows and one label atomically", () => {
   const b=board();
+  // 两参考点按相反方向给出，图形应按局部轴排序。坐标和字号用毫米表示。
   const row = new Map(Object.entries({
     DIMENSIONKIND:"1",DIMENSIONLAYER:"TOP",REFERENCES_COUNT:"2",TEXT1MIRROR:"FALSE",
     TEXTPOSITION:"Auto",ARROWPOSITION:"Inside",TEXTFORMAT:"10mil",TEXTDIMENSIONUNIT:"Millimeters",
@@ -116,15 +117,26 @@ test("linear dimensions commit both witness lines, both arrows and one label ato
     REFERENCE0POINTX:"10mm",REFERENCE0POINTY:"2mm",REFERENCE0OBJECTSTRING:"NoObject",
     REFERENCE1POINTX:"0mm",REFERENCE1POINTY:"0mm",REFERENCE1OBJECTSTRING:"NoObject",
   }));
+  // 缺少焊盘索引、未支持的手工外箭头和丢失文字定位时都不能写入。
   assert.equal(appendCopperDimension(b,new Map(row).set("REFERENCE0OBJECTSTRING","Pad")),false);
   assert.equal(appendCopperDimension(b,new Map(row).set("ARROWPOSITION","Outside")),false);
   assert.equal(appendCopperDimension(b,new Map(row).set("TEXT1X","")),false);
   assert.equal(b.lines.length,0);
   assert.equal(appendCopperDimension(b,row),true);
   assert.equal(b.lines.length,8);
+  // 引线超过尺寸轴 0.3 mm，文字断点还需计入笔宽和空隙。
   assert.equal(b.lines[0]?.y2Mm,-1.3);
   assert.equal(b.lines[1]?.x2Mm,3.8);
   assert.equal(b.texts[0]?.text,"10.00mm");
+  // 短尺寸必须有明确的箭杆长度，未读取完整时不能只生成一半标注。
+  const short = new Map(row).set("REFERENCE0POINTX","1mm").set("TEXT1X","-0.5mm");
+  const compact = board();
+  assert.equal(appendCopperDimension(compact,short), false);
+  assert.equal(compact.lines.length, 0);
+  assert.ok(appendCopperDimension(compact,short.set("ARROWLENGTH","2mm")));
+  // 每侧的顺序为引线、箭杆和两翼。箭杆向外，箭头仍在参考点。
+  assert.deepEqual(compact.lines.map(l => l.x2Mm), [0,-2,-0.6,-0.6,1,3,1.6,1.6]);
+  assert.equal(compact.texts[0]?.text, "1.00mm");
   const silk = board();
   const ref = new Map(row).set("DIMENSIONLAYER", "TOPOVERLAY").set("ANGLE", "360")
     .set("REFERENCE0OBJECTSTRING","Track").set("REFERENCE0PRIM","8");
@@ -134,15 +146,30 @@ test("linear dimensions commit both witness lines, both arrows and one label ato
   assert.ok(appendCopperDimension(silk, ref));
   assert.equal(silk.lines.length, 8);
   assert.ok(silk.lines.every(r => r.altiumLayer === 33));
+  // 半线宽与拾取间隙叠加，从 2 mm 的参考位置扣除 0.3 mm。
   assert.equal(silk.lines[4]!.y1Mm, 1.7);
   assert.equal(silk.texts[0]!.altiumLayer, 33);
+  // 显示单位只改变文字内容。显示后缀取决于格式，不能改变八条线的坐标。
+  for (const [unit, format, expected] of [["Centimeters", "10mil", "1.00cm"], ["Mils", "10", "393.70"]]) {
+    const other = board();
+    other.dimensionWidths = silk.dimensionWidths;
+    const converted = new Map(ref).set("TEXTDIMENSIONUNIT", unit!).set("TEXTFORMAT", format!);
+    assert.ok(appendCopperDimension(other, converted));
+    assert.equal(other.texts[0]!.text, expected);
+    assert.deepEqual(other.lines, silk.lines);
+  }
+  // 无法解释的单位也不能覆盖已导入的正确标注。
+  assert.equal(appendCopperDimension(silk, new Map(ref).set("TEXTDIMENSIONUNIT", "unknown")), false);
+  assert.equal(silk.lines.length, 8);
   const multi = board();
+  // 叠层不连续时按物理信号层复制，不能在层号的空档里生成尺寸线。
   row.set("DIMENSIONLAYER","MULTILAYER").set("REFERENCE0OBJECTSTRING","BoardOutline")
     .set("REFERENCE1OBJECTSTRING","BoardOutline");
   assert.ok(appendCopperDimension(multi,row));
   assert.deepEqual(multi.texts.map(t => t.altiumLayer), [1,6,32]);
   assert.equal(multi.lines.length,24);
   for (const layer of [1,6,32]) {
+    // 每层的全部线段独立存在，坐标与原始标注相同。
     const lines = multi.lines.filter(p => p.altiumLayer === layer);
     assert.equal(lines.length,8);
     assert.equal(lines[0]!.y1Mm,-0.1);

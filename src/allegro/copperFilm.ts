@@ -88,7 +88,8 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     }
     // 铜片至少声明本层 ETCH。PIN 与 VIA CLASS 可以缺席，但不能指向其它层。
     // 17.2 FILMMASKBOTTOM 是工艺子类，不是第 249 个导体。独立铜层仍须唯一。
-    const filmMask = (c:number) => magic === 0x140400 && (c === 0xf80c || c === 0xf812);
+    // 16.6 和 17.2 的 FILMMASKBOTTOM 是工艺子类，同片 PIN/VIA 仍由物理层号唯一确定。
+    const filmMask = (c:number) => (magic === 0x131503 || magic === 0x140400) && (c === 0xf80c || c === 0xf812);
     const copper = codes.filter(c => [6,12,18].includes(c & 255) && !filmMask(c));
     const layer = copper[0]! >>> 8;
     const kinds = copper.map(c => c & 255);
@@ -163,9 +164,14 @@ export function resolveOutlinePens(
   const paths = board.filmOutlines;
   // 只处理明确来自 BOARD GEOMETRY/OUTLINE 的制片链，无原生笔宽字段的机械候选不参与。
   if (!pens.size || !paths.length || paths.some(p => p.layerIndex !== 0xfd || p.lineWidthMm === undefined || p.pts.length < 2)) return;
-  if (!paths.some(p => p.lineWidthMm === 0)) return;
+  // 共享轮廓的 strokeSegs 对正笔宽规定 0.01 mm 下限。更细的原生笔画只能用
+  // 导体层 graphic_path 精确表示，不能把未定义宽或明确停笔也提高到下限。
+  const needsPen = paths.some(p => p.lineWidthMm === 0);
+  const fine = (w: number) => w > 0 && w < 0.01;
+  const exact = paths.some(p => fine(p.lineWidthMm!)) || (needsPen && [...pens.values()].some(fine));
+  if (!needsPen && !exact) return;
   // 相同笔宽仍可共享既有板框，但零宽段须写入该片声明的笔宽。不同宽度必须按制片成员逐层保存。
-  if (new Set(pens.values()).size < 2) {
+  if (!exact && new Set(pens.values()).size < 2) {
     const pen = pens.values().next().value!;
     if (pen > 0) board.filmOutlines = paths.map(p => p.lineWidthMm ? p : { ...p, lineWidthMm: pen });
     return;

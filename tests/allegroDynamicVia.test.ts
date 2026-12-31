@@ -111,3 +111,25 @@ test("静态 YES 不用附近走线补回空普通槽，有盘内层和孔跨端
   assert.deepEqual(flashed,[0,2,3]);
   assert.equal(drilled.length,6);
 });
+
+test("Allegro 长圆只有精确正交才使用 O 光圈，非正交的毫度角保留两端偏移", () => {
+  const flash = createGerbvPadFlash({ exportProfile: { vendor: "allegro" } } as
+    Parameters<typeof createGerbvPadFlash>[0], 0, 0, () => {});
+  const straight: number[][] = [], rotated: number[][] = [];
+  const img = {
+    addFlashRect: () => assert.fail("unexpected rectangle"),
+    addFlashObround: (...args:number[]) => straight.push(args),
+    addFlashHorizOval: (...args:number[]) => rotated.push(args),
+  } as unknown as Parameters<typeof flash>[0];
+  for (const angle of [0,90,180,270,-0.008,90.001,179.992,359.992]) {
+    flash(img, { layer:0,x:0,y:0,w:1778000,h:889000,shape:"oval",angle } as
+      Parameters<typeof flash>[1], false, undefined, false);
+  }
+  assert.deepEqual(straight.map(a=>a.slice(2,4)),[[1.778,0.889],[0.889,1.778],[1.778,0.889],[0.889,1.778]]);
+  assert.equal(rotated.length,4);
+  for (const [i,deg] of [-0.008,90.001,179.992,359.992].entries()) {
+    const a = rotated[i]!, rad = deg*Math.PI/180;
+    assert.ok(Math.abs(a[5]! - 0.4445*Math.cos(rad)) < 1e-12);
+    assert.ok(Math.abs(a[6]! - 0.4445*Math.sin(rad)) < 1e-12);
+  }
+});

@@ -744,3 +744,31 @@ test("17.2 同层未选中的铜片不贡献 OUTLINE 和笔宽", () => {
   assert.equal(read(false).length,0);
   assert.deepEqual(read(true).map(g=>g.widthMm),[0.075]);
 });
+
+// 0xfd01 由两种布局的板级 LINE 表确定。非轴向起点无法由圆心与半径还原。
+test("铜片 OUTLINE 的单弧保留起笔点和旋向，断开的段链不能出线", () => {
+  for (const shift of [0,4]) for (const clockwise of [true,false]) {
+    const buf=Buffer.alloc(640);
+    put(buf,0,shift ? 0x140400 : 0x131504);
+    put(buf,0x5c,90,91);
+    put(buf,192,0xfd010014,91,90,90);
+    put(buf,212+shift,92);
+    put(buf,300,clockwise ? 0x40000001 : 1,92,91,91);
+    put(buf,320+shift,0,300,-400,300,-400);
+    const value=Buffer.alloc(8);
+    value.writeDoubleLE(500);
+    put(buf,356+shift,value.readUInt32LE(4),value.readUInt32LE(0));
+    // 两种布局分别由直接铜片和独立 OUTLINE 投影。
+    const film={use:"etch" as const,onBottom:false,widthMm:0.00254,copperLayer:0};
+    const view=shift ? {...film,use:"outline" as const,boardLayers:new Set([0xfd01])} : undefined;
+    const read=()=>silkLines16(buf,{units,filmOutlineByLayer:[false]},192,new Set(),new Map(),[film],new Map(),view);
+    const [g]=read();
+    assert.equal(g!.radiusMm,undefined);
+    assert.equal(g!.widthMm,0.00254);
+    assert.deepEqual(g!.pts.map(p=>[p.xMm,p.yMm]),[[0.3,-0.4],[0.3,-0.4]]);
+    assert.equal(g!.pts[1]!.clockwise,clockwise);
+    assert.equal(g!.pts[1]!.radiusMm,0.5);
+    put(buf,308,93);
+    assert.deepEqual(read(),[]);
+  }
+});

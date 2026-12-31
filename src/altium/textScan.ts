@@ -414,6 +414,13 @@ export function parseAltiumTexts(
       const height = rdI32(body, 21);
       if (height > 0) text.heightMm = auToMmRaw(height);
     }
+    // 正片 TrueType 的单元格与排版框同为整数 AU。框先吸附公制网格会破坏等宽关系。
+    if (isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.TrueType) {
+      if (rdI32(body, 21) > 0) text.heightMm = auToMmRaw(rdI32(body, 21));
+      text.boxWidthMm = auToMmRaw(rdI32(body, 124));
+      text.boxHeightMm = auToMmRaw(rdI32(body, 128));
+      boxWidthMm = text.boxWidthMm;
+    }
     if (text.heightMm < 0) text.heightMm = 1;
     // Texts6 bodyLen≥252：@244/@248 为 JustificationCenter（ASCII JUSTIFICATIONCENETER*）。
     // 高级捕捉的 5 是墨区中心，6 是底边中点。两者的锚点均独立于缓存宽度。

@@ -132,3 +132,44 @@ test("a broken BOUNDARY must not promote dynamic island clearances to BASE voids
     }
   }
 });
+
+/** 末页才声明 NET。短首页、空槽和跨页重复的非对象索引都不能截断整组。 */
+function pagedFixture() {
+  const data=Buffer.concat([fixture(), Buffer.alloc(1200)]);
+  function put(at:number,...words:number[]) {
+    words.forEach((v,i)=>data.writeUInt32LE(v,at+4*i));
+  }
+  put(320,0x37,83,82,84,100,3,0,11,0,4);
+  put(1832,0x37,84,83,85,100,3,0,4,12,0);
+  put(2312,0x37,85,84,0,100,1,0,71);
+  for (const [shape,owner,link,key] of [[780,11,1480,91],[860,12,1520,92]] as const) {
+    put(shape+52,key);
+    put(link,0x26,key,owner,owner,82);
+  }
+  return data;
+}
+
+test("17.2 跨页铜岛要验证全部正向成员、反向关联和末页网络",()=>{
+  const [a,b]=decode(pagedFixture());
+  assert.equal(a!.sourceBaseKey,81);
+  assert.equal(b!.sourceBaseKey,81);
+  assert.equal(a!.sourceOuter,b!.sourceOuter);
+  assert.equal(a!.sourceHoles?.length,1);
+  assert.equal(a!.sourceHoles,b!.sourceHoles);
+  assert.notEqual(a!.holes,b!.holes);
+});
+
+test("17.2 续页损坏、交叉重键、漏岛或没有网络时不发布任何成员前缀",()=>{
+  // 前驱错误、自环、返回首页、容量越界、尾页断开、跨页同键、漏岛、漏网与回指错误。
+  for (const [offset,value] of [[1840,82],[1844,84],[2324,83],[2328,101],[1844,999],
+      [1864,11],[1864,0],[2340,0],[1536,84],[1848,2],[1852,101],[912,0]] as const) {
+    const data=pagedFixture();
+    data.writeUInt32LE(value,offset);
+    for (const p of decode(data)) {
+      assert.equal(p.sourceOuter,undefined,String(offset));
+      assert.equal(p.sourceBaseKey,undefined,String(offset));
+      assert.deepEqual(p.holes,[[],[]]);
+    }
+  }
+  assert.ok(decode(pagedFixture().subarray(0,2312+427)).every(p=>!p.sourceOuter));
+});

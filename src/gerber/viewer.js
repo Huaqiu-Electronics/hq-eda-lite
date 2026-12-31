@@ -9,8 +9,9 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
   const template = online && document.documentElement.cloneNode(true);
   let doc, bounds, scale = 1, fitScale = 1, left = 0, top = 0, drag;
   let images = [], rows = [], visible = [];
-  const mm = n => Number(n.toFixed(3)).toString();
-  const size = b => mm(b.w) + " × " + mm(b.h) + " mm";
+  // 保留纳米级残片的非零尺寸，避免用户误把极小图层看作空文件。
+  const digits = b => Math.min(b.w, b.h) < 0.001 ? 6 : 3;
+  const size = b => Number(b.w.toFixed(digits(b))) + " × " + Number(b.h.toFixed(digits(b))) + " mm";
 
   function notice(message) {
     el("notice").hidden = !message;
@@ -55,7 +56,7 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
     const name = document.createElement("button");
     name.className = "name";
     name.textContent = (layer.negative ? "[IPNEG] " : "") + layer.name;
-    name.title = layer.name + "\n" + size(layer);
+    name.title = [layer.name, size(layer), ...layer.notes].join("\n");
     name.onclick = () => display(i, false);
     const solo = document.createElement("button");
     solo.className = "solo";
@@ -67,24 +68,38 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
 
   function paint() {
     if (!bounds) return;
-    group.style.transform = `translate(${left}px,${top}px)`;
-    group.style.width = bounds.w * scale + "px";
-    group.style.height = bounds.h * scale + "px";
+    // 单显微小图层时整板可能超过浏览器布局上限。用双精度先抵消原点，再提交屏幕坐标。
+    images.forEach((img, i) => {
+      const layer = doc.layers[i];
+      const w = layer.w * scale, h = layer.h * scale;
+      // 浏览器会把不足半像素的图像短边舍入为零。只给短边对称留白，
+      // 由 SVG viewBox 等比居中，长边、毫米原点和各层的相对位置不变。
+      const min = Math.min(1, Math.max(w, h));
+      const dx = Math.max(0, min - w), dy = Math.max(0, min - h);
+      img.style.left = left + (layer.x - bounds.x) * scale - dx / 2 + "px";
+      img.style.top = top + (bounds.y + bounds.h - layer.y - layer.h) * scale - dy / 2 + "px";
+      img.style.width = w + dx + "px";
+      img.style.height = h + dy + "px";
+    });
     el("scale").textContent = Math.round(scale / fitScale * 100) + "%";
   }
+
+  // 浮动工具栏会盖住竖长板的下缘。按实际布局留出底部空间，缩放及离线视图共用同一中心。
+  const drawingHeight = () => Math.max(1, el("zoom").offsetTop);
 
   function fit() {
     if (!doc) return;
     // 适应当前可见层；单显时可以放大查看远小于整板的钻孔或局部图层。
     const on = doc.layers.filter((_, i) => visible[i]);
     const area = on.length ? extent(on) : bounds;
-    scale = fitScale = 0.88 * Math.min(stage.clientWidth / area.w, stage.clientHeight / area.h);
+    const height = drawingHeight();
+    scale = fitScale = 0.88 * Math.min(stage.clientWidth / area.w, height / area.h);
     left = stage.clientWidth / 2 - (area.x - bounds.x + area.w / 2) * scale;
-    top = stage.clientHeight / 2 - (bounds.y + bounds.h - area.y - area.h / 2) * scale;
+    top = height / 2 - (bounds.y + bounds.h - area.y - area.h / 2) * scale;
     paint();
   }
 
-  function zoom(factor, x = stage.clientWidth / 2, y = stage.clientHeight / 2) {
+  function zoom(factor, x = stage.clientWidth / 2, y = drawingHeight() / 2) {
     if (!doc) return;
     const next = Math.min(fitScale * 100, Math.max(fitScale / 10, scale * factor));
     left = x - (x - left) * next / scale;
@@ -111,8 +126,11 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
     el("dimensions").textContent = size(bounds);
     el("empty").hidden = true;
     if (online) el("save").disabled = false;
-    const warnings = [...doc.skipped, ...doc.layers.flatMap(l => l.notes.map(note => l.name + " — " + note))];
+    // 可绘层的风险提示排在空层清单之前，避免自交警告藏在折叠区里。
+    const notes = doc.layers.flatMap(l => l.notes.map(note => l.name + " — " + note));
+    const warnings = [...notes, ...doc.skipped];
     el("warnings").hidden = !warnings.length;
+    el("warnings").open = notes.some(note => note.includes("G36 轮廓自交"));
     el("warnings").querySelector("summary").textContent = t("解析提示", "Plot notes") + " (" + warnings.length + ")";
     el("warnings").querySelector("pre").textContent = warnings.join("\n");
     // 使用图像自身的 viewBox 处理层内翻转。层间位置按毫米原点和上边缘对齐。
@@ -121,10 +139,6 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
       img.alt = layer.name;
       img.onerror = () => notice(t("图层加载失败", "Failed to load") + " · " + layer.name);
       img.src = URL.createObjectURL(new Blob([previewSvg(layer)], { type: "image/svg+xml" }));
-      img.style.left = (layer.x - bounds.x) / bounds.w * 100 + "%";
-      img.style.top = (bounds.y + bounds.h - layer.y - layer.h) / bounds.h * 100 + "%";
-      img.style.width = layer.w / bounds.w * 100 + "%";
-      img.style.height = layer.h / bounds.h * 100 + "%";
       return img;
     });
     group.replaceChildren(...images);
@@ -137,7 +151,7 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
     if (doc.view) {
       scale = fitScale * doc.view.zoom;
       left = stage.clientWidth / 2 - doc.view.x * scale;
-      top = stage.clientHeight / 2 - doc.view.y * scale;
+      top = drawingHeight() / 2 - doc.view.y * scale;
       paint();
     }
   }
@@ -171,7 +185,8 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
     const rect = stage.getBoundingClientRect();
     const x = bounds.x + (event.clientX - rect.left - left) / scale;
     const y = bounds.y + bounds.h - (event.clientY - rect.top - top) / scale;
-    el("coords").textContent = `X ${x.toFixed(3)}   Y ${y.toFixed(3)} mm`;
+    const places = digits(doc.layers[doc.active]);
+    el("coords").textContent = `X ${x.toFixed(places)}   Y ${y.toFixed(places)} mm`;
   };
   window.addEventListener("resize", fit);
   window.addEventListener("keydown", e => { if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey) fit(); });
@@ -235,7 +250,7 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
     page.querySelector("#online").remove();
     page.querySelector("title").textContent = document.title;
     const view = { zoom: scale / fitScale, x: (stage.clientWidth / 2 - left) / scale,
-      y: (stage.clientHeight / 2 - top) / scale };
+      y: (drawingHeight() / 2 - top) / scale };
     page.querySelector("#data").textContent = JSON.stringify({ ...doc, visible, view, opacity: el("alpha").value }).replace(/</g, "\\u003c");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob(["<!doctype html>\n", page.outerHTML], { type: "text/html;charset=utf-8" }));

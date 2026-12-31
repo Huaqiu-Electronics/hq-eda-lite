@@ -115,11 +115,11 @@ test("17.2 走线弧的 0x200 不改变弧向，封装局部弧和非法类型�
 });
 
 // FILMMASKBOTTOM 可与本层两个电气类并列，不能充当真实 PIN 或 VIA。
-test("17.2 制片成员保留 ROUTE 与 VIA KEEPOUT，禁止跨导体层混用",()=>{
-  const read = (codes:number[])=>{
+test("16.6 / 17.2 制片成员保留 ROUTE 与 VIA KEEPOUT，禁止跨导体层混用",()=>{
+  const read = (codes:number[],magic=0x140400)=>{
     const data=Buffer.alloc(1024);
     function put(at:number,...words:number[]) { words.forEach((v,i)=>data.writeUInt32LE(v,at+i*4)); }
-    put(0,0x140400);
+    put(0,magic);
     put(0xac,99,100);
     put(256,0x38,100,99,200,41);
     put(320,0x39,200,100,300);
@@ -127,6 +127,13 @@ test("17.2 制片成员保留 ROUTE 与 VIA KEEPOUT，禁止跨导体层混用",
     return copperFilms(data,256,new Map([[41,"TOP"]]),["TOP","BOTTOM"])[0];
   };
   const members = [0xfd13,0x113,0xfd0f,0xf,0xf812,18,0xf80c,12,6,0xfd01];
+  const native=read(members,0x131503);
+  assert.ok(native?.outline && native.pin && native.via && native.etchAfterPads);
+  assert.deepEqual(native.drawingFormats,[0xfd13,0x113,0xfd0f,0xf]);
+  assert.equal(read([0xf80c,0xf812,6],0x131503)?.via,false);
+  assert.equal(read([...members,0x112],0x131503),undefined);
+  assert.equal(read([...members,0x106],0x131503),undefined);
+  assert.equal(read([...members,0xf812],0x131503),undefined);
   const film=read(members);
   assert.deepEqual(film?.drawingFormats,[0xfd13,0x113,0xfd0f,0xf]);
   assert.ok(film?.via && film.pin);

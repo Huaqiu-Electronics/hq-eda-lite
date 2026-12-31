@@ -10,10 +10,13 @@ export function appendCopperDimension(board: AltiumBoard, row: PropMap): boolean
   // MultiLayer 在每一个实际信号层生成完整标注，跳过负片和未启用的层号。
   const overlay = layer === 33 || layer === 34;
   const targets = overlay ? [{ altiumIndex: layer }] : board.stack.copper.filter(c => !c.isPlane && (layer === 74 || c.altiumIndex === layer));
+  // 仅换算标注数值，箭头、引线和文字锚点仍以工程毫米坐标定位。
+  const units = val("TEXTDIMENSIONUNIT");
+  const unit = units === "Millimeters" ? "mm" : units === "Centimeters" ? "cm" : units === "Mils" ? "mil" : "";
   if (!targets.length ||
       val("DIMENSIONKIND") !== "1" || val("REFERENCES_COUNT") !== "2" ||
       val("TEXTPOSITION") !== "Auto" || val("ARROWPOSITION") !== "Inside" ||
-      val("TEXTDIMENSIONUNIT") !== "Millimeters" || !["10", "10mil"].includes(val("TEXTFORMAT")) ||
+      !unit || !["10", "10mil"].includes(val("TEXTFORMAT")) ||
       !/^\d$/.test(val("TEXTPRECISION")) || val("TEXT1MIRROR") !== "FALSE") return false;
   const angle = Number(val("TEXT1ANGLE"));
   const vertical = angle === 90;
@@ -58,21 +61,29 @@ export function appendCopperDimension(board: AltiumBoard, row: PropMap): boolean
   // 自动居中的文本起点确定两侧留白。笔画字体的落笔点还包括笔宽。
   const margin = gap + (ttf ? 0 : pen);
   const limits = [baseline - margin, left + right - baseline - margin];
-  if (!(left + arrow < limits[0]! && limits[0]! < limits[1]! && limits[1]! < right - arrow)) return false;
+  // 两翼相交且自动文字已移至两参考点外时，短尺寸用源箭杆长度向外引出。
+  const outside = right > left && right - left < 2 * arrow && baseline < left;
+  if (outside) {
+    const length = mm("ARROWLENGTH");
+    if (!(length > 0 && Number.isFinite(length))) return false;
+    limits[0] = left - length;
+    limits[1] = right + length;
+  } else if (!(left + arrow < limits[0]! && limits[0]! < limits[1]! && limits[1]! < right - arrow)) return false;
   const lines: AltiumLine[] = [];
   const draw = (a: number, b: number, c: number, d: number, widthMm: number) =>
     lines.push({ x1Mm: vertical ? b : a, y1Mm: vertical ? a : b, x2Mm: vertical ? d : c,
       y2Mm: vertical ? c : d, widthMm, altiumLayer: layer, keepout: false });
   for (const [i, ref] of refs.entries()) {
-    const dir = Math.sign(axis - ref.v), tip = ref.u + (i ? -arrow : arrow);
+    const dir = Math.sign(axis - ref.v), tip = ref.u + (outside ? -1 : 1) * (i ? -arrow : arrow);
     draw(ref.u, ref.v + dir * ref.inset, ref.u, axis + dir * extension, extWidth);
     draw(ref.u, axis, limits[i]!, axis, width);
-    // 内箭头两翼在尺寸线两侧对称，轴向长度为 ARROWSIZE。
+    // 箭头两翼在尺寸线两侧对称，轴向长度为 ARROWSIZE。
     for (const side of [-1, 1]) draw(ref.u, axis, tip, axis + side * arrow / 3, width);
   }
   const label = emptyText();
-  const unit = val("TEXTFORMAT") === "10mil" ? "mm" : "";
-  label.text = val("TEXTPREFIX") + (right - left).toFixed(Number(val("TEXTPRECISION"))) + unit + val("TEXTSUFFIX");
+  const measured = (right - left) / (unit === "cm" ? 10 : unit === "mil" ? 0.0254 : 1);
+  const suffix = val("TEXTFORMAT") === "10mil" ? unit : "";
+  label.text = val("TEXTPREFIX") + measured.toFixed(Number(val("TEXTPRECISION"))) + suffix + val("TEXTSUFFIX");
   label.altiumLayer = layer;
   label.xMm = tx; label.yMm = ty; label.angleDeg = angle; label.heightMm = height;
   label.fmt.fontType = ttf ? 1 : 0; label.fmt.strokeWidthMm = pen;

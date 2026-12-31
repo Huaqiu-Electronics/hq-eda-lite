@@ -150,6 +150,14 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       "radius",
       "extra_json"
     );
+    // CPR1 铜段的类型 3 是有向整圆。通用图形的同号类型表示椭圆，不能混用采样器。
+    if (exportProfile.vendor === "allegro" && seg.st === 3 && Math.abs(seg.sweepAngleDeg ?? 0) === 360 && (seg.rad ?? 0) > 0 &&
+        seg.x1 === seg.x2 && seg.y1 === seg.y2 && Number.isSafeInteger(seg.cx) && Number.isSafeInteger(seg.cy) &&
+        // 有向整圆允许任意合法起点。以整数半径核对正式端点，不由重合点猜测弧型。
+        Number.isSafeInteger(seg.x1) && Number.isSafeInteger(seg.y1) && Number.isSafeInteger(seg.rad) &&
+        (BigInt(seg.x1)-BigInt(seg.cx!))**2n + (BigInt(seg.y1)-BigInt(seg.cy!))**2n === BigInt(seg.rad!)**2n) {
+      seg.st = 2;
+    }
     pc.segs.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
   tBench = benchMark("copper_pour index+segs", tBench);
@@ -475,7 +483,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     return areaApprox(b) - areaApprox(a);
   };
   const pins = pinGeometry(proj, { formalPadsOnly: fromKicad || context.fromAltiumVendor || exportProfile.vendor === "allegro" });
-  const deferredClears: Array<{ lid: number; flash: PourFlash }> = [];
+  const deferredClears: Array<{ lid: number; flash: PourFlash; rid: string }> = [];
 
   // 仅合成同层、同网的 ACTUAL 实铜曝光。不得根据编辑框猜测岛的归属。
   // 所有权和导入时的独立区域保持不变，其他网的孔也不参与此布尔运算。
@@ -631,7 +639,10 @@ export function renderGerbvCopperPours(context: GerbvSession) {
   // 不把轮廓重新量化为一个中心点和两项光圈尺寸。负片及其它来源维持原路径。
   const frame = exportProfile.vendor === "allegro" ? solderPadFrame(proj) : undefined;
   const pendingRects = new Map<number, PourFlash[]>();
-  for (const [index, { rid, lid, outers, holes }] of prepared.entries()) {
+  // 已由导入声明在 CLEAR 后绘制的实心岛只入队一次。不同源实例即使同位也各画一次。
+  const lateIslands: PreparedPour[] = [];
+  for (const [index, item] of prepared.entries()) {
+    const { rid, lid, outers, holes } = item;
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
     // 负片暗孔在全部 ACTUAL 开窗之后曝光，盘闪仍由 padstack 路径负责。
@@ -689,14 +700,19 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       ...pourLpcOptsFromProfile(exportProfile),
       sample: sampleOpts,
     };
-    fillRegionWithHoleSegs(img, outers[0], polyHoles, false, 0.1, false, cadenceLpc);
-    for (let i = 1; i < outers.length; i++) {
-      fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, cadenceLpc);
+    if (exportProfile.vendor === "allegro" && !holes.length && etchAfterPadsLayerIds.has(lid)) {
+      lateIslands.push(item);
+    } else {
+      fillRegionWithHoleSegs(img, outers[0], polyHoles, false, 0.1, false, cadenceLpc);
+      for (let i = 1; i < outers.length; i++) {
+        fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, cadenceLpc);
+      }
     }
+    // 共边矩形按原索引完成清除，不能因该序号的暗岛延后而漏掉。
     for (const flash of pendingRects.get(index) ?? []) emitPlaneHoleFlash(img, flash, true);
     for (const flash of clearFlashes) {
       if (flash.shape === "rect") emitPlaneHoleFlash(img, flash, true);
-      else deferredClears.push({ lid, flash });
+      else deferredClears.push({ lid, flash, rid });
     }
     // 每条铺铜的进度记账属于本循环（rid/holes 只在此作用域有效）。
     emittedRegions.add(rid);
@@ -723,22 +739,29 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       }
     });
   }
-  for (const { lid, flash } of deferredClears) {
+  // 此批次只有 CLEAR，之间没有 DARK。完全相同的圆形指令是幂等的。
+  // 保留工程中各岛的孔和归属，仅在同一层的连续清除批次内消除重复闪盘。
+  // 同一 ACTUAL 内的独立 VOID 仍逐个曝光。不同区域的相同批次取重数并集。
+  const cleared = new Map<string, number>();
+  const local = new Map<string, number>();
+  let region: string | undefined;
+  for (const { lid, flash, rid } of deferredClears) {
+    if (exportProfile.vendor === "allegro" && flash.shape === "circle") {
+      const key = [lid, flash.x, flash.y, flash.w].join("/");
+      if (region!==rid) {
+        local.clear();
+        region=rid;
+      }
+      const count=(local.get(key) ?? 0)+1;
+      local.set(key,count);
+      if ((cleared.get(key) ?? 0)>=count) continue;
+      cleared.set(key,count);
+    }
     emitPlaneHoleFlash(ensure(lid), flash, true);
   }
-  // 金标胶片 ETCH 在 PIN/VIA 之后时，无孔碎岛画在 antipad Clear 之后（45 L2 / 12 TOP）。
-  // ETCH 先于盘孔的胶片（07 BOTTOM）不重铺，否则会盖回金标开窗。
-  if (exportProfile.vendor === "allegro") {
-    const islandLpc = {
-      ...pourLpcOptsFromProfile(exportProfile),
-      sample: sampleOpts,
-    };
-    for (const p of prepared) {
-      if (p.holes.length > 0) continue;
-      if (!etchAfterPadsLayerIds.has(p.lid)) continue;
-      // Plot negative 胶片：金标岛是 LPC 窗口（反相），主循环已刻意不画正片铜；
-      // 这里再画 LPD 岛会整岛 XOR（19 L6/L7 约 1860 mm²）。
-      if (planeNegLayerIds.has(p.lid)) continue;
+  if (lateIslands.length) {
+    const islandLpc = { ...pourLpcOptsFromProfile(exportProfile), sample: sampleOpts };
+    for (const p of lateIslands) {
       const img = ensure(p.lid);
       for (const outer of p.outers) {
         fillRegionWithHoleSegs(img, outer, [], false, 0.1, false, islandLpc);

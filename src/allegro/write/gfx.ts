@@ -156,15 +156,22 @@ function strokeCoord(ctx: WriteCtx, gfx: AllegroGfx): (mm: number) => number {
 function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNodes?: Map<number,string>): void {
   if (gfx.pts.length < 2) return;
   const coord = strokeCoord(ctx, gfx);
-  let minX = gfx.pts[0]!.xMm;
-  let maxX = minX;
-  let minY = gfx.pts[0]!.yMm;
-  let maxY = minY;
+  let minX = gfx.pts[0]!.xMm; let maxX = minX;
+  let minY = gfx.pts[0]!.yMm; let maxY = minY;
   for (const pt of gfx.pts) {
     minX = Math.min(minX, pt.xMm);
     maxX = Math.max(maxX, pt.xMm);
     minY = Math.min(minY, pt.yMm);
     maxY = Math.max(maxY, pt.yMm);
+  }
+  // 同端点单弧的索引范围是整个圆。实际起点与旋向仍由 graphic_path_segment 保存。
+  if (gfx.pts.length === 2) {
+    const start = gfx.pts[0]!, end = gfx.pts[1]!;
+    if (end.isArc && end.radiusMm > 0 && start.xMm === end.xMm && start.yMm === end.yMm &&
+        (end.cxMm !== end.xMm || end.cyMm !== end.yMm)) {
+      minX = end.cxMm - end.radiusMm; maxX = end.cxMm + end.radiusMm;
+      minY = end.cyMm - end.radiusMm; maxY = end.cyMm + end.radiusMm;
+    }
   }
   const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
   ctx.edit.table("graphic_path").add({

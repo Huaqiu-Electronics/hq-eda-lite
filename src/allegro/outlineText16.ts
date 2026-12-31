@@ -68,7 +68,8 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       if (id) pins.set(id,pins.has(id) ? -1 : i);
       continue;
     }
-    const etch = (h & 0xffffff) === 0x060231;
+    // 实例的 ETCH 字串可以不带 0x200。是否允许普通字由所属链决定。
+    const etch = (h & 0xfffdff) === 0x060031;
     if (!(view && kind === 0x31 && films.has(h >>> 16)) && !etch && kind !== 3 && kind !== 0x30 && h !== 0xfd010031 && h !== 0xf0010031 &&
         h !== 0xf1010031 && h !== 0xf6090031 && h !== 0xf7090031 && h !== 0xfa0d0031 && h !== 0xfb0d0031 &&
         h !== 0xf9010031 && h !== 0xf2090031 && h !== 0xfc0d0031 && h !== 0xfd0d0031 && h !== 0xfa020031 && h !== 0xfb020031) continue;
@@ -76,15 +77,20 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
     if (kind === 0x30 && !u32(data, i+12)) continue;
     // 图形文字必须有图层类。无类的 0x30 数值也能出现在索引数组中，不能占用包装键。
     if (kind === 0x30 && !(h & 0xff0000)) continue;
-    const dest = kind === 0x31 || etch ? strings : links;
     const id = u32(data, i + 4);
     if (!id) continue;
-    const prev = dest.get(id);
-    if (dest === links && prev !== undefined) {
+    // ETCH 与 BOARD 可共用正文键。层类和子类共 16 位，联合键在 53 位精确整数内。
+    if (kind === 0x31 || etch) {
+      const code = (h >>> 16)*0x100000000 + id;
+      strings.set(code,strings.has(code) ? -1 : i);
+      continue;
+    }
+    const prev = links.get(id);
+    if (prev !== undefined) {
       if (prev >= 0 && kind === 0x30 && (u32(data,prev)&65535) === 0x30) pairs.set(id,[prev,i]);
       else pairs.delete(id);
     }
-    dest.set(id,prev === undefined ? i : -1);
+    links.set(id,prev === undefined ? i : -1);
   }
   // 键字也可能长得像 0x30。只有其所属记录能独立验证时才剔除。
   function embedded(at: number, other: number) {
@@ -123,7 +129,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       key = u32(data, at + 8);
       const head = u32(data, at);
       if (pin && head !== 0xf1010030 && head !== 0xf0010030) continue;
-      // 0x06 的 02 标志字串属于板级 ETCH 文字链，普通 00 字串仍由 collectEtchTexts 负责。
+      // 板级普通 ETCH 字由 collectEtchTexts 负责。实例必须沿自身 +44 链回到该实例。
       const etch = !view && (head & 0xffffff) === 0x060030 && (head >>> 24) < copperCount;
       const assembly = (head === 0xfc0d0030 || head === 0xfd0d0030) && films.has(head >>> 16);
       const boardLabel = (head === 0xf0010030 || head === 0xf1010030) && films.has(head >>> 16);
@@ -138,8 +144,9 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
         : etch || head === 0xfd010030 || head === 0xf0010030 || head === 0xf1010030 ||
           (packageSilk && silkFaces.has(head === 0xf6090030));
       if (!supported || at + 40 > data.length) continue;
-      const s = strings.get(u32(data, at + 12)) ?? -1;
-      if (s < 0 || u32(data,s) !== head + (etch ? 0x201 : 1) || u32(data,s+8) !== u32(data,at+4) || u32(data,s+12) !== u32(data,at+24) ||
+      const s = strings.get((head >>> 16)*0x100000000 + u32(data, at + 12)) ?? -1;
+      const ordinaryEtch = etch && pkg && s >= 0 && u32(data,s) === head + 1;
+      if (s < 0 || u32(data,s) !== head + (etch && !ordinaryEtch ? 0x201 : 1) || u32(data,s+8) !== u32(data,at+4) || u32(data,s+12) !== u32(data,at+24) ||
           u32(data,s+16) !== u32(data,at+28)) continue;
       const length = u32(data, s + 20) >>> 16;
       if (!length || s + 24 + length > data.length) continue;
