@@ -104,8 +104,8 @@ export function incident172(data: Buffer, owner: number, at: number,
                            tracks: ReadonlyMap<number,number>, contacts: ReadonlyMap<number,number>,
                            headOff = 32) {
   const seen = new Set<number>();
-  // 16.6 修订 3 的 TRACK / CONTACT 使用旧端点布局，25.1 仅后移 CONTACT。
-  const legacy = u32(data,0) === 0x131503;
+  // 16.x 的 TRACK / CONTACT 使用旧端点布局，25.1 仅后移 CONTACT。
+  const legacy = (u32(data,0) >>> 16) === 0x13;
   const trackOffset = legacy ? 28 : 36;
   const contactOffset = legacy ? 24 : isLayout25(u32(data,0)) ? 32 : 28;
   if (at + headOff + 4 > data.length) return seen;
@@ -130,23 +130,27 @@ export function incident172(data: Buffer, owner: number, at: number,
  * and ETCH SHAPE. Prove both references and the closed child chain before
  * using the source width and position independently of component extents.
  */
-function trackLinks172(data: Buffer, heads: Map<number,number>) {
+function trackLinks172(data: Buffer, heads: Map<number,number>, branched: Set<number>) {
   const result = new Map<number, { at: number; island: number }>();
   if ((u32(data, 0) & 0xffffff00) !== 0x140400 && !isLayout25(u32(data,0))) return result;
   const tracks = new Map<number,number>(), shapes = new Map<number,number>();
+  const branches = new Map<number,number>();
   const contactSize = isLayout25(u32(data,0)) ? 52 : 48;
+  // 只在已核实的 17.2 布局中放行带位 30 的直段。
+  const lineMask = u32(data,0) === 0x140400 ? 0x40000200 : 0x200;
   const contacts = new Map<number,number>();
   const pins = new Map<number,number>(), vias = new Map<number,number>(), ends = new Map<number,number>();
   for (let i = 0; i + 16 <= data.length; i += 4) {
     const tag = u32(data,i), kind = tag & 0x00ffffff;
     let index: Map<number,number>;
     if ((kind === 0x060005 || (kind === 0x060205 && u32(data,0) === 0x140400)) && i+kTrackSize <= data.length) index = tracks;
+    else if (tag === 4 && u32(data,0) === 0x140400 && i+20 <= data.length) index = branches;
     else if (kind === 0x060009 && i+contactSize <= data.length) index = contacts;
     else if (kind === 0x060028 || kind === 0x060228) index = shapes;
     else if (kind === 0x0c0032 || kind === 0x0c0232) index = pins;
     else if (data[i] === kTypeVia && data[i+1]! <= 2 && data[i+2] === kClassVia &&
              viaSubclassInRange(data[i+3]!) && i+kViaSize <= data.length) index = vias;
-    else if ((tag & ~0x200) >= kTypeSegH && (tag & ~0x200) <= kTypeSegV &&
+    else if ((tag & ~lineMask) >= kTypeSegH && (tag & ~lineMask) <= kTypeSegV &&
              i+kSegSize <= data.length && u32(data,i+8) === u32(data,i+12)) index = ends;
     else continue;
     // A repeated key in a type domain cannot identify a unique object.
@@ -164,6 +168,8 @@ function trackLinks172(data: Buffer, heads: Map<number,number>) {
     if (at < 0) continue;
     // TRACK +56 declares the first segment even for non-thermal paths.
     heads.set(key,u32(data,at+56));
+    // 普通走线须回指唯一的 BRANCH，不能用未登记的父键或封装局部定义。
+    if ((branches.get(u32(data,at+12)) ?? -1) >= 0) branched.add(key);
     if (!(u32(data,at+16) & 0x8000)) continue;
     const branch = u32(data,at+12), seg = ends.get(u32(data,at+56)) ?? -1;
     if (!branch || seg < 0 || u32(data,seg+12) !== key) continue;
@@ -188,7 +194,11 @@ function trackLinks172(data: Buffer, heads: Map<number,number>) {
  * Incomplete chains (including mixed arcs) must not be partially reordered.
  */
 function orderTrack172(segs: AllegroSeg[], indices: number[], next: number[], head: number) {
-  if (indices.length < 2 || !head) return;
+  if (!indices.length || !head) return;
+  if (indices.length === 1) {
+    const i = indices[0]!;
+    return segs[i]!.sourceKey === head && next[i] === segs[i]!.sourcePathKey;
+  }
   const parent = segs[indices[0]!]!.sourcePathKey;
   const remaining = new Map<number,number>();
   for (const i of indices) {
@@ -210,6 +220,63 @@ function orderTrack172(segs: AllegroSeg[], indices: number[], next: number[], he
   }
   if (remaining.size) return;
   indices.forEach((i,j) => { segs[i] = chain[j]!; });
+  return true;
+}
+
+/** 走线成弧及混合链校验共用原始 DBU 参数，不能将损坏的 ARC 当作两点间直线。 */
+function trackArc(data: Buffer, i: number, allowClosed = false) {
+  const width = u32(data, i + 24);
+  // 父 TRACK 已登记。弧宽沿用源记录，不再用原始单位上限截断。
+  if (width < kWidthMin) return;
+  const sx = i32(data, i + 28);
+  const sy = i32(data, i + 32);
+  const ex = i32(data, i + 36);
+  const ey = i32(data, i + 40);
+  if (!allowClosed && sx === ex && sy === ey) return;
+  // ARC +44 储存圆心 X 的高字。三项都按高字在前的双精度原板单位解码。
+  const circle = readArcTriple(data,i+44);
+  if (!circle || (allowClosed && sx === circle.x && sy === circle.y)) return;
+  // 端点必须落在源圆心和半径上。载荷里碰巧等于弧头的记录对不上这两个端点。
+  const tol = Math.max(1, circle.r * 1e-6);
+  if (Math.abs(Math.hypot(sx - circle.x, sy - circle.y) - circle.r) > tol ||
+      Math.abs(Math.hypot(ex - circle.x, ey - circle.y) - circle.r) > tol) return;
+  return { width, sx, sy, ex, ey, circle };
+}
+
+/** 只对含待核直段的 17.2 路径收集弧。临时段仅参与同父链验证，正式弧由原入口输出一次。 */
+function verifyMixed172(data: Buffer, units: AllegroBoard["units"], segs: AllegroSeg[], next: number[],
+                        paths: Map<number,number[]>, heads: Map<number,number>, pending: Set<number>) {
+  const parents = new Set<number>();
+  for (const i of pending) {
+    const id = segs[i]!.sourcePathKey;
+    if (id && paths.has(id)) parents.add(id);
+  }
+  if (!parents.size) return;
+  const arcs = new Map<number, number[]>();
+  for (let at=0; at+84<=data.length; at+=4) {
+    if ((u32(data,at) & ~0x40000200) !== kTypeArc) continue;
+    const owner = u32(data,at+12);
+    if (!parents.has(owner) || !u32(data,at+4)) continue;
+    const offsets = arcs.get(owner) ?? [];
+    offsets.push(at);
+    arcs.set(owner,offsets);
+  }
+  for (const [owner, offsets] of arcs) {
+    const slots = paths.get(owner)!;
+    const proof = slots.map(i => segs[i]!);
+    const links = slots.map(i => next[i]!);
+    // 次序只由首键及后继决定。重键、环路或不连续均使整条混合链无法证明。
+    for (const at of offsets) {
+      const g = trackArc(data, at);
+      if (!g || (g.width|0) <= 0) continue;
+      proof.push({ ...proof[0]!, sourceKey:u32(data,at+4), isArc:true,
+        x1Mm:units.rawToMm(g.sx), y1Mm:units.rawToMm(g.sy),
+        x2Mm:units.rawToMm(g.ex), y2Mm:units.rawToMm(g.ey) });
+      links.push(u32(data,at+8));
+    }
+    if (proof.length>slots.length && orderTrack172(proof, proof.map((_,i)=>i), links, heads.get(owner)!))
+      for (const i of slots) pending.delete(i);
+  }
 }
 
 export function scanSegments17(
@@ -223,11 +290,14 @@ export function scanSegments17(
   const segs: AllegroSeg[] = [];
   const heads = new Map<number,number>(), paths = new Map<number,number[]>();
   const next: number[] = [];
-  const bridges = trackLinks172(data,heads);
+  const branched = new Set<number>(), pending = new Set<number>();
+  const bridges = trackLinks172(data,heads,branched);
   for (let i = 0; i + kSegSize <= data.length; i++) {
     const type = data[i]!;
     if (type !== kTypeSegH && type !== kTypeSegD && type !== kTypeSegV) continue;
-    if (data[i + 2] !== 0 || data[i + 3] !== 0) continue;
+    // 带位 30 的直段必须字对齐，并沿 TRACK 首段、后继和回链核实。
+    const flagged = data[i+3] === 0x40 && !(i%4) && u32(data,0) === 0x140400;
+    if (data[i + 2] !== 0 || (data[i + 3] !== 0 && !flagged)) continue;
     if (data[i + 1] !== 0 && data[i + 1] !== 2) continue;
     const field = i + 4;
     const parent = u32(data, field + 8);
@@ -247,9 +317,12 @@ export function scanSegments17(
     if (type === kTypeSegV && sx !== ex) continue;
     const layerIndex = subclassByKey.get(parent);
     if (layerIndex === undefined) continue;
-    if (bridge === undefined && (!inBoard(sx, sy, box) || !inBoard(ex, ey, box))) continue;
+    // 器件放置范围不能裁剪有完整 BRANCH 和 TRACK 段链的导体。
+    const outside = !bridge && (!inBoard(sx, sy, box) || !inBoard(ex, ey, box));
+    if (outside && (i%4 || !branched.has(parent))) continue;
     const widthMm = units.rawToMm(width | 0);
     if (!(widthMm > 0)) continue;
+    if (outside || flagged) pending.add(segs.length);
     if (heads.has(parent)) {
       const positions = paths.get(parent) ?? [];
       positions.push(segs.length);
@@ -274,8 +347,14 @@ export function scanSegments17(
       sourcePathKey: parent,
     });
   }
-  for (const [id,indices] of paths) orderTrack172(segs,indices,next,heads.get(id)!);
-  return segs;
+  // 只有从 +56 经唯一后继连续回到 TRACK 自身，才能提交待核实的段。
+  for (const [id,indices] of paths) {
+    if (orderTrack172(segs,indices,next,heads.get(id)!) && pending.size)
+      for (const i of indices) pending.delete(i);
+  }
+  // 直线扫描阶段尚未发布 ARC，须用同一条完整混合链核实带标志段。
+  if (pending.size && u32(data,0)===0x140400) verifyMixed172(data,units,segs,next,paths,heads,pending);
+  return pending.size ? segs.filter((_,i)=>!pending.has(i)) : segs;
 }
 
 export function readTracks17(board: AllegroBoard, data: Buffer): void {
@@ -304,6 +383,29 @@ export function readTracks17(board: AllegroBoard, data: Buffer): void {
   );
 }
 
+/** 17.2 ETCH LINE +24 的单弧链。拒绝同键 TRACK、重复 LINE 及弧键歧义。 */
+function singleArcLines(data: Buffer) {
+  const heads = new Map<number,number>(), arcs = new Map<number,number>();
+  for (let i=0; i+kLineSize<=data.length; i+=4) {
+    const tag = u32(data,i), kind = tag & 0xffffff;
+    if (kind===0x60014 || kind===0x60005 || kind===0x60205) {
+      const id=u32(data,i+4);
+      heads.set(id,kind===0x60014 && !heads.has(id) ? u32(data,i+24) : 0);
+    } else if ((tag & ~0x40000200)===kTypeArc && i+84<=data.length) {
+      const id=u32(data,i+4);
+      arcs.set(id,arcs.has(id) ? -1 : i);
+    }
+  }
+  const result = new Map<number,number>();
+  for (const [parent,key] of heads) {
+    const at=arcs.get(key) ?? -1;
+    // 首段同时为尾段，next 和 parent 都须指向同一条已登记的描边。
+    if (parent && key && at>=0 && u32(data,at+8)===parent && u32(data,at+12)===parent)
+      result.set(parent,at);
+  }
+  return result;
+}
+
 /** ETCH arcs whose parent is a scanned TRACK (AllegroArcScan, 17.x field offsets). */
 function appendTrackArcs17(
   data: Buffer,
@@ -315,6 +417,7 @@ function appendTrackArcs17(
   const units = board.units;
   const seen = new Set<number>();
   let written = 0;
+  let fullLines: Map<number,number> | undefined;
   // 17.2/25.1 ARC 按四字节对齐，圆参数后还有四个包围盒坐标。
   for (let i = 0; i + 84 <= data.length; i += 4) {
     // 17.2 的 0x200 是段状态位，弧的顺逆仍由 0x40000000 单独声明。
@@ -326,21 +429,16 @@ function appendTrackArcs17(
     if (key === 0 || key > kKeyMax || seen.has(key)) continue;
     const layerIndex = subclassByKey.get(parent);
     if (layerIndex === undefined || layerIndex >= board.copperCount) continue;
-    const width = u32(data, i + 24);
-    // 父 TRACK 已登记。弧宽沿用源记录，不再用原始单位上限截断。
-    if (width < kWidthMin) continue;
-    const sx = i32(data, i + 28);
-    const sy = i32(data, i + 32);
-    const ex = i32(data, i + 36);
-    const ey = i32(data, i + 40);
-    if (sx === ex && sy === ey) continue;
-    // ARC +44 储存圆心 X 的高字。三项都按高字在前的双精度原板单位解码。
-    const circle = readArcTriple(data,i+44);
-    if (!circle) continue;
-    // 端点必须落在源圆心和半径上。载荷里碰巧等于弧头的记录对不上这两个端点。
-    const tol = Math.max(1, circle.r * 1e-6);
-    if (Math.abs(Math.hypot(sx - circle.x, sy - circle.y) - circle.r) > tol ||
-        Math.abs(Math.hypot(ex - circle.x, ey - circle.y) - circle.r) > tol) continue;
+    // 只在实际出现等端点弧时核实 LINE 单弧链。普通 TRACK 不引入零长段。
+    const full = i32(data,i+28)===i32(data,i+36) && i32(data,i+32)===i32(data,i+40);
+    if (full) {
+      if (u32(data,0)!==0x140400) continue;
+      fullLines ??= singleArcLines(data);
+      if (fullLines.get(parent)!==i) continue;
+    }
+    const geometry = trackArc(data, i, full);
+    if (!geometry) continue;
+    const { width, sx, sy, ex, ey, circle } = geometry;
     const scale = units.unitToMm() / units.divOrDef();
     const widthMm = units.rawToMm(width | 0);
     if (!(widthMm > 0)) continue;

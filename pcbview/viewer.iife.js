@@ -1,4 +1,86 @@
 (() => {
+  var __create = Object.create;
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __getProtoOf = Object.getPrototypeOf;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
+    get: (a, b) => (typeof require !== "undefined" ? require : a)[b]
+  }) : x)(function(x) {
+    if (typeof require !== "undefined") return require.apply(this, arguments);
+    throw Error('Dynamic require of "' + x + '" is not supported');
+  });
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+    // If the importer is in node compatibility mode or this is not an ESM
+    // file that has been converted to a CommonJS file using a Babel-
+    // compatible transform (i.e. "__esModule" has not been set), then set
+    // "default" to the CommonJS "module.exports" for node compatibility.
+    isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+    mod
+  ));
+
+  // drcStatus.mjs
+  function drcStatus(meta, en = false) {
+    const { rows = [], results = [], warnings = [], summary = {}, enabledCount } = meta;
+    const disabled = enabledCount === 0 || meta.selection?.mode === "settings" && meta.selection.enabled?.length === 0;
+    if (disabled) {
+      return {
+        state: "disabled",
+        title: en ? "DRC not run" : "DRC \u672A\u6267\u884C",
+        empty: en ? "Enable at least one rule in DRC settings and run again." : "\u672A\u542F\u7528\u68C0\u67E5\u89C4\u5219\uFF0C\u8BF7\u5728 DRC \u8BBE\u7F6E\u4E2D\u542F\u7528\u89C4\u5219\u540E\u91CD\u65B0\u68C0\u67E5\u3002",
+        details: []
+      };
+    }
+    const pours = meta.precision?.pours || [];
+    const partial = results.filter((rule) => rule.partial).map((rule) => rule.id);
+    const problems = [...new Set(warnings.filter((w) => typeof w === "string" && w.trim()))];
+    const incomplete = meta.partial || summary.partial || summary.errorsLowerBound || summary.complete === false || partial.length || problems.length || pours.length;
+    const count = summary.errors ?? (results.length && results.every((r) => Number.isFinite(r.count)) ? results.reduce((sum, rule) => sum + rule.count, 0) : rows.length);
+    const truncated = meta.truncated || summary.truncated || count > rows.length;
+    const details = [];
+    if (pours.length) {
+      details.push(en ? "Precision data could not be decoded. The listed rules could not check all affected copper." : "\u94FA\u94DC\u7CBE\u5EA6\u6570\u636E\u6682\u65F6\u65E0\u6CD5\u89E3\u7801\uFF0C\u4EE5\u4E0B\u89C4\u5219\u65E0\u6CD5\u5B8C\u6574\u68C0\u67E5\u76F8\u5173\u94DC\u533A\u3002");
+      for (const pour of pours) {
+        details.push((en ? "Copper pour " : "\u94DC\u533A ") + pour.id + " [" + pour.roles.join(", ") + "] \xB7 " + pour.ruleIds.join(", "));
+      }
+    }
+    if (!pours.length && partial.length) details.push((en ? "Incomplete rules \xB7 " : "\u672A\u5B8C\u6210\u7684\u89C4\u5219 \xB7 ") + partial.join(", "));
+    for (const warning of problems) {
+      if (!pours.length || !warning.includes("copper.precision_codec_required")) details.push(warning);
+    }
+    if (truncated) details.push(en ? "Only part of the report is shown. Narrow the scope to see more." : "\u660E\u7EC6\u5DF2\u622A\u65AD\uFF0C\u8BF7\u7F29\u5C0F\u68C0\u67E5\u8303\u56F4\u540E\u67E5\u770B\u5176\u4F59\u660E\u7EC6\u3002");
+    if (incomplete) {
+      const reason = pours.length ? en ? " \xB7 Precision data unavailable" : " \xB7 \u94FA\u94DC\u7CBE\u5EA6\u6570\u636E\u65E0\u6CD5\u89E3\u7801" : "";
+      return {
+        state: "incomplete",
+        title: (en ? "DRC incomplete \xB7 " + count + " confirmed" : "DRC \u68C0\u67E5\u4E0D\u5B8C\u6574 \xB7 \u5DF2\u786E\u8BA4 " + count + " \u6761\u8FDD\u4F8B") + reason,
+        empty: en ? "No details to show. This result cannot confirm a pass." : "\u6682\u65E0\u53EF\u663E\u793A\u7684\u660E\u7EC6\uFF0C\u4E0D\u80FD\u636E\u6B64\u5224\u5B9A\u68C0\u67E5\u901A\u8FC7\u3002",
+        details
+      };
+    }
+    if (truncated) return {
+      state: "truncated",
+      title: en ? "DRC report truncated \xB7 " + rows.length + " shown" : "DRC \u660E\u7EC6\u5DF2\u622A\u65AD \xB7 \u663E\u793A " + rows.length + " \u6761",
+      empty: en ? "No details returned. Narrow the scope and run again." : "\u672A\u8FD4\u56DE\u660E\u7EC6\uFF0C\u8BF7\u7F29\u5C0F\u68C0\u67E5\u8303\u56F4\u540E\u91CD\u8BD5\u3002",
+      details
+    };
+    return {
+      state: "complete",
+      title: en ? "DRC complete \xB7 " + count + " violation(s)" : "DRC \u5B8C\u6210 \xB7 " + count + " \u6761\u8FDD\u4F8B",
+      empty: en ? "Check finished. No violations found." : "\u68C0\u67E5\u5B8C\u6210\uFF0C\u672A\u53D1\u73B0\u8FDD\u4F8B\u3002",
+      details
+    };
+  }
+
   // webview/rnShader.js
   var RN_VS = `#version 300 es
 precision highp float;
@@ -81,6 +163,13 @@ void main() {
           lodCull = true;
         }
       }
+    } else if (aKind > 5.5 && aKind < 6.5) {
+      // \u677F\u5B57\u7B14\u753B\u7684\u5C40\u90E8 X \u6CBF\u7EBF\u6BB5\uFF0C\u5411\u5916\u6269\u4E00\u50CF\u7D20\u5BB9\u7EB3\u6297\u952F\u9F7F\u8FB9\u7F18\u3002
+      float halfLen = length(aAux.xy);
+      vec2 axis = halfLen > 0.0 ? aAux.xy / halfLen : vec2(1.0, 0.0);
+      localOut = aLocal * (vec2(halfLen, 0.0) + aAux.z + 1.0 / uScale);
+      docPos = aPos + axis * localOut.x + vec2(-axis.y, axis.x) * localOut.y;
+      lodCull = aAux.w * uScale < uLodMinPx;
     } else if (aKind > 4.5 && aKind < 5.5) {
       float halfPx = aAux.r * uScale;
       if (uLodMinPx > 0.0 && aAux.b < 0.5 && halfPx * 2.0 < uLodMinPx) {
@@ -150,6 +239,8 @@ void main() {
   vLocal = localOut;
   if (aKind > 8.5 && aKind < 9.5) {
     vGeomAux = vec4(aAux.r, abs(aAux.g), aAux.b, aAux.a);
+  } else if (aKind > 5.5 && aKind < 6.5) {
+    vGeomAux = vec4(length(aAux.xy), aAux.z, 0.0, 0.0);
   } else {
     vGeomAux = vec4(0.0);
   }
@@ -376,6 +467,13 @@ void main() {
     }
   } else if (vKind > 8.5 && vKind < 9.5) {
     fragColor = vec4(layerRgb, arcEdgeCov);
+  } else if (vKind > 5.5 && vKind < 6.5) {
+    float dist = length(vec2(max(abs(vLocal.x) - vGeomAux.x, 0.0), vLocal.y));
+    float pixel = max(length(vec2(dFdx(vLocal.y), dFdy(vLocal.y))), 1e-7);
+    float cov = clamp((vGeomAux.y - dist) / pixel + 0.5, 0.0, 1.0);
+    cov = min(cov, 2.0 * vGeomAux.y / pixel);
+    if (cov < 0.02) discard;
+    fragColor = vec4(layerRgb, cov);
   } else if (vKind > 4.5 && vKind < 5.5) {
     if (hasLayerFillStyle > 0.5 && dispMode > 0.5 - 1e-3 && dispMode < 1.5 + 1e-3) {
       float strokePx = max(hatchLw, 1.0);
@@ -640,7 +738,7 @@ void main() {
       buf.writeVertex14(cx, cy, cosA, sinA, v[0] * scale, v[1] * scale, v[2], v[3], tipKind, obj);
     }
   }
-  function stampTipLine(buf, atlas, text, hAlign, mirrored, cx, cy, scale, angle, tipKind, obj) {
+  function stampTipLine(buf, atlas, text, hAlign, mirrored, cx, cy, scale, angle, tipKind, obj, maxWidth) {
     if (!(scale > 0) || !text) return;
     const line = String(text);
     let textWem = 0;
@@ -661,7 +759,8 @@ void main() {
     if (hAlign === 1) pen = 0;
     else if (hAlign === 2) pen = -textWem;
     else pen = -textWem * 0.5;
-    const xSign = mirrored ? -1 : 1;
+    const fitX = maxWidth > 0 && textWem > 0 ? Math.min(1, maxWidth / (textWem * scale)) : 1;
+    const xSign = mirrored ? -fitX : fitX;
     const cosA = Math.cos(angle);
     const sinA = Math.sin(angle);
     for (const g of glyphs) {
@@ -671,8 +770,8 @@ void main() {
       }
       const x0 = xSign * pen;
       const x1 = xSign * (pen + g.advanceEm);
-      const u0 = mirrored ? g.u1 : g.u0;
-      const u1 = mirrored ? g.u0 : g.u1;
+      const u0 = g.u0;
+      const u1 = g.u1;
       stampCharQuad(buf, x0, x1, u0, g.v0, u1, g.v1, cx, cy, scale, cosA, sinA, tipKind, obj);
       pen += g.advanceEm;
     }
@@ -1596,6 +1695,34 @@ void main() {
     if (t?.designator) return opts?.showRefDes !== false;
     return opts?.showText !== false;
   }
+  function drawLabelVector(ctx, vector, minX, maxY, ppm, color) {
+    ctx.save();
+    ctx.scale(ppm, -ppm);
+    ctx.translate(-minX, -maxY);
+    ctx.fillStyle = ctx.strokeStyle = color;
+    ctx.lineCap = "round";
+    const a = vector.lines || [];
+    for (let i = 0; i < a.length; i += 5) {
+      if (!i || a[i + 4] !== a[i - 1]) {
+        if (i) ctx.stroke();
+        ctx.beginPath();
+        ctx.lineWidth = a[i + 4];
+      }
+      ctx.moveTo(a[i], a[i + 1]);
+      ctx.lineTo(a[i + 2], a[i + 3]);
+    }
+    if (a.length) ctx.stroke();
+    for (const face of vector.faces || []) {
+      ctx.beginPath();
+      for (const ring of face) {
+        ctx.moveTo(...ring[0]);
+        for (let i = 1; i < ring.length; i++) ctx.lineTo(...ring[i]);
+        ctx.closePath();
+      }
+      ctx.fill("evenodd");
+    }
+    ctx.restore();
+  }
 
   // webview/rnDirect.js
   var OBJ_ROWS = 18;
@@ -1742,6 +1869,25 @@ void main() {
   function hitsBakeDoc(minX, minY, maxX, maxY, doc) {
     if (!doc) return true;
     return !(maxX < doc.minX || minX > doc.maxX || maxY < doc.minY || minY > doc.maxY);
+  }
+  var strokeCorners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
+  function writeLabelMesh(buf, vector, size, obj) {
+    const a = vector.lines || [];
+    for (let i = 0; i < a.length; i += 5) {
+      const cx = (a[i] + a[i + 2]) / 2;
+      const cy = (a[i + 1] + a[i + 3]) / 2;
+      const dx = a[i + 2] - cx;
+      const dy = a[i + 3] - cy;
+      for (const [u, v] of strokeCorners) {
+        buf.writeVertex14(cx, cy, dx, dy, a[i + 4] / 2, size, u, v, 6, obj);
+      }
+    }
+    for (const [outer, ...holes] of vector.faces || []) {
+      const tris = triangulateWithHoles(outer, holes);
+      for (let i = 0; i < tris.length; i += 6) {
+        writeTriangleVerts(buf, tris[i], tris[i + 1], tris[i + 2], tris[i + 3], tris[i + 4], tris[i + 5], obj);
+      }
+    }
   }
   function buildMesh(scene, opts, atlas, classStyle) {
     const buf = new VertBuf();
@@ -1997,17 +2143,23 @@ void main() {
       }
     }
     if ((opts.showText || opts.showRefDes) && !skipSilk && scene.texts) {
-      for (const t of scene.texts) {
-        if (!textVisibleByView(t, opts)) continue;
+      for (let ti = 0; ti < scene.texts.length; ti++) {
+        const t = scene.texts[ti];
+        if (t.renderCache || !textVisibleByView(t, opts)) continue;
         if (!layerInSchema(scene, t.layer_id)) continue;
         const sizeMm = t.size > 0 ? t.size : 1.2;
-        if (!hitsBakeDoc(t.x - sizeMm, t.y - sizeMm, t.x + sizeMm * 8, t.y + sizeMm, bakeDoc)) continue;
-        const obj = objForLayer(t.layer_id);
+        const bounds = t.vector?.bounds || [t.x - sizeMm, t.y - sizeMm, t.x + sizeMm * 8, t.y + sizeMm];
+        if (!hitsBakeDoc(...bounds, bakeDoc)) continue;
+        const obj = isSel(`text:${ti}`) ? objForSelected(viewColorRgb(opts, "selected", "#3d8bfd")) : objForLayer(t.layer_id);
         if (obj == null) continue;
+        if (t.vector) {
+          writeLabelMesh(buf, t.vector, sizeMm, obj);
+          continue;
+        }
         const ang = (t.rot || 0) * Math.PI / 180;
         const ha = tipHAlign(t.align);
         const cy = tipBaselineCy(t.y, sizeMm, t.baseline);
-        stampTipLine(buf, atlas, t.text || "", ha, !!t.mirrored, t.x, cy, sizeMm, ang, 3.4, obj);
+        stampTipLine(buf, atlas, t.text || "", ha, !!t.mirrored, t.x, cy, sizeMm, ang, 3.4, obj, t.maxWidth);
       }
     }
     const pinNumCol = parseRgb2("#d43030");
@@ -3694,12 +3846,17 @@ void main() {
       if (!skipText && (opts.showText || opts.showRefDes) && scene.texts) {
         for (let ti = 0; ti < scene.texts.length; ti++) {
           const t = scene.texts[ti];
-          if (!textVisibleByView(t, opts)) continue;
+          if (t.renderCache || !textVisibleByView(t, opts)) continue;
           if (!layerOn(opts, t.layer_id)) continue;
-          if (!hits(t.x, t.y, t.x, t.y, doc)) continue;
+          if (!hits(...t.vector?.bounds || [t.x, t.y, t.x, t.y], doc)) continue;
           const sizeMm = t.size > 0 ? t.size : 1.2;
           const fontPx = sizeMm * ppm;
           if (fontPx < lodMin) continue;
+          const color = isSelKey(selKeys, `text:${ti}`) ? selHex(opts) : layerColor2(opts, t.layer_id) || "#cfd8e3";
+          if (t.vector) {
+            drawLabelVector(ctx, t.vector, doc.minX, doc.maxY, ppm, color);
+            continue;
+          }
           const [sx, sy] = worldToBake(t.x, t.y, doc, ppm);
           ctx.save();
           ctx.translate(sx, sy);
@@ -3708,7 +3865,7 @@ void main() {
           if (t.mirrored) ctx.scale(-1, 1);
           ctx.textAlign = canvasTextAlign(t.align);
           ctx.textBaseline = canvasTextBaseline(t.baseline);
-          ctx.fillStyle = isSelKey(selKeys, `text:${ti}`) ? selHex(opts) : layerColor2(opts, t.layer_id) || "#cfd8e3";
+          ctx.fillStyle = color;
           ctx.font = `${Math.max(1, fontPx)}px Arial, "IBM Plex Sans", sans-serif`;
           ctx.fillText(t.text || "", 0, 0);
           ctx.restore();
@@ -4390,9 +4547,11 @@ void main() {
         if (!layerOk(scene, t.layer_id, ctx)) continue;
         const s = Math.max(t.size || 1, eps);
         if (!lodOk(s)) continue;
-        const d2 = (t.x - wx) * (t.x - wx) + (t.y - wy) * (t.y - wy);
-        if (d2 > (s + pad) * (s + pad)) continue;
-        if (d2 > s * s) continue;
+        const b = t.vector?.bounds;
+        const dx = b ? Math.max(0, b[0] - wx, wx - b[2]) : t.x - wx;
+        const dy = b ? Math.max(0, b[1] - wy, wy - b[3]) : t.y - wy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > (b ? eps * eps : s * s)) continue;
         out.push(mk("\u6587\u5B57", `text:${i}`, t.text || "text", t.x, t.y, {
           \u5C42: t.layer_id,
           \u5B57\u53F7: t.size,
@@ -4652,7 +4811,10 @@ void main() {
         const t = scene.texts[i];
         if (t.designator ? !vis("refdes") : !vis("text")) continue;
         if (!layerOk(scene, t.layer_id, ctx)) continue;
-        if (!hitFn(null, t.x, t.y, Math.max(t.size || 1, 0.3) / 2)) continue;
+        const b = t.vector?.bounds;
+        if (b) {
+          if (!hitFn({ minX: b[0], minY: b[1], maxX: b[2], maxY: b[3] })) continue;
+        } else if (!hitFn(null, t.x, t.y, Math.max(t.size || 1, 0.3) / 2)) continue;
         out.push(mk("\u6587\u5B57", `text:${i}`, t.text || "text", t.x, t.y, {
           \u5C42: t.layer_id,
           \u4F4D\u53F7: t.designator ? "\u662F" : "\u5426"
@@ -5083,6 +5245,7 @@ void main() {
         }
       }
     }
+    const boardBounds = boardN ? { minX, minY, maxX, maxY } : null;
     const pourBuckets = /* @__PURE__ */ new Map();
     for (const c of sc2d.coppers || []) {
       if (!c.points || c.points.length < 3) continue;
@@ -5330,7 +5493,6 @@ void main() {
         expand(silkVertsBot);
       }
     }
-    const layerById = new Map((sc2d.layers || []).map((l) => [l.id, l]));
     const maxSilkText = opts.maxSilkText ?? 2500;
     const silkLabels = [];
     let silkTextN = 0;
@@ -5338,24 +5500,18 @@ void main() {
       if (silkTextN >= maxSilkText) break;
       const raw = String(t.text || "").trim();
       if (!raw) continue;
-      if (!textVisibleByView(t, opts)) continue;
-      const lid = t.layer_id;
-      const layer = lid != null ? layerById.get(lid) : null;
-      const grp = String(layer?.group || "").toLowerCase();
-      if (grp === "conductor" || grp === "plane") continue;
+      if (t.renderCache || !textVisibleByView(t, opts)) continue;
+      const useLid = t.layer_id;
+      if (!silkLayerIds.has(useLid)) continue;
       const sizeMm = t.size > 0 ? t.size : 1.2;
       if (!(sizeMm > 0.05)) continue;
-      let useLid = lid != null ? lid : 1004;
-      if (!silkLayerIds.has(useLid)) {
-        const n = String(layer?.name || "").toLowerCase();
-        const botName = n.includes("bot") || n.includes("bottom") || n.startsWith("b.");
-        useLid = botName || !!t.mirrored ? 1005 : 1004;
-      }
       const [z0, z1] = silkZOf(useLid);
       const bot = silkBotIds.has(useLid);
       const cy2 = tipBaselineCy(t.y, sizeMm, t.baseline);
       silkLabels.push({
         text: raw,
+        vector: t.vector,
+        maxWidth: t.maxWidth,
         x: t.x,
         y: cy2,
         z: (z0 + z1) * 0.5,
@@ -5473,6 +5629,7 @@ void main() {
         step_bytes: has ? 1 : 0
       });
     }
+    if (boardBounds) ({ minX, minY, maxX, maxY } = boardBounds);
     const have = Number.isFinite(minX);
     const cx = have ? (minX + maxX) * 0.5 : 0;
     const cy = have ? (minY + maxY) * 0.5 : 0;
@@ -5501,7 +5658,7 @@ void main() {
         id: l.id,
         name: l.name,
         group: l.group,
-        visible: l.visible !== false
+        visible: opts.layerOn?.[l.id] ?? l.visible !== false
       })),
       steps,
       /** 丝印文字标签；board3dView 用 CanvasTexture 平面绘制（可读字，非空框） */
@@ -34792,25 +34949,40 @@ void main() {
       for (const lab of labels) {
         const text = String(lab.text || "");
         if (!text) continue;
-        const hMm = Math.max(0.2, Number(lab.size) || 1.2);
-        const pxH = Math.min(128, Math.max(32, Math.round(hMm * 48)));
-        measure.font = `600 ${pxH}px "Segoe UI", "PingFang SC", "Microsoft YaHei", Arial, sans-serif`;
-        const tw = Math.ceil(measure.measureText(text).width) + 8;
         const canvas = document.createElement("canvas");
-        canvas.width = Math.max(8, tw);
-        canvas.height = pxH + 8;
-        const ctx = canvas.getContext("2d");
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.font = measure.font;
-        ctx.fillStyle = "#f2f2f2";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillText(text, 4, canvas.height * 0.5);
+        let hMm = Math.max(0.2, Number(lab.size) || 1.2);
+        let wMm;
+        const b = lab.vector?.bounds;
+        if (b) {
+          const ppm = Math.min(80 / hMm, 2044 / Math.max(b[2] - b[0], b[3] - b[1]));
+          canvas.width = Math.ceil((b[2] - b[0]) * ppm) + 4;
+          canvas.height = Math.ceil((b[3] - b[1]) * ppm) + 4;
+          wMm = canvas.width / ppm;
+          hMm = canvas.height / ppm;
+          drawLabelVector(
+            canvas.getContext("2d"),
+            lab.vector,
+            (b[0] + b[2] - wMm) / 2,
+            (b[1] + b[3] + hMm) / 2,
+            ppm,
+            "#f2f2f2"
+          );
+        } else {
+          const pxH = Math.min(128, Math.max(32, Math.round(hMm * 48)));
+          measure.font = `600 ${pxH}px "Segoe UI", "PingFang SC", "Microsoft YaHei", Arial, sans-serif`;
+          canvas.width = Math.max(8, Math.ceil(measure.measureText(text).width) + 8);
+          canvas.height = pxH + 8;
+          const ctx = canvas.getContext("2d");
+          ctx.font = measure.font;
+          ctx.fillStyle = "#f2f2f2";
+          ctx.textBaseline = "middle";
+          ctx.fillText(text, 4, canvas.height * 0.5);
+          wMm = hMm * (canvas.width / canvas.height);
+        }
         const tex = new CanvasTexture(canvas);
         tex.colorSpace = SRGBColorSpace;
         tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy?.() || 1);
         tex.needsUpdate = true;
-        const wMm = hMm * (canvas.width / canvas.height);
         const geo = new PlaneGeometry(wMm, hMm);
         const mat = new MeshBasicMaterial({
           map: tex,
@@ -34823,20 +34995,24 @@ void main() {
           polygonOffsetUnits: -2
         });
         const mesh = new Mesh(geo, mat);
-        const a = String(lab.align || "left").toLowerCase();
-        let ox = 0;
-        if (a === "left" || a === "") ox = wMm * 0.5;
-        else if (a === "right") ox = -wMm * 0.5;
-        if (lab.mirrored) ox = -ox;
-        const rad = (lab.rot || 0) * Math.PI / 180;
-        mesh.position.set(
-          (lab.x || 0) + ox * Math.cos(rad),
-          (lab.y || 0) + ox * Math.sin(rad),
-          lab.z || 0
-        );
-        mesh.rotation.z = rad;
-        if (lab.mirrored) mesh.scale.x = -1;
-        if (lab.bot) mesh.rotation.x = Math.PI;
+        if (b) {
+          mesh.position.set((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, lab.z || 0);
+        } else {
+          const a = String(lab.align || "left").toLowerCase();
+          let ox = 0;
+          if (a === "left" || a === "") ox = wMm * 0.5;
+          else if (a === "right") ox = -wMm * 0.5;
+          if (lab.mirrored) ox = -ox;
+          const rad = (lab.rot || 0) * Math.PI / 180;
+          mesh.position.set(
+            (lab.x || 0) + ox * Math.cos(rad),
+            (lab.y || 0) + ox * Math.sin(rad),
+            lab.z || 0
+          );
+          mesh.rotation.z = rad;
+          if (lab.mirrored) mesh.scale.x = -1;
+          if (lab.bot) mesh.rotation.x = Math.PI;
+        }
         mesh.renderOrder = 3;
         mesh.userData.part = {
           kind: "silk",
@@ -35231,6 +35407,7 @@ void main() {
       items: [
         { label: "\u65B0\u5EFA", disabled: true },
         { label: "\u6253\u5F00", disabled: true },
+        { label: "\u6253\u5F00 Gerber\u2026", action: "open-gerber" },
         { label: "\u4FDD\u5B58", action: "pcb-save" },
         { label: "\u53E6\u5B58\u4E3A", action: "pcb-save-as" },
         {
@@ -38102,6 +38279,14 @@ void main() {
         });
       }
     }
+    function bindInput(el2, handlerName, hqModel) {
+      if (!handlerName) return;
+      el2.addEventListener("input", () => {
+        const v = el2.type === "checkbox" ? el2.checked : el2.value;
+        if (hqModel) pathSet(data, hqModel, v);
+        callHandler(handlerName, { detail: { value: v }, currentTarget: el2 });
+      });
+    }
     function callHandler(name, arg) {
       const fn = api[name] || methods[name];
       if (typeof fn !== "function") return;
@@ -39726,18 +39911,29 @@ ${scopeBlock(inner)}
       throw new Error("\u7EA6\u675F\u7248\u672C\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u8BFB\u53D6");
     if (snapshot.readOnly || !snapshot.canWrite) throw new Error("\u5F53\u524D\u7EA6\u675F\u9875\u9762\u53EA\u8BFB");
     const remaining = new Map(snapshot.rows.map((row) => [row.id, row]));
-    const groups = snapshot.manageRecords && ["netClass", "netGroup", "diffPair"].includes(snapshot.section) && payload.section === snapshot.section && payload.operation === "apply";
+    const manage = snapshot.manageRecords && snapshot.section !== "nets" && payload.section === snapshot.section && payload.operation === "apply";
+    const groups = manage && snapshot.manageMembers;
+    const pairs = manage && snapshot.section === "pinPair";
+    const matrix = manage && snapshot.section === "netClassClass";
     const changes = [], members = [], added = [], renamed = [];
     for (const row of payload.rows) {
       if (groups && (typeof row?.name !== "string" || typeof row.member !== "string"))
         throw new Error("\u5206\u7EC4\u8BB0\u5F55\u7F3A\u5C11\u540D\u79F0\u6216\u6210\u5458");
-      if (groups && row.id === "") {
+      if (pairs && (typeof row?.pinpair !== "string" || typeof row.netid !== "string"))
+        throw new Error("\u5F15\u811A\u5BF9\u7F3A\u5C11\u540D\u79F0\u6216\u7F51\u7EDC");
+      if (matrix && (typeof row?.netclass1 !== "string" || typeof row.netclass2 !== "string"))
+        throw new Error("\u7C7B\u95F4\u77E9\u9635\u7F3A\u5C11\u7F51\u7EDC\u7C7B");
+      if (manage && row.id === "") {
         const fields2 = Object.fromEntries(snapshot.writeFields.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
-        added.push({ name: row.name, members: memberIds(row.member), fields: fields2 });
+        if (pairs) added.push({ name: row.pinpair, netId: row.netid, fields: fields2 });
+        else if (matrix) added.push({ netclass1: row.netclass1, netclass2: row.netclass2, fields: fields2 });
+        else added.push({ name: row.name, members: memberIds(row.member), fields: fields2 });
         continue;
       }
       const original = remaining.get(row?.id);
       if (!original) throw new Error("\u7EA6\u675F\u8BB0\u5F55\u65B0\u589E\u3001\u91CD\u590D\u6216\u5DF2\u5931\u6548\uFF0C\u8BF7\u6838\u5BF9\u540E\u91CD\u8BD5");
+      if (matrix && (original.netclass1 !== row.netclass1 || original.netclass2 !== row.netclass2))
+        throw new Error("\u7C7B\u95F4\u77E9\u9635\u4E0D\u80FD\u66FF\u6362\u5DF2\u6709\u7C7B\u5BF9");
       remaining.delete(row.id);
       const fields = {};
       for (const key of snapshot.writeFields) {
@@ -39753,14 +39949,14 @@ ${scopeBlock(inner)}
         renamed.push({ id: row.id, name: row.name });
       }
     }
-    if (remaining.size && !groups) throw new Error("\u7EA6\u675F\u8BB0\u5F55\u4E0D\u5B8C\u6574\uFF0C\u4E0D\u80FD\u63D0\u4EA4\u5220\u9664");
+    if (remaining.size && !manage) throw new Error("\u7EA6\u675F\u8BB0\u5F55\u4E0D\u5B8C\u6574\uFF0C\u4E0D\u80FD\u63D0\u4EA4\u5220\u9664");
     if (!changes.length && !members.length && !added.length && !remaining.size && !renamed.length)
       throw new Error("\u672A\u68C0\u6D4B\u5230\u53EF\u5199\u5B57\u6BB5\u53D8\u5316");
     return {
       revision: payload.revision,
       changes,
       members,
-      ...groups ? { added, removed: [...remaining.keys()], renamed } : {}
+      ...manage ? { added, removed: [...remaining.keys()], renamed } : {}
     };
   }
   function memberIds(value) {
@@ -39814,6 +40010,123 @@ ${scopeBlock(inner)}
       for (const row of data.rows) row.originalRule = row.rule;
     }
     return section ? data.edit : data;
+  }
+  var MAX_PSK_CHARS = 256e3;
+  var MAX_PSK_BYTES = MAX_PSK_CHARS * 4;
+  var RAW_VIA_CHOOSE = /* @__PURE__ */ Symbol("rawViaChooseFile");
+  var RAW_VIA_RULES = /* @__PURE__ */ Symbol("rawViaRules");
+  function isPskAccept(accept) {
+    if (typeof accept !== "string") return false;
+    const parts = accept.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
+    return parts.length > 0 && parts.every((part) => part === ".psk" || part === "*.psk");
+  }
+  function bindViaFiles(page, createInput = () => document.createElement("input")) {
+    const files = /* @__PURE__ */ new Map();
+    let next = 0;
+    const currentChoose = page?.hq?.chooseFile;
+    const originalChoose = typeof currentChoose === "function" && RAW_VIA_CHOOSE in currentChoose ? currentChoose[RAW_VIA_CHOOSE] : typeof currentChoose === "function" ? currentChoose : null;
+    const currentVia = page?.hqa?.viaRules;
+    const rawVia = typeof currentVia === "function" && RAW_VIA_RULES in currentVia ? currentVia[RAW_VIA_RULES] : { fn: typeof currentVia === "function" ? currentVia : null, ctx: page?.hqa };
+    const content = (path) => {
+      if (typeof path !== "string" || !files.has(path)) {
+        throw new Error("\u8BF7\u91CD\u65B0\u9009\u62E9 PSK \u6587\u4EF6");
+      }
+      return files.get(path);
+    };
+    const chooseFile = function chooseViaFile(options = {}) {
+      const opts = options && typeof options === "object" ? options : {};
+      const isPsk = opts.multiple !== true && isPskAccept(opts.accept);
+      if (!isPsk) {
+        if (originalChoose) return originalChoose.call(this, options);
+        opts.fail?.({ error: "\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6\u9009\u62E9\u5668" });
+        return;
+      }
+      let handled = false;
+      const failWith = (error2) => {
+        const message = error2 instanceof Error ? error2.message : String(error2 || "\u8BFB\u53D6 PSK \u6587\u4EF6\u5931\u8D25");
+        opts.fail?.({ error: message || "\u8BFB\u53D6 PSK \u6587\u4EF6\u5931\u8D25" });
+      };
+      let input;
+      try {
+        input = createInput();
+      } catch (error2) {
+        failWith(error2);
+        return;
+      }
+      input.type = "file";
+      input.accept = ".psk";
+      input.multiple = false;
+      input.oncancel = () => {
+        if (handled) return;
+        handled = true;
+        opts.success?.({ files: [] });
+      };
+      input.onchange = async () => {
+        if (handled) return;
+        handled = true;
+        const file = input.files?.[0];
+        if (!file) return opts.success?.({ files: [] });
+        let path;
+        try {
+          if (Number.isFinite(file.size) && file.size > MAX_PSK_BYTES) {
+            throw new Error("PSK \u6587\u4EF6\u8FC7\u5927");
+          }
+          const text = await file.text();
+          if (typeof text !== "string") throw new Error("\u65E0\u6CD5\u8BFB\u53D6 PSK \u6587\u4EF6\u5185\u5BB9");
+          if (text.length > MAX_PSK_CHARS) {
+            throw new Error("PSK \u6587\u4EF6\u8FC7\u5927");
+          }
+          path = "psk-" + ++next;
+          files.set(path, text);
+        } catch (error2) {
+          failWith(error2);
+          return;
+        }
+        opts.success?.({ files: [{ path }] });
+      };
+      try {
+        input.click();
+      } catch (error2) {
+        if (handled) return;
+        handled = true;
+        failWith(error2);
+      }
+    };
+    chooseFile[RAW_VIA_CHOOSE] = originalChoose;
+    const viaRules = async function viaRulesWithFiles(payload) {
+      const callVia = (body) => {
+        if (typeof rawVia.fn !== "function") throw new Error("\u5F53\u524D\u5DE5\u7A0B\u4E0D\u652F\u6301\u8BE5\u7EA6\u675F\u64CD\u4F5C");
+        return rawVia.fn.call(rawVia.ctx, body);
+      };
+      if (payload?.operation === "psk") {
+        if (payload.path === void 0) {
+          if (typeof payload.text === "string") return callVia(payload);
+          return { directory: "" };
+        }
+        const { path, ...rest } = payload;
+        return callVia({ ...rest, text: content(path) });
+      }
+      let request = payload;
+      const isApply = payload?.operation === "apply";
+      const stagedBeforeApply = isApply ? [...files.keys()] : null;
+      if (isApply && Array.isArray(payload.newPsk) && payload.newPsk.length) {
+        const newPsk = payload.newPsk.map((item) => {
+          if (!item || typeof item !== "object") throw new Error("\u8BF7\u91CD\u65B0\u9009\u62E9 PSK \u6587\u4EF6");
+          if (item.path === void 0 && typeof item.text === "string") return item;
+          const { path, ...rest } = item;
+          return { ...rest, name: item.name, text: content(path) };
+        });
+        request = { ...payload, newPsk };
+      }
+      const saved = await callVia(request);
+      if (stagedBeforeApply && saved?.ok !== false && !saved?.error && Array.isArray(saved?.padstackNames)) {
+        for (const key of stagedBeforeApply) files.delete(key);
+      }
+      return saved;
+    };
+    viaRules[RAW_VIA_RULES] = rawVia;
+    page.hq = { ...page.hq, chooseFile };
+    page.hqa = { ...page.hqa, viaRules };
   }
 
   // webview/webHqml.js?v=aot-tabs-1
@@ -40779,6 +41092,14 @@ ${scopeBlock(inner)}
           if (key.indexOf(".") < 0) data[key] = el2.value;
         });
       }
+    }
+    function bindInput(el2, handlerName, hqModel) {
+      if (!handlerName) return;
+      el2.addEventListener("input", () => {
+        const v = el2.type === "checkbox" ? el2.checked : el2.value;
+        if (hqModel) pathSet2(data, hqModel, v);
+        callHandler(handlerName, { detail: { value: v }, currentTarget: el2 });
+      });
     }
     function callHandler(name, arg) {
       const fn = api[name] || methods[name];
@@ -42604,6 +42925,7 @@ ${scopeBlock(inner)}
           api.dlg = dlg;
           api.hqc = methods;
           api.hqa = methods;
+          if (modalDomId === "pcb-constraints-modal" && methods.viaRules) bindViaFiles(api);
           if (modalDomId === "pcb-constraints-modal" && api.onDiffPairContextMenuCommand) {
             const command = api.onDiffPairContextMenuCommand;
             api.onDiffPairContextMenuCommand = (event) => command(event.detail?.command === "modify" ? { ...event, detail: { ...event.detail, command: "edit-member" } } : event);
@@ -43451,7 +43773,7 @@ ${scopeBlock(inner)}
     };
   }
 
-  // boot.js
+  // boot.mjs
   var I18N = {
     zh: {
       brand: "\u534E\u79CBEDA",
@@ -43707,6 +44029,7 @@ ${scopeBlock(inner)}
       mergeChunk(scene, chunk);
     }
     if (!scene.bounds) scene.bounds = { min_x: 0, min_y: 0, max_x: 1, max_y: 1 };
+    scene.syncRevision = res.headers.get("X-PCB-Revision");
     return scene;
   }
   function parseNdjsonText(text) {
@@ -43751,38 +44074,6 @@ ${scopeBlock(inner)}
       for (let j = i; j < end; j++) u8[j] = bin.charCodeAt(j);
     }
     return u8;
-  }
-  function connectPatchSSE(sceneUrl, onReload, onSessionClosed) {
-    try {
-      const es = new EventSource("/api/pcb/events");
-      let closed = false;
-      es.addEventListener("scene.reload", () => {
-        if (!closed) onReload?.();
-      });
-      es.addEventListener("scene.patch", () => {
-        if (!closed) onReload?.();
-      });
-      es.addEventListener("session.closed", () => {
-        closed = true;
-        try {
-          es.close();
-        } catch {
-        }
-        onSessionClosed?.();
-      });
-      es.onerror = () => {
-        if (closed) {
-          try {
-            es.close();
-          } catch {
-          }
-          return;
-        }
-      };
-      return es;
-    } catch {
-      return null;
-    }
   }
   async function main() {
     const root = $("#pcbview-root");
@@ -43849,6 +44140,7 @@ ${scopeBlock(inner)}
       return `${(Number(mm2) * (UNIT_FROM_MM[unit] || 1)).toFixed(d)} ${unit}`;
     }
     let scene = null;
+    let requestReload = reloadFromUrl;
     let mode = "2d";
     let selectedKeys = /* @__PURE__ */ new Set();
     let selectionHits = [];
@@ -43933,6 +44225,7 @@ ${scopeBlock(inner)}
     }
     syncViewColorsFromTree();
     function applyChrome() {
+      updateFontFallbacks();
       if (root) {
         root.setAttribute("data-theme", theme);
         root.setAttribute("data-lang", lang);
@@ -43956,6 +44249,8 @@ ${scopeBlock(inner)}
           node.textContent = t[key];
         }
       });
+      updateDrawer("left");
+      updateDrawer("right");
       const langBtn = $("#btn-lang");
       if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "\u4E2D\u6587";
       const brand = $("#pcb-brand");
@@ -44127,6 +44422,7 @@ ${scopeBlock(inner)}
       schedulePaint();
     }
     function fit() {
+      if (mode === "3d") return view3d?.fit?.();
       if (!scene?.bounds || !canvas) return;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
@@ -44206,6 +44502,7 @@ ${scopeBlock(inner)}
         pluginHost?.paintOverlay?.();
       } catch {
       }
+      renderDrcMarks();
     }
     function pickCtx() {
       return {
@@ -44291,6 +44588,11 @@ ${scopeBlock(inner)}
       schedulePaint();
     }
     function boardPathOf() {
+      try {
+        const pagePath = new URLSearchParams(location.search || "").get("path");
+        if (pagePath) return pagePath;
+      } catch {
+      }
       const u = String((window.__PCBVIEW__ || cfg).sceneUrl || cfg.sceneUrl || "");
       try {
         const q2 = new URL(u, location.origin).searchParams.get("path");
@@ -44298,6 +44600,41 @@ ${scopeBlock(inner)}
       } catch {
       }
       return String(cfg.boardPath || cfg.path || "");
+    }
+    function bindBoardSession(session) {
+      if (!session?.id) return;
+      cfg.session = String(session.id);
+      cfg.sceneUrl = "/api/pcb/scene?session=" + encodeURIComponent(cfg.session);
+      if (session.board) cfg.path = String(session.board);
+      window.__PCBVIEW__ = Object.assign({}, window.__PCBVIEW__ || {}, {
+        session: cfg.session,
+        sceneUrl: cfg.sceneUrl,
+        path: cfg.path || boardPathOf()
+      });
+      try {
+        const u = new URL(location.href);
+        u.searchParams.set("session", cfg.session);
+        const board = session.board || boardPathOf();
+        if (board) u.searchParams.set("path", board);
+        history.replaceState(null, "", u.pathname + u.search);
+      } catch {
+      }
+    }
+    async function ensureBoardSession() {
+      if (drcSessionId()) return drcSessionId();
+      const board = boardPathOf();
+      if (!board) return "";
+      const res = await fetch("/api/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ board, readonly: cfg.readonly === true })
+      });
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j?.session?.id) {
+        throw new Error(j && (j.error || j.message) || "HTTP " + res.status);
+      }
+      bindBoardSession(j.session);
+      return String(j.session.id);
     }
     async function stepBlobUrlOf(defId) {
       try {
@@ -44315,13 +44652,29 @@ ${scopeBlock(inner)}
       }
       return stepBlobUrlOf(defId);
     }
-    async function rebuild3d() {
+    let rebuilding3d = null;
+    let refresh3d = false;
+    function rebuild3d() {
+      refresh3d = true;
+      if (!rebuilding3d) {
+        rebuilding3d = (async () => {
+          while (refresh3d && mode === "3d") {
+            refresh3d = false;
+            await buildCurrent3d();
+          }
+        })().catch((e) => setStatus("3D error: " + (e?.message || e))).finally(() => {
+          rebuilding3d = null;
+        });
+      }
+      return rebuilding3d;
+    }
+    async function buildCurrent3d() {
       if (!scene || !host3d) return;
       setStatus("Building 3D from 2D\u2026");
       const cfgAll = window.__PCBVIEW__ || cfg;
       const hasBaked = Object.keys(cfgAll.meshByDefGzip || {}).length > 0;
       const livePath = !!boardPathOf();
-      if (livePath || !hasBaked) {
+      if (!cfgAll.offlineEmbedded && (livePath || !hasBaked)) {
         try {
           await ensureOcctScript();
         } catch (e) {
@@ -44365,6 +44718,7 @@ ${scopeBlock(inner)}
           });
         });
       } else schedulePaint();
+      if (mode !== "2d") renderDrcMarks();
     }
     const bandSvg = document.getElementById("pcb-select-band");
     const bandRect = document.getElementById("pcb-select-band-rect");
@@ -44541,6 +44895,1258 @@ ${scopeBlock(inner)}
         console.warn("[boot] Constraints", e);
         setStatus("Constraints: " + (e?.message || e));
       }
+    }
+    const drc = {
+      rows: [],
+      meta: null,
+      sel: -1,
+      running: false,
+      dlg: null,
+      settingsDlg: null,
+      svg: null,
+      busy: null,
+      error: "",
+      settings: null,
+      settingsDraft: null,
+      settingsTab: "conductor",
+      settingsSel: { conductor: 0, nonConductor: 0 },
+      layerFilter: "all",
+      colFilters: null,
+      colMenu: null,
+      colWidths: null,
+      viewGeom: null
+    };
+    const DRC_COL_DEFAULT_WIDTHS = [44, 130, 190, 70, 70, 60, 60, 80, 80, 80, 60, 210, 80];
+    const DRC_COL_MIN_WIDTH = 28;
+    const DRC_IMPLEMENTED = /* @__PURE__ */ new Set([
+      "Different net clearance",
+      "Same net clearance",
+      "Isolated copper",
+      "Route keepin",
+      "Route keepout",
+      "Board cutout",
+      "Cavity",
+      "Hole"
+    ]);
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    function drcSessionId() {
+      if (cfg.session) return String(cfg.session);
+      try {
+        const pageSid = new URLSearchParams(location.search || "").get("session");
+        if (pageSid) return pageSid;
+      } catch {
+      }
+      try {
+        return new URL(String(sceneUrl || ""), location.origin).searchParams.get("session") || "";
+      } catch {
+        return "";
+      }
+    }
+    function drcApiQuery() {
+      const q2 = new URLSearchParams();
+      const session = drcSessionId();
+      if (session) q2.set("session", session);
+      const board = boardPathOf();
+      if (board) q2.set("path", board);
+      return q2.toString();
+    }
+    function drcDisplayLabel(name) {
+      const map = {
+        Silksceen: "Silkscreen",
+        "Silksceen solder": "Silkscreen-solder",
+        "Silksceen paste": "Silkscreen-paste",
+        "Silksceen Hole": "Silkscreen-hole",
+        "Route keepin": "Route Keepin",
+        "Route keepout": "Route Keepout"
+      };
+      return map[name] || name;
+    }
+    async function fetchDrcSettings() {
+      await ensureBoardSession().catch(() => "");
+      const query = drcApiQuery();
+      if (!query) throw new Error(lang === "en" ? "No project session" : "\u65E0\u5DE5\u7A0B\u4F1A\u8BDD");
+      const res = await fetch("/api/pcb/drc/settings?" + query);
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j || j.ok === false) throw new Error(j && (j.error || j.message) || "HTTP " + res.status);
+      if (j.session) bindBoardSession({ id: j.session, board: boardPathOf() });
+      drc.settings = j.settings;
+      drc.settingsDraft = JSON.parse(JSON.stringify(j.settings));
+      return j.settings;
+    }
+    async function saveDrcSettings(settings) {
+      await ensureBoardSession().catch(() => "");
+      const query = drcApiQuery();
+      if (!query) throw new Error(lang === "en" ? "No project session" : "\u65E0\u5DE5\u7A0B\u4F1A\u8BDD");
+      const res = await fetch("/api/pcb/drc/settings?" + query, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings })
+      });
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j || j.ok === false) throw new Error(j && (j.error || j.message) || "HTTP " + res.status);
+      if (j.session) bindBoardSession({ id: j.session, board: boardPathOf() });
+      drc.settings = j.settings;
+      drc.settingsDraft = JSON.parse(JSON.stringify(j.settings));
+      return j.settings;
+    }
+    function closeDrcSettingsDialog() {
+      if (drc.settingsDlg) {
+        drc.settingsDlg.remove();
+        drc.settingsDlg = null;
+      }
+    }
+    function currentSettingsGroup() {
+      const draft = drc.settingsDraft;
+      if (!draft) return [];
+      return drc.settingsTab === "non-conductor" ? draft.m_vecNonConductorsInfos : draft.m_vecConductorsInfos;
+    }
+    function setGroupEnabled(group, enabled) {
+      for (const row of group) {
+        row.bEnable = !!enabled;
+        if (Array.isArray(row.vecSubInfos)) {
+          for (const sub of row.vecSubInfos) sub.strValue = enabled ? "true" : "false";
+        }
+      }
+    }
+    function groupAllChecked(group) {
+      return group.length > 0 && group.every((row) => !!row.bEnable);
+    }
+    function renderDrcSettingsBody(body) {
+      const en = lang === "en";
+      const draft = drc.settingsDraft;
+      if (!draft) {
+        body.innerHTML = '<p class="drc-empty soft">' + escHtml(en ? "Loading\u2026" : "\u52A0\u8F7D\u4E2D\u2026") + "</p>";
+        return;
+      }
+      const group = currentSettingsGroup();
+      const key = drc.settingsTab === "non-conductor" ? "nonConductor" : "conductor";
+      const uiCount = group.length + 1;
+      let sel2 = Number(drc.settingsSel[key]);
+      if (!Number.isFinite(sel2) || sel2 < 0 || sel2 >= uiCount) sel2 = 0;
+      drc.settingsSel[key] = sel2;
+      const isAllSel = sel2 === 0;
+      const rule = isAllSel ? null : group[sel2 - 1];
+      const subs = rule && Array.isArray(rule.vecSubInfos) ? rule.vecSubInfos : [];
+      const allOn = groupAllChecked(group);
+      body.innerHTML = "";
+      const tabs = document.createElement("div");
+      tabs.className = "drc-tabs";
+      const mkTab = (id, label) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        if (drc.settingsTab === id) b.classList.add("on");
+        b.addEventListener("click", () => {
+          drc.settingsTab = id;
+          renderDrcSettingsBody(body);
+        });
+        tabs.appendChild(b);
+      };
+      mkTab("conductor", en ? "Conductor" : "\u5BFC\u4F53");
+      mkTab("non-conductor", en ? "Non-conductor" : "\u975E\u5BFC\u4F53");
+      const levelBtn = document.createElement("button");
+      levelBtn.type = "button";
+      levelBtn.className = "level-btn";
+      levelBtn.textContent = en ? "Levels" : "\u7B49\u7EA7";
+      levelBtn.addEventListener("click", () => openDrcLevelSettings(body));
+      tabs.appendChild(levelBtn);
+      body.appendChild(tabs);
+      const pane = document.createElement("div");
+      pane.className = "settings-pane";
+      const left = document.createElement("div");
+      left.className = "rule-list";
+      const appendRuleRow = (opts) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "rule-row" + (opts.sel ? " sel" : "") + (opts.isAll ? " all-row" : "");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !!opts.checked;
+        cb.addEventListener("click", (e) => e.stopPropagation());
+        cb.addEventListener("change", () => {
+          opts.onCheck(cb.checked);
+          renderDrcSettingsBody(body);
+        });
+        const lab = document.createElement("span");
+        lab.className = "rule-label" + (opts.na ? " na" : "");
+        lab.textContent = opts.label;
+        btn.append(cb, lab);
+        btn.addEventListener("click", () => {
+          drc.settingsSel[key] = opts.index;
+          renderDrcSettingsBody(body);
+        });
+        left.appendChild(btn);
+      };
+      appendRuleRow({
+        index: 0,
+        sel: isAllSel,
+        isAll: true,
+        checked: allOn,
+        label: "All",
+        onCheck: (checked) => setGroupEnabled(group, checked)
+      });
+      group.forEach((row, i) => {
+        const implemented = DRC_IMPLEMENTED.has(row.strName);
+        appendRuleRow({
+          index: i + 1,
+          sel: sel2 === i + 1,
+          checked: !!row.bEnable,
+          na: !implemented,
+          label: drcDisplayLabel(row.strName) + (implemented ? "" : en ? " (N/A)" : " (\u672A\u5B9E\u73B0)"),
+          onCheck: (checked) => {
+            row.bEnable = checked;
+            if (Array.isArray(row.vecSubInfos)) {
+              for (const sub of row.vecSubInfos) sub.strValue = checked ? "true" : "false";
+            }
+          }
+        });
+      });
+      const right = document.createElement("div");
+      right.className = "mapping-box";
+      const title2 = document.createElement("p");
+      title2.className = "mapping-title";
+      title2.textContent = isAllSel ? en ? "Layer mapping" : "\u5C42\u6620\u5C04" : rule ? drcDisplayLabel(rule.strName) : en ? "Sub items" : "\u5B50\u9879";
+      right.appendChild(title2);
+      const mapList = document.createElement("div");
+      mapList.className = "mapping-list";
+      if (isAllSel) {
+        const note = document.createElement("p");
+        note.className = "drc-empty soft";
+        note.textContent = en ? "Select All to enable or disable every rule in this tab." : "\u52FE\u9009 All \u53EF\u4E00\u952E\u542F\u7528/\u5173\u95ED\u672C\u9875\u5168\u90E8\u68C0\u67E5\u9879\u3002";
+        mapList.appendChild(note);
+      } else if (!subs.length) {
+        const note = document.createElement("p");
+        note.className = "drc-empty soft";
+        note.textContent = en ? "No sub-items for this rule." : "\u8BE5\u89C4\u5219\u65E0\u5B50\u9879\u3002";
+        mapList.appendChild(note);
+      } else {
+        subs.forEach((sub) => {
+          const rowEl = document.createElement("label");
+          rowEl.className = "map-row";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = sub.strValue === "true" || sub.strValue === "1";
+          cb.disabled = !rule?.bEnable;
+          cb.addEventListener("change", () => {
+            sub.strValue = cb.checked ? "true" : "false";
+            if (rule && Array.isArray(rule.vecSubInfos)) {
+              rule.bEnable = rule.vecSubInfos.some((s) => s.strValue === "true" || s.strValue === "1");
+              renderDrcSettingsBody(body);
+            }
+          });
+          const lab = document.createElement("span");
+          lab.className = "rule-label";
+          lab.textContent = drcDisplayLabel(sub.strName);
+          rowEl.append(cb, lab);
+          mapList.appendChild(rowEl);
+        });
+      }
+      right.appendChild(mapList);
+      pane.append(left, right);
+      body.appendChild(pane);
+    }
+    function openDrcLevelSettings(parentBody) {
+      const en = lang === "en";
+      const draft = drc.settingsDraft;
+      if (!draft) return;
+      const mask = document.createElement("div");
+      mask.className = "level-mask";
+      const dlg = document.createElement("div");
+      dlg.className = "level-dlg";
+      const head = document.createElement("div");
+      head.className = "drc-head";
+      head.innerHTML = `<span class="drc-title">${escHtml(en ? "DRC Levels" : "DRC \u7B49\u7EA7\u9608\u503C")}</span>`;
+      const body = document.createElement("div");
+      body.className = "level-body";
+      const row = document.createElement("div");
+      row.className = "level-row";
+      const mk2 = (badge, cls, key) => {
+        const b = document.createElement("span");
+        b.className = "badge " + cls;
+        b.textContent = badge;
+        const inp = document.createElement("input");
+        inp.type = "number";
+        inp.value = String(draft[key] ?? 0);
+        inp.addEventListener("change", () => {
+          draft[key] = Number(inp.value) || 0;
+        });
+        return [b, inp];
+      };
+      const [b1, i1] = mk2("H", "b1", "m_nHighLevel");
+      const [b2, i2] = mk2("M", "b2", "m_nMediumLevel");
+      const [b3, i3] = mk2("L", "b3", "m_nLowLevel");
+      const sym1 = document.createElement("span");
+      sym1.className = "sym";
+      sym1.textContent = "\u2265";
+      const sym2 = document.createElement("span");
+      sym2.className = "sym";
+      sym2.textContent = ">";
+      const sym3 = document.createElement("span");
+      sym3.className = "sym";
+      sym3.textContent = "\u2265";
+      row.append(b1, sym1, i1, b2, sym2, i2, b3, sym3, i3);
+      body.appendChild(row);
+      const foot = document.createElement("div");
+      foot.className = "drc-foot";
+      const ok = document.createElement("button");
+      ok.type = "button";
+      ok.className = "chip";
+      ok.textContent = en ? "OK" : "\u786E\u5B9A";
+      ok.addEventListener("click", () => {
+        mask.remove();
+        renderDrcSettingsBody(parentBody);
+      });
+      foot.appendChild(ok);
+      dlg.append(head, body, foot);
+      mask.appendChild(dlg);
+      mask.addEventListener("click", (e) => {
+        if (e.target === mask) mask.remove();
+      });
+      (drc.settingsDlg || document.body).appendChild(mask);
+    }
+    async function openDrcSettings() {
+      const en = lang === "en";
+      closeDrcSettingsDialog();
+      try {
+        await ensureBoardSession();
+      } catch (e) {
+        setStatus((en ? "DRC settings: " : "DRC \u8BBE\u7F6E\uFF1A") + (e?.message || e));
+      }
+      if (!drcSessionId() && !boardPathOf()) {
+        setStatus(en ? "DRC settings need a .hqpcbx session" : "\u65E0\u5DE5\u7A0B\u4F1A\u8BDD\uFF0C\u65E0\u6CD5\u6253\u5F00 DRC \u8BBE\u7F6E");
+        return;
+      }
+      const mask = document.createElement("div");
+      mask.className = "drc-mask";
+      mask.style.cssText = "background:rgba(0,0,0,.45);pointer-events:auto;align-items:center;justify-content:center;z-index:9998";
+      const dlg = document.createElement("div");
+      dlg.className = "drc-dlg drc-settings-dlg";
+      dlg.style.cssText = "pointer-events:auto";
+      const head = document.createElement("div");
+      head.className = "drc-head";
+      head.innerHTML = `<span class="drc-title">${escHtml(en ? "DRC Settings" : "DRC \u8BBE\u7F6E")}</span>`;
+      const x = document.createElement("button");
+      x.type = "button";
+      x.className = "drc-x";
+      x.textContent = "\xD7";
+      x.addEventListener("click", closeDrcSettingsDialog);
+      head.appendChild(x);
+      const body = document.createElement("div");
+      body.className = "drc-body settings-body";
+      body.textContent = en ? "Loading\u2026" : "\u52A0\u8F7D\u4E2D\u2026";
+      const foot = document.createElement("div");
+      foot.className = "drc-foot";
+      const mk2 = (label, fn) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip";
+        b.textContent = label;
+        b.addEventListener("click", fn);
+        foot.appendChild(b);
+        return b;
+      };
+      mk2(en ? "Check" : "\u68C0\u67E5", async () => {
+        try {
+          await saveDrcSettings(drc.settingsDraft);
+          closeDrcSettingsDialog();
+          await runDrc();
+        } catch (e) {
+          setStatus("DRC settings: " + (e?.message || e));
+        }
+      });
+      mk2(en ? "Import" : "\u5BFC\u5165", () => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "application/json,.json";
+        input.addEventListener("change", async () => {
+          const file = input.files && input.files[0];
+          if (!file) return;
+          try {
+            const text = await file.text();
+            const obj = JSON.parse(text);
+            await saveDrcSettings(obj.settings || obj);
+            renderDrcSettingsBody(body);
+            setStatus(en ? "DRC settings imported" : "\u5DF2\u5BFC\u5165 DRC \u8BBE\u7F6E");
+          } catch (e) {
+            setStatus("DRC import: " + (e?.message || e));
+          }
+        });
+        input.click();
+      });
+      mk2(en ? "Export" : "\u5BFC\u51FA", () => {
+        const blob = new Blob([JSON.stringify(drc.settingsDraft || {}, null, 4)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "drc_settings.json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2e3);
+      });
+      mk2(en ? "Save" : "\u4FDD\u5B58", async () => {
+        try {
+          await saveDrcSettings(drc.settingsDraft);
+          setStatus(en ? "DRC settings saved" : "DRC \u8BBE\u7F6E\u5DF2\u4FDD\u5B58");
+        } catch (e) {
+          setStatus("DRC save: " + (e?.message || e));
+        }
+      });
+      mk2(en ? "Cancel" : "\u53D6\u6D88", closeDrcSettingsDialog);
+      dlg.append(head, body, foot);
+      mask.appendChild(dlg);
+      mask.addEventListener("click", (e) => {
+        if (e.target === mask) closeDrcSettingsDialog();
+      });
+      document.body.appendChild(mask);
+      drc.settingsDlg = mask;
+      try {
+        await fetchDrcSettings();
+        renderDrcSettingsBody(body);
+      } catch (e) {
+        body.textContent = (en ? "Failed: " : "\u52A0\u8F7D\u5931\u8D25\uFF1A") + (e?.message || e);
+      }
+    }
+    function ensureDrcSvg() {
+      if (drc.svg) return drc.svg;
+      const host = canvas.parentElement;
+      if (!host) return null;
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.id = "pcb-drc-marks";
+      svg.setAttribute("aria-hidden", "true");
+      svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;overflow:hidden;display:none";
+      const highlights = document.createElementNS(SVG_NS, "g");
+      highlights.id = "pcb-drc-highlights";
+      const markers = document.createElementNS(SVG_NS, "g");
+      markers.id = "pcb-drc-markers";
+      svg.append(highlights, markers);
+      host.appendChild(svg);
+      drc.svg = svg;
+      return svg;
+    }
+    function worldToScreen(x, y) {
+      const b = scene?.bounds;
+      if (!b) return null;
+      let sx = view.ox + (x - b.min_x) * view.scale;
+      if (viewMirror) sx = canvas.clientWidth - sx;
+      const sy = view.oy + (b.max_y - y) * view.scale;
+      return { x: sx, y: sy };
+    }
+    function renderDrcMarks() {
+      const svg = ensureDrcSvg();
+      if (!svg) return;
+      if (mode !== "2d" || !drc.rows.length || !viewVisible("drc") || !scene) {
+        svg.style.display = "none";
+        return;
+      }
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      const color = viewColors.drc || "#e74c3c";
+      let out = "";
+      drc.rows.forEach((row, i) => {
+        if (!drcRowMatchesFilters(row)) return;
+        if (layerOn[row.layerId] === false) return;
+        const a = worldToScreen(row.ax, row.ay);
+        const b = worldToScreen(row.bx, row.by);
+        if (!a || !b) return;
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        if (mx < -30 || my < -30 || mx > w + 30 || my > h + 30) return;
+        const sel2 = i === drc.sel;
+        const sw = sel2 ? 2.4 : 1.4;
+        const col = sel2 ? "#ffd400" : color;
+        const r = sel2 ? 13 : 9;
+        if (Math.hypot(a.x - b.x, a.y - b.y) > 2) {
+          out += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${col}" stroke-width="${sw}"/>`;
+        }
+        out += `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${r}" fill="${sel2 ? "rgba(255,212,0,0.18)" : "rgba(231,76,60,0.12)"}" stroke="${col}" stroke-width="${sw}"/>`;
+        out += `<path d="M${(mx - r - 3).toFixed(1)} ${my.toFixed(1)}H${(mx + r + 3).toFixed(1)}M${mx.toFixed(1)} ${(my - r - 3).toFixed(1)}V${(my + r + 3).toFixed(1)}" stroke="${col}" stroke-width="1"/>`;
+      });
+      svg.querySelector("#pcb-drc-markers").innerHTML = out;
+      renderDrcHighlight();
+      svg.style.display = "block";
+    }
+    function closeDrcColMenu() {
+      if (drc.colMenu) {
+        drc.colMenu.remove();
+        drc.colMenu = null;
+      }
+    }
+    function closeDrcDialog() {
+      closeDrcColMenu();
+      if (drc.dlg) {
+        drc.dlg.remove();
+        drc.dlg = null;
+      }
+    }
+    const drcHighlightCache = /* @__PURE__ */ new WeakMap();
+    function drcNumber(v) {
+      return String(Math.round(Number(v) * 1e6) / 1e6);
+    }
+    function drcRingPath(ring) {
+      if (!ring || ring.length < 3) return "";
+      return ring.map((p, i) => `${i ? "L" : "M"}${drcNumber(p[0])} ${drcNumber(p[1])}`).join("") + "Z";
+    }
+    function drcCapsulePath(p) {
+      const r = Math.max(0, Number(p.r) || 0);
+      const n = drcNumber;
+      const dx = p.bx - p.ax;
+      const dy = p.by - p.ay;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-9) {
+        return `M${n(p.ax - r)} ${n(p.ay)}A${n(r)} ${n(r)} 0 1 0 ${n(p.ax + r)} ${n(p.ay)}A${n(r)} ${n(r)} 0 1 0 ${n(p.ax - r)} ${n(p.ay)}Z`;
+      }
+      const nx = -dy / len * r;
+      const ny = dx / len * r;
+      return `M${n(p.ax + nx)} ${n(p.ay + ny)}L${n(p.bx + nx)} ${n(p.by + ny)}A${n(r)} ${n(r)} 0 0 0 ${n(p.bx - nx)} ${n(p.by - ny)}L${n(p.ax - nx)} ${n(p.ay - ny)}A${n(r)} ${n(r)} 0 0 0 ${n(p.ax + nx)} ${n(p.ay + ny)}Z`;
+    }
+    function buildDrcHighlight(objects) {
+      const group = ensureDrcSvg()?.querySelector("#pcb-drc-highlights");
+      if (!group) return;
+      const prepared = objects.filter((o) => o.parts && o.parts.length).map((obj) => {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        const add2 = (x, y, r = 0) => {
+          minX = Math.min(minX, x - r);
+          minY = Math.min(minY, y - r);
+          maxX = Math.max(maxX, x + r);
+          maxY = Math.max(maxY, y + r);
+        };
+        const paths = [];
+        for (const p of obj.parts) {
+          if (p.t === "cap") {
+            add2(p.ax, p.ay, p.r);
+            add2(p.bx, p.by, p.r);
+            paths.push({ d: drcCapsulePath(p), poly: false });
+          } else if (p.t === "poly") {
+            for (const ring of [...p.rings || [], ...p.holes || []]) {
+              for (const pt of ring) add2(pt[0], pt[1]);
+            }
+            paths.push({
+              d: [...p.rings || [], ...p.holes || []].map(drcRingPath).join(""),
+              poly: true,
+              part: p
+            });
+          }
+        }
+        return { obj, paths, minX, minY, maxX, maxY, area: (maxX - minX) * (maxY - minY) };
+      });
+      prepared.sort((a, b) => b.area - a.area);
+      let defs = "";
+      let body = "";
+      for (const item of prepared) {
+        const side = item.obj.side === "B" ? "B" : "A";
+        const color = side === "A" ? "#ff4df0" : "#00e5ff";
+        const pattern = `pcb-drc-grid-${side}`;
+        const mask = `pcb-drc-mask-${side}`;
+        const outside = `pcb-drc-outside-${side}`;
+        const n = drcNumber;
+        const pad = 1e-3;
+        const box = `x="${n(item.minX - pad)}" y="${n(item.minY - pad)}" width="${n(Math.max(0, item.maxX - item.minX) + pad * 2)}" height="${n(Math.max(0, item.maxY - item.minY) + pad * 2)}"`;
+        let shapes = "";
+        let inverseShapes = "";
+        let outlines = "";
+        item.paths.forEach((p, i) => {
+          const pathId = `pcb-drc-path-${side}-${i}`;
+          defs += `<path id="${pathId}" d="${p.d}"/>`;
+          outlines += `<use class="pcb-drc-outline" href="#${pathId}" fill="none" stroke="${color}" stroke-width="${3 / view.scale}" stroke-linejoin="round"/>`;
+          if (p.poly && p.part.rings.length > 1) {
+            const sub = `pcb-drc-sub-${side}-${i}`;
+            const holes = (p.part.holes || []).map(drcRingPath).join("");
+            defs += `<mask id="${sub}" maskUnits="userSpaceOnUse" ${box}>` + p.part.rings.map((r) => `<path d="${drcRingPath(r)}" fill="white" fill-rule="evenodd"/>`).join("") + (holes ? `<path d="${holes}" fill="black" fill-rule="evenodd"/>` : "") + `</mask>`;
+            shapes += `<rect ${box} fill="white" mask="url(#${sub})"/>`;
+            inverseShapes += `<rect ${box} fill="black" mask="url(#${sub})"/>`;
+          } else {
+            shapes += `<use href="#${pathId}" fill="white" fill-rule="evenodd"/>`;
+            inverseShapes += `<use href="#${pathId}" fill="black" fill-rule="evenodd"/>`;
+          }
+        });
+        defs += `<pattern id="${pattern}" patternUnits="userSpaceOnUse" width="6" height="6"><rect width="6" height="6" fill="${color}" fill-opacity="0.12"/><path d="M0 3H6M3 0V6" fill="none" stroke="${color}" stroke-width="1.25" stroke-opacity="0.65"/></pattern><mask id="${mask}" class="pcb-drc-viewport" maskUnits="userSpaceOnUse"><g class="pcb-drc-world">${shapes}</g></mask><mask id="${outside}" class="pcb-drc-viewport" maskUnits="userSpaceOnUse"><rect class="pcb-drc-viewport" fill="white"/><g class="pcb-drc-world">${inverseShapes}</g></mask>`;
+        body += `<g data-drc-side="${side}" data-drc-type="${escHtml(item.obj.type)}"><rect class="pcb-drc-viewport" fill="url(#${pattern})" mask="url(#${mask})"/><g mask="url(#${outside})" opacity="0.85"><g class="pcb-drc-world">${outlines}</g></g></g>`;
+      }
+      group.innerHTML = prepared.length ? `<defs>${defs}</defs>${body}` : "";
+    }
+    function renderDrcHighlight() {
+      const group = drc.svg?.querySelector("#pcb-drc-highlights");
+      if (!group) return;
+      const row = drc.rows[drc.sel];
+      const h = drc.highlight;
+      if (!row || !h || h.row !== row || !drcRowMatchesFilters(row) || layerOn[row.layerId] === false) {
+        group.style.display = "none";
+        return;
+      }
+      if (group._drcHighlight !== h) {
+        buildDrcHighlight(h.objects);
+        group._drcHighlight = h;
+      }
+      const b = scene?.bounds;
+      if (!b || !(view.scale > 0)) {
+        group.style.display = "none";
+        return;
+      }
+      const a = viewMirror ? -view.scale : view.scale;
+      const d = -view.scale;
+      const e = viewMirror ? canvas.clientWidth - view.ox + b.min_x * view.scale : view.ox - b.min_x * view.scale;
+      const f = view.oy + b.max_y * view.scale;
+      const transform = `matrix(${a} 0 0 ${d} ${e} ${f})`;
+      group.querySelectorAll(".pcb-drc-world").forEach((g) => g.setAttribute("transform", transform));
+      group.querySelectorAll(".pcb-drc-outline").forEach((el2) => el2.setAttribute("stroke-width", String(3 / view.scale)));
+      group.querySelectorAll(".pcb-drc-viewport").forEach((el2) => {
+        el2.setAttribute("x", "0");
+        el2.setAttribute("y", "0");
+        el2.setAttribute("width", String(canvas.clientWidth));
+        el2.setAttribute("height", String(canvas.clientHeight));
+      });
+      group.style.display = "";
+    }
+    async function highlightDrcRow(row) {
+      const token = (drc.highlightToken || 0) + 1;
+      drc.highlightToken = token;
+      drc.highlight = null;
+      if (!row || !scene) {
+        schedulePaint();
+        return;
+      }
+      if (selectedKeys.size) applySelection(/* @__PURE__ */ new Set(), []);
+      const meta = drc.meta;
+      const cached = drcHighlightCache.get(row);
+      if (cached) {
+        drc.highlight = { row, objects: cached };
+        schedulePaint();
+        return;
+      }
+      schedulePaint();
+      try {
+        const res = await fetch("/api/pcb/drc/highlight?" + drcApiQuery(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            highlightId: meta?.highlightId || "",
+            row: {
+              type: row.type,
+              layerId: row.layerId,
+              objectTypeA: row.objectTypeA,
+              objectIdA: row.objectIdA,
+              objectTypeB: row.objectTypeB,
+              objectIdB: row.objectIdB
+            }
+          })
+        });
+        const j = await res.json().catch(() => null);
+        if (!res.ok || !j || j.ok === false) throw new Error(j && (j.error || j.message) || "HTTP " + res.status);
+        const objects = Array.isArray(j.objects) ? j.objects : [];
+        drcHighlightCache.set(row, objects);
+        if (meta && j.highlightId) meta.highlightId = j.highlightId;
+        if (token !== drc.highlightToken || drc.rows[drc.sel] !== row) return;
+        drc.highlight = { row, objects };
+        if (objects.some((o) => !o.parts?.length)) {
+          setStatus(lang === "en" ? "Some DRC object geometry is unavailable" : "\u90E8\u5206 DRC \u5BF9\u8C61\u65E0\u6CD5\u83B7\u53D6\u51E0\u4F55\u56FE\u5F62");
+        }
+        schedulePaint();
+      } catch (e) {
+        if (token !== drc.highlightToken) return;
+        console.warn("[boot] DRC highlight", e);
+        setStatus((lang === "en" ? "DRC highlight failed: " : "DRC \u9AD8\u4EAE\u5931\u8D25\uFF1A") + String(e?.message || e));
+      }
+    }
+    function selectDrcRow(i, focus) {
+      drc.sel = i;
+      const row = drc.rows[i];
+      if (drc.dlg) {
+        drc.dlg.querySelectorAll("tbody tr").forEach((tr) => {
+          tr.classList.toggle("sel", Number(tr.dataset.i) === i);
+        });
+        const cur = drc.dlg.querySelector("tbody tr.sel");
+        if (cur && focus) cur.scrollIntoView({ block: "nearest" });
+      }
+      highlightDrcRow(row);
+      if (row && focus && Number.isFinite(row.ax) && Number.isFinite(row.ay)) {
+        const bx = Number.isFinite(row.bx) ? row.bx : row.ax;
+        const by = Number.isFinite(row.by) ? row.by : row.ay;
+        focusWorld((row.ax + bx) / 2, (row.ay + by) / 2, 4);
+      } else {
+        schedulePaint();
+      }
+    }
+    function clearDrcMarks() {
+      drc.rows = [];
+      drc.meta = null;
+      drc.error = "";
+      drc.sel = -1;
+      drc.highlight = null;
+      drc.highlightToken = (drc.highlightToken || 0) + 1;
+      closeDrcDialog();
+      schedulePaint();
+      setStatus(lang === "en" ? "DRC marks cleared" : "\u5DF2\u6E05\u9664 DRC \u6807\u8BB0");
+    }
+    function drcSceneLayerName(id) {
+      const n = Number(id);
+      const L = (scene?.layers || []).find((x) => Number(x.id) === n);
+      return L?.name || L?.title || (Number.isFinite(n) ? String(n) : "");
+    }
+    function drcRowLayerId(row) {
+      if (row?.layerId != null && row.layerId !== "" && Number.isFinite(Number(row.layerId))) return Number(row.layerId);
+      const name = String(row?.layer ?? "").trim();
+      if (!name) return null;
+      const hit = (scene?.layers || []).find((x) => String(x.name || x.title || "") === name);
+      if (hit && Number.isFinite(Number(hit.id))) return Number(hit.id);
+      const asNum = Number(name);
+      return Number.isFinite(asNum) ? asNum : null;
+    }
+    function drcRowLayerLabel(row) {
+      const id = drcRowLayerId(row);
+      if (id != null) {
+        const named = drcSceneLayerName(id);
+        if (named) return named;
+      }
+      return String(row?.layer ?? "").trim();
+    }
+    function drcLayerFilterKey(row) {
+      const id = drcRowLayerId(row);
+      if (id != null) return String(id);
+      const label = drcRowLayerLabel(row);
+      return label ? "name:" + label : "";
+    }
+    function drcObjectLabel(row) {
+      if (row.objectTypeA) {
+        return [row.objectTypeA, row.objectTypeB].filter(Boolean).join(" / ");
+      }
+      return String(row.object ?? "").replace(/:-?\d+(?=\s*\/|$)/g, "");
+    }
+    const DRC_COL_FILTERS = [
+      { idx: 1, key: "type", value: (r) => String(r.type ?? "") },
+      { idx: 2, key: "object", value: (r) => drcObjectLabel(r) },
+      { idx: 3, key: "netA", value: (r) => String(r.netA ?? "") },
+      { idx: 4, key: "netB", value: (r) => String(r.netB ?? "") },
+      { idx: 7, key: "layer", value: (r) => drcLayerFilterKey(r), label: (r) => drcRowLayerLabel(r) || String(r.layer ?? "") },
+      { idx: 8, key: "actual", value: (r) => String(r.actualValue ?? "") },
+      { idx: 9, key: "rule", value: (r) => String(r.ruleValue ?? "") },
+      { idx: 10, key: "level", value: (r) => String(r.level ?? "") },
+      { idx: 12, key: "status", value: (r) => String(r.status ?? "") }
+    ];
+    function resetDrcColFilters() {
+      drc.layerFilter = "all";
+      drc.colFilters = { type: "all", object: "all", netA: "all", netB: "all", layer: "all", actual: "all", rule: "all", level: "all", status: "all" };
+    }
+    function drcColFilterDef(key) {
+      return DRC_COL_FILTERS.find((c) => c.key === key);
+    }
+    function drcColFilterValue(row, key) {
+      const def = drcColFilterDef(key);
+      return def ? def.value(row) : "";
+    }
+    function drcColFilterLabel(row, key) {
+      const def = drcColFilterDef(key);
+      if (!def) return "";
+      return def.label ? def.label(row) : def.value(row);
+    }
+    function drcFiltersActive() {
+      const filters = drc.colFilters || {};
+      return DRC_COL_FILTERS.some((c) => (filters[c.key] || "all") !== "all");
+    }
+    function drcRowMatchesFilters(row) {
+      const filters = drc.colFilters || {};
+      for (const col of DRC_COL_FILTERS) {
+        const want = filters[col.key] || "all";
+        if (want === "all") continue;
+        if (drcColFilterValue(row, col.key) !== want) return false;
+      }
+      return true;
+    }
+    function drcColFilterOptions(key) {
+      const map = /* @__PURE__ */ new Map();
+      for (const row of drc.rows) {
+        const value = drcColFilterValue(row, key);
+        if (!value || map.has(value)) continue;
+        map.set(value, drcColFilterLabel(row, key) || value);
+      }
+      return [...map.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]), "zh", { numeric: true }));
+    }
+    function drcLayerOptions() {
+      const map = /* @__PURE__ */ new Map();
+      for (const row of drc.rows) {
+        const key = drcLayerFilterKey(row);
+        if (!key || map.has(key)) continue;
+        map.set(key, drcRowLayerLabel(row) || key);
+      }
+      return [...map.entries()].sort((a, b) => {
+        const na = Number(a[0]);
+        const nb = Number(b[0]);
+        if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+        return String(a[1]).localeCompare(String(b[1]), "zh");
+      });
+    }
+    function drcVisibleRows() {
+      return drc.rows.map((row, i) => ({ row, i })).filter(({ row }) => drcRowMatchesFilters(row));
+    }
+    function drcReportTitle(en) {
+      const type = drc.meta?.type || "DRC";
+      if (drc.error) return (en ? "DRC Report" : "DRC \u68C0\u67E5\u7ED3\u679C") + " \u2014 " + type;
+      const vis = drcVisibleRows().length;
+      const total = drc.rows.length;
+      const count = !drcFiltersActive() || vis === total ? String(total) : vis + " / " + total;
+      return (en ? "DRC Report" : "DRC \u68C0\u67E5\u7ED3\u679C") + " \u2014 " + type + " (" + count + ")";
+    }
+    function clampDrcViewGeom(geom) {
+      const minW = 480;
+      const minH = 220;
+      const maxW = Math.max(minW, window.innerWidth - 16);
+      const maxH = Math.max(minH, window.innerHeight - 16);
+      const w = Math.min(maxW, Math.max(minW, geom.w));
+      const h = Math.min(maxH, Math.max(minH, geom.h));
+      const left = Math.min(Math.max(8, geom.left), Math.max(8, window.innerWidth - w - 8));
+      const top = Math.min(Math.max(8, geom.top), Math.max(8, window.innerHeight - h - 8));
+      return { left, top, w, h };
+    }
+    function applyDrcViewGeom(dlg, geom) {
+      const g = clampDrcViewGeom(geom);
+      dlg.style.position = "fixed";
+      dlg.style.left = g.left + "px";
+      dlg.style.top = g.top + "px";
+      dlg.style.width = g.w + "px";
+      dlg.style.height = g.h + "px";
+      dlg.style.margin = "0";
+      drc.viewGeom = g;
+      return g;
+    }
+    function enableDrcViewResize(dlg, head) {
+      const edges = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+      for (const edge of edges) {
+        const handle = document.createElement("div");
+        handle.className = "drc-resize drc-resize-" + edge;
+        handle.dataset.edge = edge;
+        dlg.appendChild(handle);
+      }
+      const startDrag = (mode2, edge, ev) => {
+        if (ev.button != null && ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const start = dlg.getBoundingClientRect();
+        const ox = ev.clientX;
+        const oy = ev.clientY;
+        const onMove = (e) => {
+          const dx = e.clientX - ox;
+          const dy = e.clientY - oy;
+          let left = start.left;
+          let top = start.top;
+          let w = start.width;
+          let h = start.height;
+          if (mode2 === "move") {
+            left += dx;
+            top += dy;
+          } else {
+            if (edge.includes("e")) w = start.width + dx;
+            if (edge.includes("s")) h = start.height + dy;
+            if (edge.includes("w")) {
+              w = start.width - dx;
+              left = start.left + dx;
+            }
+            if (edge.includes("n")) {
+              h = start.height - dy;
+              top = start.top + dy;
+            }
+            if (w < 480) {
+              if (edge.includes("w")) left = start.right - 480;
+              w = 480;
+            }
+            if (h < 220) {
+              if (edge.includes("n")) top = start.bottom - 220;
+              h = 220;
+            }
+          }
+          applyDrcViewGeom(dlg, { left, top, w, h });
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+      dlg.querySelectorAll(".drc-resize").forEach((handle) => {
+        handle.addEventListener("mousedown", (e) => startDrag("resize", handle.dataset.edge || "", e));
+      });
+      head.addEventListener("mousedown", (e) => {
+        if (e.target?.closest?.(".drc-x")) return;
+        startDrag("move", "", e);
+      });
+      requestAnimationFrame(() => {
+        if (drc.viewGeom) {
+          applyDrcViewGeom(dlg, drc.viewGeom);
+          return;
+        }
+        const r = dlg.getBoundingClientRect();
+        applyDrcViewGeom(dlg, { left: r.left, top: r.top, w: r.width, h: r.height });
+      });
+    }
+    function openDrcColMenu(btn, key, wrap, titleEl2) {
+      closeDrcColMenu();
+      const menu = document.createElement("div");
+      menu.className = "drc-col-menu";
+      const current = drc.colFilters && drc.colFilters[key] || "all";
+      const addItem = (value, label) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "drc-col-menu-item" + (value === current ? " on" : "");
+        item.textContent = label;
+        item.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!drc.colFilters) resetDrcColFilters();
+          drc.colFilters[key] = value;
+          if (key === "layer") drc.layerFilter = value;
+          closeDrcColMenu();
+          renderDrcReportTable(wrap, titleEl2);
+          schedulePaint();
+        });
+        menu.appendChild(item);
+      };
+      addItem("all", "All");
+      for (const [value, label] of drcColFilterOptions(key)) addItem(value, label);
+      document.body.appendChild(menu);
+      const r = btn.getBoundingClientRect();
+      const mw = Math.max(r.width, 128);
+      let left = r.left;
+      let top = r.bottom;
+      if (left + mw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mw - 8);
+      menu.style.minWidth = mw + "px";
+      menu.style.left = left + "px";
+      menu.style.top = top + "px";
+      const mh = menu.getBoundingClientRect().height;
+      if (top + mh > window.innerHeight - 8) menu.style.top = Math.max(8, r.top - mh) + "px";
+      drc.colMenu = menu;
+      const onDoc = (e) => {
+        if (menu.contains(e.target) || btn.contains(e.target)) return;
+        closeDrcColMenu();
+        document.removeEventListener("mousedown", onDoc, true);
+      };
+      document.addEventListener("mousedown", onDoc, true);
+    }
+    function drcColWidths() {
+      if (!Array.isArray(drc.colWidths) || drc.colWidths.length !== DRC_COL_DEFAULT_WIDTHS.length) {
+        drc.colWidths = DRC_COL_DEFAULT_WIDTHS.slice();
+      }
+      return drc.colWidths;
+    }
+    function applyDrcColWidths(table) {
+      if (!table) return;
+      const widths = drcColWidths();
+      const cols = table.querySelectorAll("colgroup col");
+      let total = 0;
+      widths.forEach((wd, i) => {
+        total += wd;
+        if (cols[i]) cols[i].style.width = wd + "px";
+      });
+      table.style.width = total + "px";
+    }
+    function bindDrcColResize(wrap) {
+      wrap.querySelectorAll(".drc-col-resizer").forEach((handle) => {
+        handle.addEventListener("mousedown", (e) => {
+          if (e.button != null && e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          closeDrcColMenu();
+          const idx = Number(handle.dataset.idx);
+          const table = wrap.querySelector(".drc-table");
+          const widths = drcColWidths();
+          if (!Number.isFinite(idx) || idx < 0 || idx >= widths.length) return;
+          const startX = e.clientX;
+          const startW = widths[idx];
+          document.body.classList.add("drc-col-resizing");
+          const onMove = (ev) => {
+            widths[idx] = Math.max(DRC_COL_MIN_WIDTH, Math.round(startW + (ev.clientX - startX)));
+            applyDrcColWidths(table);
+          };
+          const onUp = () => {
+            document.body.classList.remove("drc-col-resizing");
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+        handle.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+      });
+    }
+    function bindDrcColFilters(wrap, titleEl2) {
+      wrap.querySelectorAll(".drc-col-filter").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const key = btn.dataset.key || "";
+          if (drc.colMenu && drc.colMenu.dataset.key === key) {
+            closeDrcColMenu();
+            return;
+          }
+          openDrcColMenu(btn, key, wrap, titleEl2);
+          if (drc.colMenu) drc.colMenu.dataset.key = key;
+        });
+      });
+      if (!wrap.dataset.drcFilterScroll) {
+        wrap.dataset.drcFilterScroll = "1";
+        wrap.addEventListener("scroll", closeDrcColMenu, { passive: true });
+      }
+    }
+    function renderDrcReportTable(wrap, titleEl2) {
+      closeDrcColMenu();
+      const en = lang === "en";
+      const cols = en ? ["#", "Type", "Object", "Net A", "Net B", "RefDes A", "RefDes B", "Layer", "Actual", "Rule", "Level", "Coordinate", "Status"] : ["\u5E8F\u53F7", "\u7C7B\u578B", "\u5BF9\u8C61", "\u7F51\u7EDCA", "\u7F51\u7EDCB", "\u4F4D\u53F7A", "\u4F4D\u53F7B", "\u5C42", "\u5B9E\u9645\u503C(mm)", "\u89C4\u5219\u503C(mm)", "\u7B49\u7EA7", "\u5750\u6807(mm)", "\u72B6\u6001"];
+      const widths = drcColWidths();
+      const tableW = widths.reduce((sum, wd) => sum + wd, 0);
+      if (titleEl2) titleEl2.textContent = drcReportTitle(en);
+      if (drc.error) {
+        wrap.innerHTML = "";
+        const err = document.createElement("p");
+        err.className = "drc-empty";
+        err.style.cssText = "position:static;padding:16px;color:#e74c3c;white-space:pre-wrap;word-break:break-all";
+        err.textContent = (en ? "DRC failed: " : "DRC \u68C0\u67E5\u5931\u8D25\uFF1A") + drc.error;
+        wrap.appendChild(err);
+        return;
+      }
+      const visible = drcVisibleRows();
+      if (!drc.rows.length) {
+        wrap.innerHTML = "";
+        const empty = document.createElement("p");
+        empty.className = "drc-empty";
+        empty.style.cssText = "position:static;padding:16px";
+        empty.textContent = drcStatus(drc.meta, en).empty;
+        wrap.appendChild(empty);
+        return;
+      }
+      const filterByIdx = new Map(DRC_COL_FILTERS.map((c) => [c.idx, c]));
+      let html = `<table class="drc-table" style="width:${tableW}px"><colgroup>` + widths.map((wd) => `<col style="width:${wd}px">`).join("") + '</colgroup><thead><tr class="drc-head-row">' + cols.map((c, idx) => `<th>${escHtml(c)}<span class="drc-col-resizer" data-idx="${idx}"></span></th>`).join("") + '</tr><tr class="drc-filter-row">' + cols.map((_, idx) => {
+        const col = filterByIdx.get(idx);
+        const resizer = `<span class="drc-col-resizer" data-idx="${idx}"></span>`;
+        if (!col) return `<th>${resizer}</th>`;
+        const cur = drc.colFilters && drc.colFilters[col.key] || "all";
+        const shown = cur === "all" ? "" : drcColFilterOptions(col.key).find(([v]) => v === cur)?.[1] || cur;
+        return `<th><button type="button" class="drc-col-filter" data-key="${escHtml(col.key)}" title="${escHtml(shown || "All")}"><span class="drc-col-filter-val">${escHtml(shown)}</span><span class="drc-col-filter-arrow" aria-hidden="true"></span></button>${resizer}</th>`;
+      }).join("") + "</tr></thead><tbody>";
+      for (const { row: r, i } of visible) {
+        const cells = [
+          i + 1,
+          r.type,
+          drcObjectLabel(r),
+          r.netA,
+          r.netB,
+          r.refDesA,
+          r.refDesB,
+          drcRowLayerLabel(r) || r.layer,
+          r.actualValue,
+          r.ruleValue,
+          r.level,
+          r.coordinate,
+          r.status
+        ];
+        html += `<tr data-i="${i}"${i === drc.sel ? ' class="sel"' : ""}>` + cells.map((c) => `<td title="${escHtml(c)}">${escHtml(c)}</td>`).join("") + "</tr>";
+      }
+      html += "</tbody></table>";
+      wrap.innerHTML = html;
+      bindDrcColFilters(wrap, titleEl2);
+      bindDrcColResize(wrap);
+      if (!visible.length) {
+        const empty = document.createElement("p");
+        empty.className = "drc-empty";
+        empty.style.cssText = "position:static;padding:16px";
+        empty.textContent = en ? "No matching DRC violations." : "\u6CA1\u6709\u7B26\u5408\u7B5B\u9009\u6761\u4EF6\u7684 DRC \u9519\u8BEF\u3002";
+        wrap.appendChild(empty);
+      }
+    }
+    function openDrcDialog() {
+      closeDrcDialog();
+      const en = lang === "en";
+      if (!drc.colFilters) resetDrcColFilters();
+      const mask = document.createElement("div");
+      mask.className = "drc-mask";
+      mask.style.cssText = "background:transparent;pointer-events:none;align-items:flex-end;padding-bottom:28px;";
+      const dlg = document.createElement("div");
+      dlg.className = "drc-dlg drc-view-dlg";
+      dlg.style.cssText = "pointer-events:auto;height:min(340px,60vh);";
+      const head = document.createElement("div");
+      head.className = "drc-head";
+      const title2 = document.createElement("span");
+      title2.className = "drc-title";
+      title2.textContent = drcReportTitle(en);
+      head.appendChild(title2);
+      const x = document.createElement("button");
+      x.type = "button";
+      x.className = "drc-x";
+      x.textContent = "\xD7";
+      x.addEventListener("click", closeDrcDialog);
+      head.appendChild(x);
+      const body = document.createElement("div");
+      body.className = "drc-body";
+      const meta = drc.meta;
+      if (meta && !drc.error) {
+        const status2 = drcStatus(meta, en);
+        if (status2.state !== "complete") {
+          const notice = document.createElement(status2.details.length ? "details" : "div");
+          notice.className = "drc-notice";
+          notice.style.cssText = "flex:0 0 auto;max-height:40%;overflow:auto;overflow-wrap:anywhere;margin-bottom:8px;padding:7px 10px;background:#f59e0b22;border-left:3px solid #d97706;line-height:1.5";
+          const label = document.createElement(status2.details.length ? "summary" : "strong");
+          label.textContent = status2.title;
+          notice.appendChild(label);
+          if (status2.details.length) {
+            label.style.cursor = "pointer";
+            label.textContent += en ? " \xB7 Details" : " \xB7 \u67E5\u770B\u8BE6\u60C5";
+            const text = document.createElement("div");
+            text.style.cssText = "white-space:pre-wrap;user-select:text;cursor:text";
+            text.textContent = status2.details.join("\n");
+            notice.appendChild(text);
+            notice.open = true;
+          }
+          body.appendChild(notice);
+        }
+      }
+      const wrap = document.createElement("div");
+      wrap.className = "drc-table-wrap";
+      renderDrcReportTable(wrap, title2);
+      wrap.addEventListener("click", (e) => {
+        const tr = e.target?.closest?.("tbody tr");
+        if (tr) selectDrcRow(Number(tr.dataset.i), true);
+      });
+      body.appendChild(wrap);
+      const foot = document.createElement("div");
+      foot.className = "drc-foot";
+      const info = document.createElement("span");
+      info.style.cssText = "margin-right:auto;font-size:11px;opacity:.7;align-self:center";
+      if (meta) {
+        info.textContent = [
+          [en ? "Enabled rules" : "\u5DF2\u542F\u7528", meta.enabledCount],
+          [en ? "Conductors" : "\u5BFC\u4F53", meta.conductors],
+          [en ? "Pairs" : "\u68C0\u67E5\u5BF9", meta.pairs],
+          [en ? "Time" : "\u8017\u65F6", meta.elapsedMs, " ms"]
+        ].filter(([, value]) => value != null).map(([label, value, unit2]) => label + " " + value + (unit2 || "")).join(" \xB7 ");
+      }
+      foot.appendChild(info);
+      const mk2 = (label, fn) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip";
+        b.textContent = label;
+        b.addEventListener("click", fn);
+        foot.appendChild(b);
+      };
+      mk2(en ? "Re-run" : "\u91CD\u65B0\u68C0\u67E5", () => void runDrc());
+      mk2(en ? "Clear marks" : "\u6E05\u9664\u6807\u8BB0", clearDrcMarks);
+      mk2(en ? "Close" : "\u5173\u95ED", closeDrcDialog);
+      dlg.append(head, body, foot);
+      mask.appendChild(dlg);
+      (root || document.body).appendChild(mask);
+      drc.dlg = mask;
+      enableDrcViewResize(dlg, head);
+    }
+    function showDrcBusy() {
+      hideDrcBusy();
+      const en = lang === "en";
+      const mask = document.createElement("div");
+      mask.className = "drc-mask";
+      mask.style.cssText = "background:rgba(0,0,0,.35);pointer-events:auto;align-items:center;justify-content:center;z-index:9999";
+      const box = document.createElement("div");
+      box.style.cssText = "padding:18px 28px;border-radius:8px;background:#1f2430;color:#fff;font-size:14px;box-shadow:0 6px 24px rgba(0,0,0,.45);display:flex;align-items:center;gap:12px";
+      const spin = document.createElement("span");
+      spin.style.cssText = "width:16px;height:16px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;display:inline-block;animation:drcspin .8s linear infinite";
+      const msg = document.createElement("span");
+      msg.textContent = en ? "DRC running, please wait\u2026" : "DRC \u68C0\u67E5\u4E2D\uFF0C\u8BF7\u7A0D\u5019\u2026";
+      if (!document.getElementById("drc-spin-style")) {
+        const st = document.createElement("style");
+        st.id = "drc-spin-style";
+        st.textContent = "@keyframes drcspin{to{transform:rotate(360deg)}}";
+        document.head.appendChild(st);
+      }
+      box.append(spin, msg);
+      mask.appendChild(box);
+      (root || document.body).appendChild(mask);
+      drc.busy = mask;
+    }
+    function hideDrcBusy() {
+      if (drc.busy) {
+        drc.busy.remove();
+        drc.busy = null;
+      }
+    }
+    async function runDrc() {
+      if (drc.running) return;
+      const en = lang === "en";
+      try {
+        await ensureBoardSession();
+      } catch (e) {
+        drc.rows = [];
+        drc.meta = null;
+        drc.sel = -1;
+        drc.error = String(e?.message || e);
+        openDrcDialog();
+        setStatus("DRC: " + drc.error);
+        return;
+      }
+      if (!drcSessionId() && !boardPathOf()) {
+        drc.rows = [];
+        drc.meta = null;
+        drc.sel = -1;
+        drc.error = en ? "No project session; open a .hqpcbx board first." : "\u65E0\u5DE5\u7A0B\u4F1A\u8BDD\uFF0C\u8BF7\u5148\u6253\u5F00 .hqpcbx \u5DE5\u7A0B\u3002";
+        openDrcDialog();
+        setStatus(en ? "DRC needs a session-backed .hqpcbx board" : "\u65E0\u5DE5\u7A0B\u4F1A\u8BDD\uFF0C\u65E0\u6CD5\u6267\u884C DRC");
+        return;
+      }
+      drc.running = true;
+      setStatus(en ? "DRC running\u2026" : "DRC \u68C0\u67E5\u4E2D\u2026");
+      showDrcBusy();
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+      try {
+        const res = await fetch("/api/pcb/drc/run?" + drcApiQuery(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ highlight: true })
+        });
+        let j = null;
+        let raw = "";
+        try {
+          raw = await res.text();
+          j = JSON.parse(raw);
+        } catch {
+        }
+        if (!res.ok || !j || j.ok === false) {
+          throw new Error(j && (j.error || j.message) || "HTTP " + res.status + (raw && !j ? " " + raw.slice(0, 200) : ""));
+        }
+        drc.error = "";
+        drc.rows = Array.isArray(j.rows) ? j.rows : [];
+        drc.meta = j;
+        if (j.session) bindBoardSession({ id: j.session, board: boardPathOf() });
+        if (j.settings) {
+          drc.settings = j.settings;
+          drc.settingsDraft = JSON.parse(JSON.stringify(j.settings));
+        }
+        drc.sel = -1;
+        resetDrcColFilters();
+        viewOn.drc = true;
+        hideDrcBusy();
+        openDrcDialog();
+        schedulePaint();
+        setStatus(drcStatus(j, en).title);
+      } catch (e) {
+        console.warn("[boot] DRC", e);
+        hideDrcBusy();
+        drc.rows = [];
+        drc.meta = null;
+        drc.sel = -1;
+        drc.error = String(e?.message || e);
+        openDrcDialog();
+        schedulePaint();
+        setStatus("DRC: " + drc.error);
+      } finally {
+        hideDrcBusy();
+        drc.running = false;
+      }
+    }
+    function viewDrc() {
+      if (!drc.meta && !drc.error) {
+        setStatus(lang === "en" ? "No DRC result yet \u2014 run Check \u2192 DRC first" : "\u5C1A\u65E0 DRC \u7ED3\u679C\uFF0C\u8BF7\u5148\u6267\u884C \u68C0\u67E5 \u2192 DRC");
+        return;
+      }
+      viewOn.drc = true;
+      resetDrcColFilters();
+      openDrcDialog();
+      schedulePaint();
     }
     canvas.addEventListener(
       "wheel",
@@ -44738,6 +46344,8 @@ ${scopeBlock(inner)}
             await pluginHost.startRuler();
             rulerActive = true;
             rulerBtn.classList.add("active");
+            bodyEl?.classList.remove("right-collapsed");
+            updateDrawer("right");
             setRightDockTab("command");
             setStatus(lang === "en" ? "Ruler: click two points (Esc to exit)" : "\u5C3A\u5B50\uFF1A\u70B9\u51FB\u4E24\u70B9\uFF08Esc \u9000\u51FA\uFF09");
           } catch (e) {
@@ -44799,20 +46407,25 @@ ${scopeBlock(inner)}
       panels?.refresh?.();
     });
     const bodyEl = $("#pcb-body") || root?.querySelector(".body");
-    function wireDrawer(btnId, collapsedClass, openGlyph, closeGlyph) {
-      const btn = $(btnId);
+    function updateDrawer(side) {
+      const btn = $("#btn-drawer-" + side);
       if (!btn || !bodyEl) return;
-      btn.addEventListener("click", () => {
-        const on = bodyEl.classList.toggle(collapsedClass);
-        btn.textContent = on ? openGlyph : closeGlyph;
-        btn.title = on ? lang === "zh" ? "\u5C55\u5F00\u9762\u677F" : "Expand" : lang === "zh" ? "\u6298\u53E0\u9762\u677F" : "Collapse";
+      const collapsed = bodyEl.classList.contains(side + "-collapsed");
+      const left = side === "left";
+      btn.textContent = collapsed === left ? "\u203A" : "\u2039";
+      btn.setAttribute("aria-expanded", String(!collapsed));
+      btn.title = lang === "zh" ? (collapsed ? "\u5C55\u5F00" : "\u6536\u8D77") + (left ? "\u5DE6\u4FA7\u9762\u677F" : "\u53F3\u4FA7\u9762\u677F") : (collapsed ? "Expand " : "Collapse ") + side + " panel";
+      btn.setAttribute("aria-label", btn.title);
+    }
+    for (const side of ["left", "right"]) {
+      $("#btn-drawer-" + side)?.addEventListener("click", () => {
+        bodyEl.classList.toggle(side + "-collapsed");
+        updateDrawer(side);
         rn.invalidate();
         schedulePaint();
         if (mode === "3d") view3d?.resize?.();
       });
     }
-    wireDrawer("#btn-drawer-left", "left-collapsed", "\u203A", "\u2039");
-    wireDrawer("#btn-drawer-right", "right-collapsed", "\u2039", "\u203A");
     function setRightDockTab(tab) {
       const id = String(tab || "property");
       document.querySelectorAll("#right-dock-tabs [data-dock-right]").forEach((b) => {
@@ -44860,6 +46473,7 @@ ${scopeBlock(inner)}
         popup.className = "menu-popup";
         popup.hidden = true;
         for (const item of menu.items || []) {
+          if (cfg.offlineEmbedded && item.action === "open-gerber") continue;
           if (item.sep) {
             popup.appendChild(Object.assign(document.createElement("div"), { className: "menu-sep" }));
             continue;
@@ -44967,7 +46581,7 @@ ${scopeBlock(inner)}
       }
     }
     function runMenuAction(action) {
-      if (action === "reload") return void reloadFromUrl();
+      if (action === "reload") return void requestReload();
       if (action === "exit") {
         try {
           window.close();
@@ -44976,9 +46590,13 @@ ${scopeBlock(inner)}
         return;
       }
       if (action === "pcb-save" || action === "pcb-save-as") return void saver.save(action === "pcb-save-as");
+      if (action === "open-gerber") return void window.open("/gerberview?" + new URLSearchParams({ theme, lang }), "_blank", "noopener");
       if (action === "export-gerber") return void exportGerberZip();
       if (action === "setup-layer-stack") return void openLayerStack();
       if (action === "setup-constraints") return void openConstraints();
+      if (action === "drc-run") return void runDrc();
+      if (action === "drc-view") return viewDrc();
+      if (action === "drc-settings") return void openDrcSettings();
       if (action === "view-3d") return setMode(mode === "3d" ? "2d" : "3d");
       if (action === "flip-view") {
         viewMirror = !viewMirror;
@@ -45201,16 +46819,31 @@ ${scopeBlock(inner)}
         return false;
       }
     }
-    async function applyLoadedScene(next) {
-      scene = next;
-      if (scene && !scene.browser) scene.browser = {};
-      ensureDefaultLayerOn(scene);
-      fit();
+    function updateFontFallbacks() {
+      const count = scene?.stats?.fontFallbacks;
+      let note = $("#pcb-font-fallbacks");
+      if (!count) return note?.remove();
+      if (!note && status) {
+        note = document.createElement("span");
+        note.id = "pcb-font-fallbacks";
+        status.before(note);
+      }
+      if (note) note.textContent = lang === "zh" ? `${count} \u6761\u6587\u5B57\u4F7F\u7528\u9ED8\u8BA4\u5B57\u4F53` : `Font fallbacks: ${count}`;
+    }
+    function displaySceneStatus() {
+      updateFontFallbacks();
       const st = scene.stats || {};
       const stepN = (scene.components || []).filter((c) => c.has_step).length;
       setStatus(
         `OK \xB7 traces=${st.traces ?? scene.traces?.length ?? 0} vias=${st.vias ?? scene.vias?.length ?? 0} pads=${st.pads ?? scene.pads?.length ?? 0}` + (stepN ? ` \xB7 step=${stepN}` : "")
       );
+    }
+    async function applyLoadedScene(next) {
+      scene = next;
+      if (scene && !scene.browser) scene.browser = {};
+      ensureDefaultLayerOn(scene);
+      fit();
+      displaySceneStatus();
       schedulePaint();
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       if (!jsPluginHost?.isStarted?.()) {
@@ -45259,6 +46892,7 @@ ${scopeBlock(inner)}
       } catch (e) {
         setStatus("Reload error: " + (e?.message || e));
         console.error(e);
+        throw e;
       }
     }
     try {
@@ -45273,15 +46907,25 @@ ${scopeBlock(inner)}
       }
       await applyLoadedScene(next);
       if (String(sceneUrl).startsWith("/api/pcb/scene")) {
-        connectPatchSSE(
-          sceneUrl,
-          () => {
-            void reloadFromUrl();
-          },
-          () => {
-            enterFrozenReadonly();
-          }
-        );
+        const { connectSceneEvents } = await import("/sceneSync.js");
+        let patchFrame = 0;
+        requestReload = connectSceneEvents(cfg.session || "", () => scene, (next2) => {
+          view.ox += (next2.bounds.min_x - scene.bounds.min_x) * view.scale;
+          view.oy += (scene.bounds.max_y - next2.bounds.max_y) * view.scale;
+          if (selectionHits.length && ["vias", "traces", "pads", "paths", "texts", "coppers", "outlines"].some((key) => next2[key]?.length !== scene[key]?.length)) applySelection([], []);
+          lastPickStack = [];
+          scene = next2;
+          if (!patchFrame) patchFrame = requestAnimationFrame(() => {
+            patchFrame = 0;
+            ensureDefaultLayerOn(scene);
+            rn.invalidate();
+            panels.refresh();
+            jsPluginHost?.notifySelectionChanged?.();
+            displaySceneStatus();
+            paint();
+            if (mode === "3d") void rebuild3d();
+          });
+        }, reloadFromUrl, enterFrozenReadonly);
       }
     } catch (e) {
       setStatus("Error: " + (e?.message || e));

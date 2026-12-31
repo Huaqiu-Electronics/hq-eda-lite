@@ -42,8 +42,13 @@ export function writeFileAtomic(abs: string, data: Buffer) {
   fs.writeFileSync(abs, data);
 }
 
+// 通用 HTML 导出按请求体选择文档处理器，后续处理器复用同一次读取。
+const jsonBodies = new WeakMap<import("http").IncomingMessage, Promise<unknown>>();
+
 export function readJSON(req) {
-  return new Promise((resolve, reject) => {
+  const pending = jsonBodies.get(req);
+  if (pending) return pending;
+  const body = new Promise((resolve, reject) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
@@ -56,4 +61,6 @@ export function readJSON(req) {
     });
     req.on("error", reject);
   });
+  jsonBodies.set(req, body);
+  return body;
 }

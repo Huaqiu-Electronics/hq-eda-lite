@@ -1,3 +1,4 @@
+import type { AltiumMaskExt } from "./areaScan.js";
 import { binaryContact } from "./planeContact.js";
 /** Pads / Arcs / Texts / Polys / layer map (mirrors AltiumPrimScan.cpp). */
 
@@ -246,7 +247,8 @@ export function fillPtsFromVxProps(
       if (!prev || prev.xMm !== xMm || prev.yMm !== yMm) {
         pts.push({ xMm, yMm, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
       }
-      pts.push({ xMm, yMm, isArc: true, cxMm, cyMm, radiusMm, clockwise: reverse });
+      pts.push({ xMm, yMm, isArc: true, cxMm, cyMm, radiusMm, clockwise: reverse,
+        entryDeg: reverse ? ea : sa, sweepDeg: reverse ? -360 : 360 });
       continue;
     }
     const entry = reverse ? end : start;
@@ -283,6 +285,9 @@ export function fillPtsFromVxProps(
         cyMm,
         radiusMm,
         clockwise: reverse,
+        // 板框尺寸取弧内极值，不能仅连接吸附后的接缝。与 AltiumVxRing 使用同一有向区间。
+        entryDeg: full ? sa + 120 * (p - 1) : (reverse ? ea : sa),
+        sweepDeg: full ? 120 : (reverse ? -span : span),
       });
     }
   }
@@ -445,7 +450,7 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       thruHole: false,
       // Pads6 body[60]：1=PLATED，0=NPTH（与 ASCII PLATED 对齐；AD098/025/013）。
       plated: body.length > 60 ? body[60]! !== 0 : true,
-      tentSolder: (body[1]! & 0x20) !== 0,
+      tentSolderTop: (body[1]! & 0x20) !== 0,
       tentSolderBot: (body[1]! & 0x40) !== 0,
       isCircle: false,
       isOval: false,
@@ -594,7 +599,7 @@ export function parseAltiumArcs(
   arcs: AltiumArc[],
   notes: string[] | null,
   /** Arcs6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
-  maskModesByStreamIdx?: Map<number, number>,
+  maskByStreamIdx?: ReadonlyMap<number, AltiumMaskExt>,
   nativeGrid = false,
 ): void {
   if (!data.length) return;
@@ -620,7 +625,7 @@ export function parseAltiumArcs(
     const overlay = (b[0] === 33 || b[0] === 34) && b[2] !== 2;
     const copper = nativeGrid && b[0]! >= 1 && b[0]! <= 32 && b[2] !== 2;
     const arc: AltiumArc = {
-      polyIndex: rd16(b, 5),
+      polyIndex: rd16(b, 3) === kNetNone ? rd16(b, 5) : undefined,
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
       cxMm: 0, cyMm: 0, radiusMm: 0,
@@ -629,7 +634,8 @@ export function parseAltiumArcs(
       widthMm: (overlay ? altiumPlotMmFromAu : copper ? auToMmRaw : auToMm)(rdI32(b, 41)),
       netName: "",
       fullCircle: false,
-      solderMaskExpMode: maskModesByStreamIdx?.get(streamIdx) ?? 0,
+      solderMaskExpMode: maskByStreamIdx?.get(streamIdx)?.mode ?? 0,
+      solderMaskExpMm: maskByStreamIdx?.get(streamIdx)?.maskMm ?? 0,
     };
     const net = rd16(b, 3);
     arc.startDeg = b.readDoubleLE(25);

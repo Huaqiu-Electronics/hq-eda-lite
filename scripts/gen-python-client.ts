@@ -5,7 +5,7 @@
  */
 import fs from "fs";
 import path from "path";
-import { buildOpenApi } from "../src/http/openapi";
+import { buildOpenApi } from "../src/http/documentApi";
 
 const LITE_ROOT = path.resolve(__dirname, "..");
 const SAMPLE_BOARD = "samples/04_all_basics.hqpcbx";
@@ -74,6 +74,11 @@ const OP_ID_TABLE = {
   "post /api/sch/png": "export_sch_png_post",
   "post /api/session/{id}/export/html": "export_session_html",
   "post /api/pcb/html": "export_pcb_html",
+  // 这三个接口读取现有制造文件，与从工程出片的 export_gerber 分开命名。
+  // 预览返回图层 JSON。HTML 接口未提供 out 时以 raw=True 获取文件内容。
+  "get /api/gerber/preview": "get_gerber_preview",
+  "get /api/gerber/html": "get_gerber_html",
+  "post /api/gerber/html": "export_gerber_html",
   "post /api/sch/html": "export_sch_html",
   "get /openapi.json": "get_openapi",
   "get /swagger": "get_swagger",
@@ -87,6 +92,7 @@ const OP_ID_TABLE = {
  * @returns {string}
  */
 function deriveOpId(method, p) {
+  // 同一 Gerber 地址的 GET 和 POST 分别接受查询参数和 JSON，必须生成两个方法。
   const key = String(method || "").toLowerCase() + " " + p;
   if (OP_ID_TABLE[key]) return OP_ID_TABLE[key];
   const parts = String(p || "")
@@ -102,6 +108,7 @@ function deriveOpId(method, p) {
 }
 
 /**
+ * OpenAPI 参数名可包含连字符或 Python 保留字，转换只作用于调用方标识符。
  * @param {string} name
  * @returns {string}
  */
@@ -179,6 +186,7 @@ function renderClient(doc) {
       if (op.hasBody) args.push("body: Optional[Dict[str, Any]] = None");
       args.push("**kwargs: Any");
 
+      // 会话 ID 作为单个路径段编码，避免特殊字符改变导出接口的层级。
       let pathExpr = pyStr(op.path);
       for (const p of pathParams) {
         pathExpr +=
@@ -200,11 +208,13 @@ function renderClient(doc) {
           op.path +
           ')."""'
       );
+      // Gerber 与 PCB 均可按本机路径读取。端点变量不能覆盖调用方传入的 path。
       const endpointVar = queryParams.some((p) => p.name === "path")
         ? "endpoint"
         : "path";
       lines.push("        " + endpointVar + " = " + pathExpr);
       if (queryParams.length) {
+        // 可选参数为 None 时跳过，避免把字符串 "None" 当作文件路径或会话 ID。
         lines.push("        q: Dict[str, str] = {}");
         for (const p of queryParams) {
           const n = pySafe(p.name);
@@ -217,6 +227,7 @@ function renderClient(doc) {
         }
       }
       if (op.hasBody) {
+        // 显式 body 优先，兼容调用方传入 json= 的用法。
         lines.push(
           '        payload = body if body is not None else kwargs.pop("json", None)'
         );
@@ -373,6 +384,7 @@ function renderClient(doc) {
 }
 
 function main() {
+  // 生成的示例只使用仓库相对路径，不能写入构建机器的绝对路径。
   const doc = buildOpenApi({
     sampleBoard: SAMPLE_BOARD,
     sampleSch: "samples/music.HQSch",
@@ -388,6 +400,7 @@ function main() {
     }
   }
 
+  // 保存带 operationId 的同一份描述，保证客户端方法名与打包的接口定义一致。
   fs.writeFileSync(OUT_OPENAPI, JSON.stringify(doc, null, 2) + "\n", "utf8");
   fs.mkdirSync(OUT_PKG, { recursive: true });
   fs.writeFileSync(path.join(OUT_PKG, "client.py"), renderClient(doc), "utf8");

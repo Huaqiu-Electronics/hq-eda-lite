@@ -15,10 +15,16 @@ type ContourPad = {
  * Use the source line/arc chain when the polygon cannot fit a legacy outline macro.
  * Points are local DBU. The projected pin centre already includes the padstack offset.
  */
-export function emitLargePadRegion(img: GerbvImage, pad: ContourPad): boolean {
+export function emitLargePadRegion(img: GerbvImage, pad: ContourPad, preserveEdges = false): boolean {
   const edges = pad.customSegments;
-  if (!edges?.length || !pad.customPts || pad.customPts.length <= LEGACY_OUTLINE_MAX) return false;
+  if (!edges?.length || !pad.customPts || (!preserveEdges && pad.customPts.length <= LEGACY_OUTLINE_MAX)) return false;
   if (!img.appendRegionLpc) return false;
+  img.appendRegionLpc(segsToLpcCmds(projectPadEdges(pad, edges)), [], { collapseNearCircle: false });
+  return true;
+}
+
+/** 去盘接触和出片共享同一条有向曲线链。 */
+export function projectPadEdges(pad: Omit<ContourPad, "mirrored"> & { mirrored?: boolean }, edges: readonly PadContourEdge[]) {
   const angle = pad.angle * Math.PI / 180;
   const cos = Math.cos(angle), sin = Math.sin(angle);
   const world = (x: number, y: number) => {
@@ -40,9 +46,8 @@ export function emitLargePadRegion(img: GerbvImage, pad: ContourPad): boolean {
     // Reflection reverses the sweep. Rotation and translation preserve it.
     return {
       st: e.st, x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-      cx: c.x, cy: c.y, rad: e.rad, cw: e.cw !== pad.mirrored,
+      cx: c.x, cy: c.y, rad: e.rad, cw: e.cw !== !!pad.mirrored,
     };
   });
-  img.appendRegionLpc(segsToLpcCmds(ring), [], { collapseNearCircle: false });
-  return true;
+  return ring;
 }

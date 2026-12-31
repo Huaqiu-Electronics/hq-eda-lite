@@ -5,18 +5,19 @@ import http from "http";
 import path from "path";
 import fs from "fs";
 import { spawn } from "child_process";
-import { LiteServer, DEFAULT_PORT } from "../http/server";
+import { DEFAULT_PORT } from "../http/server";
+import { DocumentServer } from "../http/documentServer";
 import { SessionHub } from "../session/hub";
 import {
   resolveAssetsDir,
   resolvePluginsRoot,
-  validateBoardPath,
+  validateDocumentPath,
   defaultPortFile,
 } from "../infra/paths";
 import { writePortFile, removePortFileIfOurs } from "../infra/portfile";
 
 type ActiveRuntime = {
-  server: LiteServer;
+  server: DocumentServer;
   httpServer: import("http").Server;
   result: Record<string, unknown>;
   portFile: string;
@@ -112,13 +113,13 @@ async function start(cfg) {
   let boardPath = String(cfg.board || "").trim();
   if (boardPath) {
     boardPath = path.resolve(boardPath);
-    validateBoardPath(boardPath);
+    validateDocumentPath(boardPath);
     if (!fs.existsSync(boardPath)) {
       throw new Error("board not found: " + boardPath);
     }
   }
 
-  const lite = new LiteServer({
+  const lite = new DocumentServer({
     assets,
     plugins,
     sessions,

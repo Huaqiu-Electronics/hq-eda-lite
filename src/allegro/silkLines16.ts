@@ -4,7 +4,7 @@ import { i32, readArcTriple, u32 } from "./buf.js";
 import { emptyPt, type AllegroBoard, type AllegroGfx } from "./types.js";
 
 /** Native16 board and placed PACKAGE silk. Definitions share layer codes but have no placed LINE chain. */
-export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, start: number,
+export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units"> & Partial<Pick<AllegroBoard, "filmOutlineByLayer">>, start: number,
                             owners: ReadonlySet<number>,
                             widths: ReadonlyMap<string, number>,
                             outlineFilms: readonly OutlineFilm16[] = [],
@@ -137,8 +137,10 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
         }
       } else if (h === 0xfd010014) {
         for (const film of outlineFilms) {
-          // 板级 LINE 已由胶片轮廓发布，铜片只补投影经过归属校验的放置实例。
-          if (film.use === "etch" && !pkg) continue;
+          // SHAPE 按本层笔宽展开后，共享轮廓整层关闭。此时同片的板级 LINE 也必须展开。
+          // 仍引用共享轮廓的层只补放置实例，避免同一源线曝光两次。
+          if (film.use === "etch" && !pkg &&
+              (film.copperLayer === undefined || board.filmOutlineByLayer?.[film.copperLayer] !== false)) continue;
           for (const g of path(at, film.onBottom, false, film)) pending.push(g);
         }
       }

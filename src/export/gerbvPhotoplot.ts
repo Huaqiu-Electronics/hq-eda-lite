@@ -31,6 +31,22 @@ export function projectPhotoplotOutline(proj: ProjectTables): SegInput[] | undef
   return segments;
 }
 
+/** 正片的制造框只选完全在框外的普通闪盘。坐标、直径均以工程纳米单位传入。 */
+export function outsidePhotoplotFrame(proj: ProjectTables) {
+  const edges=projectPhotoplotOutline(proj);
+  if (edges?.length!==4) return;
+  // 单一闭环必须是四个不同的直角顶点。不能从弧、折返边或多个框估算窗口。
+  if (edges.some(e=>e.st!==1 || (e.x1===e.x2)===(e.y1===e.y2))) return;
+  const xs=new Set(edges.map(e=>e.x1)), ys=new Set(edges.map(e=>e.y1));
+  if (xs.size!==2 || ys.size!==2 || new Set(edges.map(e=>e.x1+","+e.y1)).size!==4) return;
+  const left=Math.min(...xs), right=Math.max(...xs), bottom=Math.min(...ys), top=Math.max(...ys);
+  return (x:number,y:number,diameter:number) => {
+    // 窗口和闪盘外框只要相交或相切，保留整个闪盘。这里不裁剪区域或钻孔。
+    const r=diameter/2;
+    return x+r<left || x-r>right || y+r<bottom || y-r>top;
+  };
+}
+
 /** PIN 胶片的板框限单一闭合矩形，不用铜皮或焊盘包围盒补缺。 */
 export function solderPadFrame(proj: ProjectTables) {
   const figures = proj.rows("area_figure").filter(r => Number(r.layer_id) === 3000 &&

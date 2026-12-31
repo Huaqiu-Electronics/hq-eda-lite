@@ -1,0 +1,344 @@
+--- a/pcbview/boot.js
++++ b/pcbview/boot.js
+@@ -518,4 +518,5 @@
+
+   function applyChrome() {
++    updateFontFallbacks()
+     if (root) {
+       root.setAttribute('data-theme', theme)
+@@ -974,5 +975,6 @@
+     const livePath = !!boardPathOf()
+     // 在线 WebView：预拉 occt；有 path 即走真 STEP API。
+-    if (livePath || !hasBaked) {
++    // 单文件预览只使用随 HTML 内嵌的资源，不从离线脚本 URL 加载 OCCT。
++    if (!cfgAll.offlineEmbedded && (livePath || !hasBaked)) {
+       try {
+         await ensureOcctScript()
+@@ -1551,4 +1553,5 @@
+       popup.hidden = true
+       for (const item of menu.items || []) {
++        if (cfg.offlineEmbedded && item.action === 'open-gerber') continue
+         if (item.sep) {
+           popup.appendChild(Object.assign(document.createElement('div'), { className: 'menu-sep' }))
+@@ -1932,5 +1935,19 @@
+   }
+
++  // 插件、选择和测量共用临时状态消息。字体替代数量随场景更新，单独保留。
++  function updateFontFallbacks() {
++    const count = scene?.stats?.fontFallbacks
++    let note = $('#pcb-font-fallbacks')
++    if (!count) return note?.remove()
++    if (!note && status) {
++      note = document.createElement('span')
++      note.id = 'pcb-font-fallbacks'
++      status.before(note)
++    }
++    if (note) note.textContent = lang === 'zh' ? `${count} 条文字使用默认字体` : `Font fallbacks: ${count}`
++  }
++
+   function displaySceneStatus() {
++    updateFontFallbacks()
+     const st = scene.stats || {}
+     const stepN = (scene.components || []).filter((c) => c.has_step).length
+--- a/pcbview/webview/board3dFrom2d.js
++++ b/pcbview/webview/board3dFrom2d.js
+@@ -757,5 +757,5 @@
+     const raw = String(t.text || '').trim()
+     if (!raw) continue
+-    if (!textVisibleByView(t, opts)) continue
++    if (t.renderCache || !textVisibleByView(t, opts)) continue
+     const lid = t.layer_id
+     const layer = lid != null ? layerById.get(lid) : null
+@@ -776,4 +776,5 @@
+     silkLabels.push({
+       text: raw,
++      vector: t.vector,
+       x: t.x,
+       y: cy,
+--- a/pcbview/webview/board3dView.js
++++ b/pcbview/webview/board3dView.js
+@@ -6,4 +6,5 @@
+ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+ import { collectPadsByPick, loadStepInstances } from './board3dStep.js'
++import { drawLabelVector } from './textAlign.js'
+
+ /**
+@@ -180,23 +181,33 @@
+       const text = String(lab.text || '')
+       if (!text) continue
+-      const hMm = Math.max(0.2, Number(lab.size) || 1.2)
+-      const pxH = Math.min(128, Math.max(32, Math.round(hMm * 48)))
+-      measure.font = `600 ${pxH}px "Segoe UI", "PingFang SC", "Microsoft YaHei", Arial, sans-serif`
+-      const tw = Math.ceil(measure.measureText(text).width) + 8
+       const canvas = document.createElement('canvas')
+-      canvas.width = Math.max(8, tw)
+-      canvas.height = pxH + 8
+-      const ctx = canvas.getContext('2d')
+-      ctx.clearRect(0, 0, canvas.width, canvas.height)
+-      ctx.font = measure.font
+-      ctx.fillStyle = '#f2f2f2'
+-      ctx.textAlign = 'left'
+-      ctx.textBaseline = 'middle'
+-      ctx.fillText(text, 4, canvas.height * 0.5)
++      let hMm = Math.max(0.2, Number(lab.size) || 1.2)
++      let wMm
++      const b = lab.vector?.bounds
++      if (b) {
++        // 含旋转、镜像的板坐标直接贴到 XY 平面，留两像素抗锯齿边缘。
++        const ppm = Math.min(80 / hMm, 2044 / Math.max(b[2] - b[0], b[3] - b[1]))
++        canvas.width = Math.ceil((b[2] - b[0]) * ppm) + 4
++        canvas.height = Math.ceil((b[3] - b[1]) * ppm) + 4
++        wMm = canvas.width / ppm
++        hMm = canvas.height / ppm
++        drawLabelVector(canvas.getContext('2d'), lab.vector,
++          (b[0] + b[2] - wMm) / 2, (b[1] + b[3] + hMm) / 2, ppm, '#f2f2f2')
++      } else {
++        const pxH = Math.min(128, Math.max(32, Math.round(hMm * 48)))
++        measure.font = `600 ${pxH}px "Segoe UI", "PingFang SC", "Microsoft YaHei", Arial, sans-serif`
++        canvas.width = Math.max(8, Math.ceil(measure.measureText(text).width) + 8)
++        canvas.height = pxH + 8
++        const ctx = canvas.getContext('2d')
++        ctx.font = measure.font
++        ctx.fillStyle = '#f2f2f2'
++        ctx.textBaseline = 'middle'
++        ctx.fillText(text, 4, canvas.height * 0.5)
++        wMm = hMm * (canvas.width / canvas.height)
++      }
+       const tex = new THREE.CanvasTexture(canvas)
+       tex.colorSpace = THREE.SRGBColorSpace
+       tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy?.() || 1)
+       tex.needsUpdate = true
+-      const wMm = hMm * (canvas.width / canvas.height)
+       const geo = new THREE.PlaneGeometry(wMm, hMm)
+       const mat = new THREE.MeshBasicMaterial({
+@@ -211,21 +222,25 @@
+       })
+       const mesh = new THREE.Mesh(geo, mat)
+-      // PlaneGeometry 中心锚点 → 按 align 平移到 graphic_label 原点
+-      const a = String(lab.align || 'left').toLowerCase()
+-      let ox = 0
+-      if (a === 'left' || a === '') ox = wMm * 0.5
+-      else if (a === 'right') ox = -wMm * 0.5
+-      if (lab.mirrored) ox = -ox
+-      // tipBaselineCy 已把 y 调到字心；平面中心即字心
+-      const rad = ((lab.rot || 0) * Math.PI) / 180
+-      mesh.position.set(
+-        (lab.x || 0) + ox * Math.cos(rad),
+-        (lab.y || 0) + ox * Math.sin(rad),
+-        lab.z || 0,
+-      )
+-      mesh.rotation.z = rad
+-      if (lab.mirrored) mesh.scale.x = -1
+-      // 底丝印朝 -Z，翻板后可见
+-      if (lab.bot) mesh.rotation.x = Math.PI
++      if (b) {
++        mesh.position.set((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, lab.z || 0)
++      } else {
++        // 旧版场景只携带锚点，需要在贴图平面上补齐对齐与旋转。
++        const a = String(lab.align || 'left').toLowerCase()
++        let ox = 0
++        if (a === 'left' || a === '') ox = wMm * 0.5
++        else if (a === 'right') ox = -wMm * 0.5
++        if (lab.mirrored) ox = -ox
++        // tipBaselineCy 已把 y 调到字心；平面中心即字心
++        const rad = ((lab.rot || 0) * Math.PI) / 180
++        mesh.position.set(
++          (lab.x || 0) + ox * Math.cos(rad),
++          (lab.y || 0) + ox * Math.sin(rad),
++          lab.z || 0,
++        )
++        mesh.rotation.z = rad
++        if (lab.mirrored) mesh.scale.x = -1
++        // 底丝印朝 -Z，翻板后可见
++        if (lab.bot) mesh.rotation.x = Math.PI
++      }
+       mesh.renderOrder = 3
+       mesh.userData.part = {
+--- a/pcbview/webview/rnDirect.js
++++ b/pcbview/webview/rnDirect.js
+@@ -164,4 +164,26 @@
+   if (!doc) return true
+   return !(maxX < doc.minX || minX > doc.maxX || maxY < doc.minY || minY > doc.maxY)
++}
++
++// 每条圆头笔画只提交一个矩形，两个端帽由片元着色器计算。
++// 和普通走线分开，避免最小线宽或交互时省略端帽改变字形。
++const strokeCorners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]
++export function writeLabelMesh(buf, vector, size, obj) {
++  const a = vector.lines || []
++  for (let i = 0; i < a.length; i += 5) {
++    const cx = (a[i] + a[i + 2]) / 2
++    const cy = (a[i + 1] + a[i + 3]) / 2
++    const dx = a[i + 2] - cx
++    const dy = a[i + 3] - cy
++    for (const [u, v] of strokeCorners) {
++      buf.writeVertex14(cx, cy, dx, dy, a[i + 4] / 2, size, u, v, 6, obj)
++    }
++  }
++  for (const [outer, ...holes] of vector.faces || []) {
++    const tris = triangulateWithHoles(outer, holes)
++    for (let i = 0; i < tris.length; i += 6) {
++      writeTriangleVerts(buf, tris[i], tris[i + 1], tris[i + 2], tris[i + 3], tris[i + 4], tris[i + 5], obj)
++    }
++  }
+ }
+
+@@ -437,18 +459,26 @@
+
+   if ((opts.showText || opts.showRefDes) && !skipSilk && scene.texts) {
+-    for (const t of scene.texts) {
+-      if (!textVisibleByView(t, opts)) continue
++    for (let ti = 0; ti < scene.texts.length; ti++) {
++      const t = scene.texts[ti]
++      if (t.renderCache || !textVisibleByView(t, opts)) continue
+       if (!layerInSchema(scene, t.layer_id)) continue
+       const sizeMm = t.size > 0 ? t.size : 1.2
+-      if (!hitsBakeDoc(t.x - sizeMm, t.y - sizeMm, t.x + sizeMm * 8, t.y + sizeMm, bakeDoc)) continue
++      const bounds = t.vector?.bounds || [t.x - sizeMm, t.y - sizeMm, t.x + sizeMm * 8, t.y + sizeMm]
++      if (!hitsBakeDoc(...bounds, bakeDoc)) continue
+       // 板上丝印 (kind=3.4) 只用着色器 lodMinPx 剔除亚像素糊字；
+       // 勿套 Tip 的 ~10px 门限，否则 fit 全板时丝印/位号会整批消失。
+-      const obj = objForLayer(t.layer_id)
++      const obj = isSel(`text:${ti}`)
++        ? objForSelected(viewColorRgb(opts, 'selected', '#3d8bfd'))
++        : objForLayer(t.layer_id)
+       if (obj == null) continue
++      if (t.vector) {
++        writeLabelMesh(buf, t.vector, sizeMm, obj)
++        continue
++      }
+       const ang = ((t.rot || 0) * Math.PI) / 180
+       // 对齐 QSql：缺省 left/top，勿 center（锚点会偏半宽）
+       const ha = tipHAlign(t.align)
+       const cy = tipBaselineCy(t.y, sizeMm, t.baseline)
+-      stampTipLine(buf, atlas, t.text || '', ha, !!t.mirrored, t.x, cy, sizeMm, ang, 3.4, obj)
++      stampTipLine(buf, atlas, t.text || '', ha, !!t.mirrored, t.x, cy, sizeMm, ang, 3.4, obj, t.maxWidth)
+     }
+   }
+--- a/pcbview/webview/rnShader.js
++++ b/pcbview/webview/rnShader.js
+@@ -84,4 +84,11 @@
+         }
+       }
++    } else if (aKind > 5.5 && aKind < 6.5) {
++      // 板字笔画的局部 X 沿线段，向外扩一像素容纳抗锯齿边缘。
++      float halfLen = length(aAux.xy);
++      vec2 axis = halfLen > 0.0 ? aAux.xy / halfLen : vec2(1.0, 0.0);
++      localOut = aLocal * (vec2(halfLen, 0.0) + aAux.z + 1.0 / uScale);
++      docPos = aPos + axis * localOut.x + vec2(-axis.y, axis.x) * localOut.y;
++      lodCull = aAux.w * uScale < uLodMinPx;
+     } else if (aKind > 4.5 && aKind < 5.5) {
+       float halfPx = aAux.r * uScale;
+@@ -153,4 +160,6 @@
+   if (aKind > 8.5 && aKind < 9.5) {
+     vGeomAux = vec4(aAux.r, abs(aAux.g), aAux.b, aAux.a);
++  } else if (aKind > 5.5 && aKind < 6.5) {
++    vGeomAux = vec4(length(aAux.xy), aAux.z, 0.0, 0.0);
+   } else {
+     vGeomAux = vec4(0.0);
+@@ -380,4 +389,11 @@
+   } else if (vKind > 8.5 && vKind < 9.5) {
+     fragColor = vec4(layerRgb, arcEdgeCov);
++  } else if (vKind > 5.5 && vKind < 6.5) {
++    float dist = length(vec2(max(abs(vLocal.x) - vGeomAux.x, 0.0), vLocal.y));
++    float pixel = max(length(vec2(dFdx(vLocal.y), dFdy(vLocal.y))), 1e-7);
++    float cov = clamp((vGeomAux.y - dist) / pixel + 0.5, 0.0, 1.0);
++    cov = min(cov, 2.0 * vGeomAux.y / pixel);
++    if (cov < 0.02) discard;
++    fragColor = vec4(layerRgb, cov);
+   } else if (vKind > 4.5 && vKind < 5.5) {
+     if (hasLayerFillStyle > 0.5 && dispMode > 0.5 - 1e-3 && dispMode < 1.5 + 1e-3) {
+--- a/pcbview/webview/rnView.js
++++ b/pcbview/webview/rnView.js
+@@ -15,5 +15,5 @@
+   copperTipAnchor, trackTipAnchor, TIP_MIN_SCREEN_PX,
+ } from './rnTipRules.js'
+-import { canvasTextAlign, canvasTextBaseline, textVisibleByView } from './textAlign.js'
++import { canvasTextAlign, canvasTextBaseline, drawLabelVector, textVisibleByView } from './textAlign.js'
+
+ /** CPU bake：缩放相对漂移超过该比例才重烤（CPU 路径仍偏敏感） */
+@@ -1164,10 +1164,15 @@
+       for (let ti = 0; ti < scene.texts.length; ti++) {
+         const t = scene.texts[ti]
+-        if (!textVisibleByView(t, opts)) continue
++        if (t.renderCache || !textVisibleByView(t, opts)) continue
+         if (!layerOn(opts, t.layer_id)) continue
+-        if (!hits(t.x, t.y, t.x, t.y, doc)) continue
++        if (!hits(...(t.vector?.bounds || [t.x, t.y, t.x, t.y]), doc)) continue
+         const sizeMm = t.size > 0 ? t.size : 1.2
+         const fontPx = sizeMm * ppm
+         if (fontPx < lodMin) continue
++        const color = isSelKey(selKeys, `text:${ti}`) ? selHex(opts) : (layerColor(opts, t.layer_id) || '#cfd8e3')
++        if (t.vector) {
++          drawLabelVector(ctx, t.vector, doc.minX, doc.maxY, ppm, color)
++          continue
++        }
+         const [sx, sy] = worldToBake(t.x, t.y, doc, ppm)
+         ctx.save()
+@@ -1179,5 +1184,5 @@
+         ctx.textAlign = canvasTextAlign(t.align)
+         ctx.textBaseline = canvasTextBaseline(t.baseline)
+-        ctx.fillStyle = isSelKey(selKeys, `text:${ti}`) ? selHex(opts) : (layerColor(opts, t.layer_id) || '#cfd8e3')
++        ctx.fillStyle = color
+         ctx.font = `${Math.max(1, fontPx)}px Arial, "IBM Plex Sans", sans-serif`
+         ctx.fillText(t.text || '', 0, 0)
+--- a/pcbview/webview/select.js
++++ b/pcbview/webview/select.js
+@@ -440,7 +440,9 @@
+       const s = Math.max(t.size || 1, eps)
+       if (!lodOk(s)) continue
+-      const d2 = (t.x - wx) * (t.x - wx) + (t.y - wy) * (t.y - wy)
+-      if (d2 > (s + pad) * (s + pad)) continue
+-      if (d2 > s * s) continue
++      const b = t.vector?.bounds
++      const dx = b ? Math.max(0, b[0] - wx, wx - b[2]) : t.x - wx
++      const dy = b ? Math.max(0, b[1] - wy, wy - b[3]) : t.y - wy
++      const d2 = dx * dx + dy * dy
++      if (d2 > (b ? eps * eps : s * s)) continue
+       out.push(mk('文字', `text:${i}`, t.text || 'text', t.x, t.y, {
+         层: t.layer_id, 字号: t.size, 位号: t.designator ? '是' : '否',
+@@ -792,5 +794,8 @@
+       if (t.designator ? !vis('refdes') : !vis('text')) continue
+       if (!layerOk(scene,t.layer_id, ctx)) continue
+-      if (!hitFn(null, t.x, t.y, Math.max(t.size || 1, 0.3) / 2)) continue
++      const b = t.vector?.bounds
++      if (b) {
++        if (!hitFn({ minX: b[0], minY: b[1], maxX: b[2], maxY: b[3] })) continue
++      } else if (!hitFn(null, t.x, t.y, Math.max(t.size || 1, 0.3) / 2)) continue
+       out.push(mk('文字', `text:${i}`, t.text || 'text', t.x, t.y, {
+         层: t.layer_id, 位号: t.designator ? '是' : '否',
+--- a/pcbview/webview/textAlign.js
++++ b/pcbview/webview/textAlign.js
+@@ -68,2 +68,32 @@
+   return opts?.showText !== false
+ }
++
++/** 预览和 3D 丝印贴图共用世界坐标。一个岛单独填充，避免重叠的实心笔画相互抵消。 */
++export function drawLabelVector(ctx, vector, minX, maxY, ppm, color) {
++  ctx.save()
++  ctx.scale(ppm, -ppm)
++  ctx.translate(-minX, -maxY)
++  ctx.fillStyle = ctx.strokeStyle = color
++  ctx.lineCap = 'round'
++  const a = vector.lines || []
++  for (let i = 0; i < a.length; i += 5) {
++    if (!i || a[i + 4] !== a[i - 1]) {
++      if (i) ctx.stroke()
++      ctx.beginPath()
++      ctx.lineWidth = a[i + 4]
++    }
++    ctx.moveTo(a[i], a[i + 1])
++    ctx.lineTo(a[i + 2], a[i + 3])
++  }
++  if (a.length) ctx.stroke()
++  for (const face of vector.faces || []) {
++    ctx.beginPath()
++    for (const ring of face) {
++      ctx.moveTo(...ring[0])
++      for (let i = 1; i < ring.length; i++) ctx.lineTo(...ring[i])
++      ctx.closePath()
++    }
++    ctx.fill('evenodd')
++  }
++  ctx.restore()
++}

@@ -50,8 +50,7 @@ export class NativeIndex {
 
   // 0x21b 与普通 NET 同链。只发布从头部首键可达、且全链回到哨兵的记录。
   private linkStatusNets(): void {
-    const extra = this.records.get(0x21b);
-    if (!extra) return;
+    const extra = this.records.get(0x21b) ?? new Map<number, number[]>();
     this.records.delete(0x21b);
     const nets = this.records.get(0x1b) ?? new Map<number, number[]>();
     const sentinel = this.word(0x64);
@@ -68,6 +67,18 @@ export class NativeIndex {
     if (!sentinel || key !== sentinel) return;
     for (const [id, offsets] of extra) if (seen.has(id)) nets.set(id, offsets);
     this.records.set(0x1b, nets);
+    // NET +20 的值 4 与 +24 首分支键可能被扫描成同键 BRANCH。只排除已验证 NET 内的载荷。
+    const branches = this.records.get(4);
+    if (!branches) return;
+    for (const id of seen) {
+      const net = nets.get(id)![0]!;
+      const first = this.word(net + 24), offsets = branches.get(first);
+      if (this.word(net + 20) !== 4 || !offsets?.includes(net + 20)) continue;
+      const outside = offsets.filter(at => at !== net + 20);
+      // 真分支必须由 +12 回指本网络。其余重键仍交给 find 拒绝。
+      if (outside.length === 1 && this.word(outside[0]! + 12) !== id) outside.length = 0;
+      branches.set(first, outside);
+    }
   }
 
   private indexAt(at: number): void {

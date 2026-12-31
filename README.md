@@ -207,6 +207,52 @@ curl -s -X POST localhost:18760/api/pcb/open \
 
 没有磁盘路径时传 `{ "name", "text" }`，`text` 为 `.hqpcbx` 全文。
 
+### PCB 文字字体
+
+Lite 预览和离线 HTML 与 Gerber 共用文字排版。生成场景时，笔画字体转成带线宽的线段，TrueType / OpenType 字体转成带内孔的轮廓。打开离线 HTML 时无需安装原字体，已有 HTML 需要重新导出。
+
+优先使用工程内嵌或本机匹配的字体。缺少指定字体时，预览自动使用默认字体，状态栏显示替代数量。英文默认使用随包的 Open Sans，中文可通过 `HQPCB_FONT` 指定默认字库。如果没有可用的轮廓字体，预览保留原文交给浏览器显示。要匹配原字形，可在启动 Lite 前将 `HQPCB_FONT_DIR` 指向原字体目录。预览替代不会改变工程数据或 Gerber 导出的字体检查。
+
+修改 `pcbview` 源码后，运行 `npm run build:pcbview` 更新离线脚本，再运行 `npm run build` 更新发布目录。
+
+### 打开 Gerber、预览与导出 HTML
+
+启动 lite 后，在 PCB 查看器选择 **文件 → 打开 Gerber…**，或访问 [Gerber 预览](http://127.0.0.1:18760/gerberview)。可以多选或拖入光绘和钻孔文件，也可以选择目录或一个 ZIP。浏览器只向本机 lite 服务提交选中的文件。点击图层名将其置顶，勾选控制显隐，**单显** 只显示该层。滚轮缩放、拖动平移、双击适应窗口。点击 **导出 HTML** 保存当前图层显隐、不透明度、缩放比例与视图中心，生成的文件可离线打开。
+
+```bash
+# 用随附样例直接生成离线 HTML，无需启动 HTTP 服务
+npm run cli -- gerber-html samples/gerber/04_all_basics samples/out_html/04_all_basics.gerber.html --theme dark -f
+
+# 整层负片样例，打开时选中负片，并载入同目录的板框
+npm run cli -- gerber-html samples/gerber/ipneg/Plane.GP1 samples/out_html/ipneg.gerber.html -f
+
+# 指定一个层时，和 V5 一样自动加载同目录的其他图层
+npm run lite -- --board samples/gerber/04_all_basics/CopperTop.GTL --open-browser
+
+# 也可以换成自己的 Gerber ZIP
+npm run cli -- gerber-html ./board.gerbers.zip ./board.html -f --json
+```
+
+[样例目录](samples/gerber/04_all_basics) 来自 `samples/04_all_basics.hqpcbx`。用浏览器打开 `samples/out_html/04_all_basics.gerber.html`，应能看到 8 个图层，包括板框、顶底铜、顶底阻焊、顶层钢网、顶层丝印和钻孔。`-f` 会覆盖已有的输出文件。
+
+支持常用 RS-274X 文件（如 `.gbr`、`.art`、`.gtl`、`.gbl`、`.gko`、`.gm13`、`.g1`、`.gp1`）和 Excellon 钻孔（`.drl`、`.xln`、`.ncd`、`.nc`、`Drill*.TXT`）。AD 的数字层、Allegro 的自定义层名和 `PTH.TXT` 等也可通过文件头的 FS 或 M48 识别。目录和 ZIP 中的同名文件按相对路径区分。
+
+各层按原点和物理尺寸对齐，支持 Allegro 合并参数中的镜像和偏移、增量坐标、KiCad 直线铣槽。遇到 KiCad 的 I/J 圆心偏移溢出，预览会连接弦线并提示。缺少格式或无法绘制的层会列入解析提示。每次最多 256 层，输入及 ZIP 解压后图层合计分别不超过 128 MiB。
+
+**整层负片**　预览和离线 HTML 都支持 `%IPNEG*%`。查看器按顺序合成 `LPD` 绘制和 `LPC` 清除，再反转整层。单显 [Plane.GP1](samples/gerber/ipneg/Plane.GP1) 可看到透明的分割槽和开窗，以及保留的焊盘与连接线。未声明图像极性或使用 `%IPPOS*%` 时按正片显示。
+
+负片底色覆盖所有已加载图层的矩形包围盒，切换显隐不改变范围。没有正片光绘层时，四周各留出短边的 5% 以显示底色。这个显示范围不代表实际板形，建议同时加载板框核对尺寸。
+
+**回归验证**　在 Lite 目录运行 `node --import tsx --test tests/gerberView.test.ts`。V5 主工程启用内置 Gerber 插件后，可在 V5 根目录运行 `cmake --build cmake-build-release --target GerberViewTest`，然后执行构建目录下的 `Plugins/Buildins/PCB/Gerber/GerberViewTest`。两端测试覆盖合并参数、增量坐标、铣槽、圆心溢出和曝光顺序。
+
+REST 调用 `POST /api/session` 并传入 `{"board":"/abs/board.zip"}`，返回只读的 `gerber` 会话和 `viewUrl`。可调用 `POST /api/session/{id}/export/html` 或直接转换文件。省略 `out` 时响应为 HTML。
+
+```bash
+curl -sS -X POST localhost:18760/api/gerber/html \
+  -H 'Content-Type: application/json' \
+  -d '{"path":"/abs/Gerbers","out":"/abs/board.html"}'
+```
+
 ### 新建 `.hqpcbx`
 
 `POST /api/pcb/create` 写出一份新工程，不经过文件菜单。默认文件是用户目录下的 `hqpcbprojects/hqpcb_demo.hqpcbx`（例如 `C:\Users\<用户>\hqpcbprojects\hqpcb_demo.hqpcbx`）。服务按 `orm/generated/HQPCBLite_Table_Initialization.sql` 建表、导入并建立 RTree。成功时 `message` 为「新建工程文件成功」，`session.board` 就是该文件。之后 `POST /api/pcb/save` 写回同一路径。
@@ -346,6 +392,12 @@ python3 samples/demo_sch_png.py
 # 单一 HTML：session → POST /api/session/{id}/export/html（PCB + Sch）
 python3 samples/demo_export_html.py
 # → samples/out_html/{04_all_basics.pcb.html,music.sch.html}
+
+# Gerber → 离线 HTML，首次运行前执行 npm run build
+python3 samples/demo_gerber_html.py
+# → samples/out_html/04_all_basics.gerber.html
+# 可将输入换成目录、单层文件或 ZIP
+python3 samples/demo_gerber_html.py ./board.zip --out ./board.html --theme light --lang en
 ```
 
 ### HQSch 预览（子集）
@@ -580,6 +632,8 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `GET/POST /api/pcb/dsn` | 导出 Specctra DSN（`session` 或 `path`） |
 | `POST /api/pcb/import/ses` | 向会话追加 SES 走线和过孔（`path` 或 `text`） |
 | `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |
+| `GET /api/gerber/preview` | 预览图层、毫米范围及解析提示（`session` 或 `path`） |
+| `GET/POST /api/gerber/html` | Gerber 文件、目录或 ZIP 转独立 HTML |
 | `/api/pcb/events?session=` | 会话 SSE |
 
 ### ORM（数据字典）

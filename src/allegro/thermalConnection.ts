@@ -162,7 +162,7 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
       }
       if (!board.plotNegByLayer[lid]) {
         const rotation = (Math.round(((place?.angleDeg ?? 0) + pin.angleDeg)*1000) % 360000 + 360000) % 360000;
-        // Native16 普通槽、热槽和 FDEF 共用同一名称键。正片使用定义的单环，保留普通槽偏移。
+        // Native16 与 17.2 的普通槽、热槽和 FDEF 共用名称键时，正片沿用定义单环和普通槽偏移。
         const nativeFlash = l.sourceFigType === 2 && !!l.thermal?.key;
         if (l.regularFlashName && !place?.onBottom && !pin.onBottom && l.figType === 2 &&
             (nativeFlash || films?.[lid]?.darkFlashes.get(l.regularFlashName)?.has(rotation)) &&

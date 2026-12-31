@@ -4,7 +4,7 @@ import { resolveInternalPads172 } from "../src/allegro/internalPads172";
 import { readPadGeom17 } from "../src/allegro/padGeom17";
 import { AllegroUnits } from "../src/allegro/units";
 import { copperFilms } from "../src/allegro/copperFilm";
-import { readTracks17, scanTrackKeys17 } from "../src/allegro/trackScan17";
+import { readTracks17, scanTrackKeys17, scanSegments17 } from "../src/allegro/trackScan17";
 import type { AllegroBoard } from "../src/allegro/types";
 
 // 两个放置共用封装与 PIN，只有第一个实例有布尔保盘属性。第二个在底面。
@@ -186,6 +186,19 @@ test("17.2 圆角槽只按角位产生四分之一弧，零导体钻孔不会跨
     assert.deepEqual(arcs.map(p=>[p.cxMm,p.cyMm]),centers.filter((_,i)=>mask & (1<<i)));
     assert.ok(arcs.every(p=>p.radiusMm===1 && !p.clockwise));
   }
+  // 左上直倒角使用两个线端点。相邻切角不能让共用边倒行。
+  put(at,0x8001c,0,6000,4000,1000);
+  const chamfer=read()!.layers[0]!;
+  assert.equal(chamfer.sourceFigType,28);
+  assert.deepEqual(chamfer.outline.map(p=>[p.xMm,p.yMm,p.isArc]),
+    [[-3,-2,false],[3,-2,false],[3,2,false],[-2,2,false],[-3,1,false]]);
+  put(at,0x9001c,0,6000,4000,2001);
+  assert.equal(read(),null);
+  // 直边在板内整数格上取半宽，名义尺寸不变。
+  put(at,0xf001b,0,2087,2283,512);
+  const odd=read()!.layers[0]!;
+  assert.equal(odd.sizeXMm,2.087);
+  assert.equal(odd.outline[0]!.xMm,-1.043);
   put(at,0xf0006);
   const rect=read()!.layers[0]!;
   assert.deepEqual([rect.figType,rect.sourceFigType,rect.outline],[6,6,[]]);
@@ -200,6 +213,26 @@ test("17.2 圆角槽只按角位产生四分之一弧，零导体钻孔不会跨
   assert.equal(hole.drillMm,0.5);
   assert.equal(hole.hasCopper,false);
   assert.deepEqual(hole.layers,[]);
+});
+
+test("17.2 表贴实例空外框仅约束闭链的本次放置，定义、钻孔和工艺层保持独立",()=>{
+  for (const [offset,value] of [[0,0],[148,0],[524,21],[528,12],[568,1],[580,1],[536,0]] as const) {
+    const {board,data,words}=fixture();
+    words(148,21);
+    words(248,22);
+    words(524,11);
+    words(624,12);
+    words(668,100,200,300,400);
+    if (offset) words(offset,value);
+    // 两个实例共用脚号与槽数组，修改必须发生在实例副本上。
+    const shared=board.pads[0]!.layerGeometries.slice(0,2);
+    shared[1]!.singleCopperSlot=true;
+    for (const pin of board.pads) { pin.drillMm=0; pin.layerGeometries=shared; }
+    resolveInternalPads172(data,100,board,new Set());
+    assert.equal(!!board.pads[0]!.layerGeometries[1]!.suppressRegular,!offset);
+    assert.equal(!!board.pads[0]!.layerGeometries[0]!.suppressRegular,false);
+    assert.equal(!!board.pads[1]!.layerGeometries[1]!.suppressRegular,false);
+  }
 });
 
 // 修订 3 的放置指向 COMP，旧属性无父键，只有闭合到本次放置的链才有效。
@@ -263,4 +296,209 @@ test("16.6 修订 3 遇到断链、重键、伪父键或机械脚时不丢原槽
     run();
     assert.deepEqual(suppressed(1),[]);
   }
+});
+
+test("16.x 静态 YES 逐脚核对直接栈、顶层走线及同分支接触，只去未连接正片普通槽",()=>{
+  for (const magic of [0x130402,0x130c03]) {
+    const {board,data,words}=fixture();
+    board.nets=[{key:91,name:"GND"}];
+    board.plotNegByLayer=[false,false,false,false];
+    board.suppressDynamicByLayer=[false,false,false,false];
+    for (const c of board.comps) c.componentKey=71;
+    const shared=board.pads[1]!.layerGeometries;
+    words(0,magic);
+    words(500,0x800c0032,21,0,72,0,0,11,0,81);
+    words(600,0x800c0032,22,0,72,0,0,12,31,81);
+    // CONTACT 的实际层取对端 SHAPE。底面第二脚只在本地槽 1 缺少连接。
+    words(700,0x60009,31);
+    words(724,61);
+    words(736,22,32,0);
+    words(800,0x60005,32,0,72);
+    words(828,22,0,0);
+    words(900,13,81,0,0,0,0,51);
+    words(1000,28,51);
+    words(1040,0x02000100,0,0x40001);
+    words(1200,4,72,0,91);
+    words(1280,0x1060028,61,0,72);
+    const run=()=>{
+      board.pads[1]!.layerGeometries=shared;
+      resolveInternalPads172(data,100,board,new Set());
+      assert.equal(board.pads[0]!.layerGeometries,shared);
+      return board.pads[1]!.layerGeometries.filter(l=>l.suppressRegular).map(l=>l.layerIndex);
+    };
+    assert.deepEqual(run(),[1]);
+    // 失去栈、层数或网络证明、反向端点不全、整栈保留及跨分支均不得删盘。
+    for (const [at,value] of [[924,80],[1040,0x01000100],[1048,0x60001],[1212,92],
+                              [740,0],[812,70],[1292,70],[628,0],[1040,0]] as const) {
+      const old=data.readUInt32LE(at);
+      words(at,value);
+      assert.deepEqual(run(),[]);
+      words(at,old);
+    }
+    board.suppressDynamicByLayer[2]=true;
+    assert.deepEqual(run(),[]);
+    assert.ok(shared.every(g=>!g.suppressRegular));
+  }
+});
+
+test("16.x 负片空热槽以实例端点确认同网连接，底面按物理层核对",()=>{
+  for (const magic of [0x130402,0x130c03]) {
+    const {board,data,words} = fixture();
+    words(0,magic);
+    for (const c of board.comps) c.componentKey=71;
+    words(500,0xc0032,21,0,0,0,0,11,0,81);
+    words(600,0xc0232,22,0,0,0,0,12,31,81);
+    // 第二个实例只在物理层 1 有 CONTACT，另一条 TRACK 在顶层。
+    words(612,72);
+    words(700,0x1060209,31);
+    words(724,61);
+    words(736,22,32,0);
+    words(1280,0x1060028,61,0,72);
+    words(800,0x60005,32);
+    words(828,22,0,0);
+    board.plotNegByLayer=[false,true,true,false];
+    const shared=board.pads[0]!.layerGeometries;
+    for (const g of shared) Object.assign(g,{emptyThermalSlot:true,regularRelief:true,antipad:{fig:2}});
+    const run=()=>resolveInternalPads172(data,100,board,new Set());
+    run();
+    const anti=()=>board.pads.map(p=>p.layerGeometries.filter(g=>g.antipadActive).map(g=>g.layerIndex));
+    assert.deepEqual(anti(),[[1,2],[1]]);
+    assert.ok(shared.every(g=>g.regularRelief));
+    // 断尾、丢头、错误所有者和重复边都不能借空链撤销普通盘。
+    for (const [at,value] of [[740,0],[628,0],[736,42],[1200,0x1060209]] as const) {
+      const before=Buffer.from(data);
+      board.pads[1]!.layerGeometries=shared;
+      words(at,value);
+      if (at===1200) words(at+4,31);
+      run();
+      assert.deepEqual(anti()[1],[]);
+      before.copy(data);
+    }
+  }
+});
+
+test("17.2 完整分支走线在放置范围外仍有效，游离、重键和断链不能越界",()=>{
+  const data=Buffer.alloc(1024);
+  const put=(at:number,...words:number[])=>words.forEach((v,i)=>data.writeUInt32LE(v,at+i*4));
+  put(0,0x140400);
+  put(100,4,71,72,72,81);
+  put(200,0x1060005,81,71,71);
+  put(256,90);
+  // 先存末段，后存首段。两段均在放置范围外，只有声明的后继链可以确定方向。
+  put(400,0x215,91,81,81,0,0,200,3000,2000,4000,2000);
+  put(500,0x215,90,91,81,0,0,200,2000,2000,3000,2000);
+  const box={xMin:0,xMax:1000,yMin:0,yMax:1000,coreXMin:0,coreXMax:1000,coreYMin:0,coreYMax:1000,fromPlace:true};
+  const read=()=>scanSegments17(data,new Map([[81,1]]),new Map(),box,
+    {widthOff:20,xyOff:24},new AllegroUnits(3,1000)).map(g=>g.sourceKey);
+  assert.deepEqual(read(),[90,91]);
+  // 本段带位 30 时仍需完整后继链，不能凭类型字接受跨父或孤立段。
+  put(500,0x40000215);
+  assert.deepEqual(read(),[90,91]);
+  for (const patch of [[212,73],[256,91],[408,90],[412,82],[428,3001],[600,4,71],[600,0x1060005,81],[0,0x140500]]) {
+    const before=Buffer.from(data);
+    put(patch[0]!,...patch.slice(1));
+    assert.deepEqual(read(),[],String(patch));
+    before.copy(data);
+  }
+  // 单段也必须以本段为首并以所属 TRACK 收尾。
+  put(400,0);
+  put(508,81);
+  assert.deepEqual(read(),[90]);
+  put(508,91);
+  assert.deepEqual(read(),[]);
+});
+
+test("旧版负片按 CONTACT 对端同分支铜岛选热槽，断链和歧义不撤销已有选择",()=>{
+  const {data,board,words}=fixture();
+  words(0,0x130402);
+  board.comps[0]!.componentKey=71;
+  board.plotNegByLayer=[false,true,true,false];
+  // CONTACT 头记录指向 0，目标铜岛在物理层 2，物理层 1 的同网覆盖不能借用连接。
+  words(500,0xc0032,21,0,72,0,0,11,31,81);
+  words(700,0x60009,31);
+  words(724,21,0);
+  words(736,61,0);
+  words(1280,0x2060228,61,0,72);
+  const pin=board.pads[0]!, original=pin.layerGeometries;
+  for (const g of original) Object.assign(g,{thermal:{key:11},thermalConnected:true,antipad:{fig:2}});
+  const run=()=>{
+    pin.layerGeometries=original;
+    resolveInternalPads172(data,100,board,new Set());
+    return pin.layerGeometries.filter(g=>g.antipadActive).map(g=>g.layerIndex);
+  };
+  assert.deepEqual(run(),[1]);
+  assert.equal(pin.layerGeometries[2]!.thermalConnected,false);
+  assert.equal(pin.layerGeometries[3]!.thermalConnected,true);
+  for (const [at,value] of [[1292,73],[736,62],[728,31],[1200,0x1060028]] as const) {
+    const before=Buffer.from(data);
+    words(at,value);
+    if (at===1200) words(at+4,61);
+    assert.deepEqual(run(),[]);
+    before.copy(data);
+  }
+  // 空首键与独立反查都为空才可判定未接触。
+  words(528,0);
+  words(700,0);
+  assert.deepEqual(run(),[1,2]);
+});
+
+function directVia(change?: (set: (at: number, ...words: number[]) => void) => void) {
+  const data = Buffer.alloc(1536);
+  const set = (at:number, ...words:number[]) => words.forEach((v,i)=>data.writeUInt32LE(v,at+4*i));
+  set(0,0x140400);
+  set(100,4,7,8,8);
+  set(200,0x1c,51);
+  set(232,1,0,0,5);
+  set(300,0x10120233,41,7,7);
+  set(340,31,51);
+  // 第一条边是同分支 TRACK，第二条是直接回指过孔的 CONTACT。
+  set(400,0x00060005,31,41,7);
+  set(436,41,32);
+  set(500,0x02060009,32);
+  set(528,61,0,0,41,0);
+  set(600,0x02060228,61,0,7);
+  change?.(set);
+  const slots = [0,1,2,3,4].map(layerIndex=>({layerIndex,sizeXMm:1,sizeYMm:1,clearSizeXMm:1.4}));
+  const board = { copperCount:5, comps:[], pads:[], nets:[{key:8,name:"N"}],
+    viaSuppressByLayer:[false,true,true,false,false], suppressDynamicByLayer:Array(5).fill(false),
+    plotNegByLayer:Array(5).fill(false),
+    vias:[{sourceKey:41,padKey:51,layerFromIndex:0,layerToIndex:4,layerGeometries:slots}]
+  } as unknown as AllegroBoard;
+  resolveInternalPads172(data,100,board,new Set());
+  assert.deepEqual(board.viaSuppressByLayer,[false,true,true,false,false]);
+  assert.equal(board.vias[0]!.layerGeometries[1]!.clearSizeXMm,1.4);
+  assert.equal(slots[1]!.sizeXMm,1);
+  return board.vias[0]!.layerGeometries.map(l=>l.sizeXMm);
+}
+
+test("静态 YES 仅移除直接栈未接普通盘，CONTACT、NO、孔跨和共享槽都保留",()=>{
+  assert.deepEqual(directVia(),[1,0,1,1,1]);
+});
+
+test("间接栈、保盘位、断头或截尾、分支或层失配及歧义记录不推断静态去盘",()=>{
+  for(const [at,...values] of [[200,0x2f],[232,0x101],[244,6],[340,0],[440,0],[440,32,0,41,31],
+    [412,9],[612,10],[600,0x01060028],[700,0x02060028,61,0,7],[700,0x02830003,20,41,41,0x65,0],
+    [300,0x90120033],[700,4,7,8,8],[112,9],[700,0x1c,51]] as [number,...number[]][]) {
+    assert.deepEqual(directVia(set=>set(at,...values)),[1,1,1,1,1],String(at));
+  }
+});
+
+// 孔跨起层和记录内槽号相互独立，尾后的合法图元也不能占用本栈的铜层。
+test("17.2 盲孔按起层和局部槽数投影，热槽和工艺槽保持各自的地址",()=>{
+  const data=Buffer.alloc(2304), start=128;
+  const set=(off:number,v:number)=>data.writeUInt32LE(v,start+off);
+  data.writeUInt32LE(0x140400);
+  set(0,0x0200001c); set(44,2); set(64,150);
+  for(const [slot,w] of [[0x3fc,300],[0x48c,320],[0x51c,350],[0x2b8,400],[0x3fc-0x48,500]] as const) {
+    set(slot,2);set(slot+8,w);set(slot+12,w);
+  }
+  const read=()=>readPadGeom17(data,start,new AllegroUnits(3,1000),4,new Map());
+  assert.deepEqual(read()!.layers.map(g=>[g.layerIndex,g.sizeXMm]),[[2,0.3],[3,0.32],[-1,0.4]]);
+  assert.equal(read()!.layers[0]!.clearSizeXMm,0.5);
+  set(44,3);
+  assert.equal(read(),null);
+  set(44,0);
+  assert.deepEqual(read()!.layers.map(g=>g.layerIndex),[-1]);
+  set(0,0x1c);set(44,2);
+  assert.deepEqual(read()!.layers.map(g=>g.layerIndex),[0,1,-1]);
 });

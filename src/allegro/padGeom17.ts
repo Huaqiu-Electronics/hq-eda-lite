@@ -25,11 +25,10 @@ const kFigDonut = 25;
 const kMagicMask = 0xffffff00;
 const kPadLayout15 = 0x00150000;
 
-/** 17.2 类型 27 在高字中按左下、右下、右上、左上声明圆角。 */
-function roundedSlot(layer:AllegroPadLayer, mask:number, radius:number): void {
-  const w=layer.sizeXMm/2, h=layer.sizeYMm/2;
+/** 17.2 类型 27、28 的高字按左下、右下、右上、左上声明处理的角。 */
+function cornerSlot(layer:AllegroPadLayer, mask:number, radius:number, type:number, w:number, h:number): void {
   // 圆角在短边中点相切时没有直线，不能生成反向短边。
-  const r=Math.min(radius,w,h);
+  const r=type===27 ? Math.min(radius,w,h) : radius;
   const out:AllegroPt[]=[];
   for (let i=0;i<4;i++) {
     const sx=i===0 || i===3 ? -1 : 1, sy=i<2 ? -1 : 1;
@@ -37,12 +36,14 @@ function roundedSlot(layer:AllegroPadLayer, mask:number, radius:number): void {
     const xMm=sx*(w-(i%2 ? d : 0)), yMm=sy*(h-(i%2 ? 0 : d));
     const last=out.at(-1);
     if (!last || last.xMm!==xMm || last.yMm!==yMm) out.push({...emptyPt(),xMm,yMm});
-    // 原生弧的数据属于到达点，镜像与旋转由引脚放置统一处理。
-    if (d) out.push({...emptyPt(),isArc:true,clockwise:false,radiusMm:d,
-      cxMm:sx*(w-d),cyMm:sy*(h-d),xMm:sx*(w-(i%2 ? 0 : d)),yMm:sy*(h-(i%2 ? d : 0))});
+    // 倒角直接连接同一对切点。圆弧数据属于到达点，镜像与旋转由引脚放置统一处理。
+    if (!d) continue;
+    const end={...emptyPt(),xMm:sx*(w-(i%2 ? 0 : d)),yMm:sy*(h-(i%2 ? d : 0))};
+    out.push(type===28 ? end : {...end,isArc:true,clockwise:false,radiusMm:d,
+      cxMm:sx*(w-d),cyMm:sy*(h-d)});
   }
   layer.figType=kFigShape;
-  layer.sourceFigType=27;
+  layer.sourceFigType=type;
   layer.outline=out;
 }
 
@@ -131,11 +132,18 @@ function readSlot(
   const fixedRegular = u32(data, 0) === 0x140400 && (u32(data, padOff) & 65535) === 0x1c &&
     slot >= kCuBase && (slot - kCuBase) % kCuStride === 0 && base + 36 <= data.length &&
     !u32(data, base + 4) && i32(data, base + 8) > 0 && i32(data, base + 12) > 0;
-  // 带四角位的矩形仍为直角，只有类型 27 使用半径及逐角掩码。
+  // 带四角位的类型 6 仍为直角。27 为圆角，28 为等距直倒角。
   const type = fixedRegular && rawType === 0x000f0006 ? 6 : rawType;
-  const rounded = fixedRegular && (type & 65535) === 27 && (type >>> 16) > 0 &&
-    (type >>> 16) <= 15 && i32(data, base + 16) > 0;
-  if (!isCopperFig(type) && !rounded) return null;
+  const fig = type & 65535, mask = type >>> 16;
+  const corners = fixedRegular && (fig===27 || fig===28) && mask>0 && mask<=15 && i32(data,base+16)>0;
+  if (!isCopperFig(type) && !corners) return null;
+  if (fig===28) {
+    // 同一条边被两端切角时需容纳两份切边长度。非法值不缩短、不补角。
+    const cut=i32(data,base+16);
+    const nx=(mask&3)===3 || (mask&12)===12 ? 2 : 1;
+    const ny=(mask&6)===6 || (mask&9)===9 ? 2 : 1;
+    if (cut*nx>i32(data,base+8) || cut*ny>i32(data,base+12)) return null;
+  }
   const a = i32(data, base + 4);
   const b = i32(data, base + 8);
   const c = i32(data, base + 12);
@@ -210,6 +218,7 @@ export function readPadGeom17(
   copperCount: number,
   figures: Map<number, AllegroPt[]>,
   thermals?: (first: number, name: number) => AllegroPt[][] | undefined,
+  flash?: { names: ReadonlyMap<number,string>; positiveOnly: boolean },
 ): AllegroPadGeom | null {
   if (padOff < 0 || padOff + 40 > data.length) return null;
   const magic = u32(data, 0) & kMagicMask;
@@ -229,15 +238,17 @@ export function readPadGeom17(
   const single = (magic === 0x00140400 || isLayout25(magic)) && padOff+68 <= data.length &&
     u32(data,padOff+44) === 1 && rawDrill === 0;
   if (single && first >= copperCount) return null;
-  // 有钻孔且声明零导体槽时，后续字节属于别的对象，不能按板层数继续寻址。
-  const drillOnly = fixed && rawDrill>0 && u32(data,padOff+44)===0;
-  const layerTotal = drillOnly ? 0 : single ? 1 : Math.max(1, copperCount);
+  // 17.2 钻孔栈 +3 是起层，+44 是连续槽数。局部槽从零开始，零槽只保留钻孔和工艺层。
+  const drilled = fixed && rawDrill > 0;
+  const layerTotal = drilled ? u32(data,padOff+44) : single ? 1 : Math.max(1, copperCount);
+  const baseLayer = single || (drilled && layerTotal) ? first : 0;
+  if (drilled && baseLayer + layerTotal > copperCount) return null;
   for (let layerIndex = 0; layerIndex < layerTotal; layerIndex++) {
     const slot = readSlot(data, padOff, copperBase + layerIndex * kCuStride, units);
     if (!slot) continue;
     const layer: AllegroPadLayer = {
       singleCopperSlot: single,
-      layerIndex: single ? first : layerIndex,
+      layerIndex: baseLayer + layerIndex,
       sizeXMm: units.rawToMm(slot.w),
       sizeYMm: units.rawToMm(slot.h),
       figType: slot.figType,
@@ -253,8 +264,12 @@ export function readPadGeom17(
       layer.figType = kFigOblong2;
     }
     const layerOff = copperBase + layerIndex * kCuStride;
-    if ((slot.figType & 65535)===27) {
-      roundedSlot(layer,slot.figType>>>16,units.rawToMm(i32(data,padOff+layerOff+16)));
+    const kind=slot.figType & 65535;
+    if (kind===27 || kind===28) {
+      // 圆角直边在源整数网格上先取半宽，奇数尺寸的半个 DBU 不随单位转换放大。
+      // 名义尺寸仍完整保存。直倒角的半边按源网格向外取整。
+      const half=(size:number)=>units.rawToMm(kind===27 ? Math.floor(size/2) : Math.ceil(size/2));
+      cornerSlot(layer,slot.figType>>>16,units.rawToMm(i32(data,padOff+layerOff+16)),kind,half(slot.w),half(slot.h));
     }
     normalizeDonutLayer(data, padOff + layerOff, units, layer);
     // 17.2 每层四槽依次为 AntiPad、Thermal、Regular、保留槽。
@@ -272,8 +287,14 @@ export function readPadGeom17(
       }
       if (thermals && i32(data, t) === 23 && i32(data, t + 4) === 0 && i32(data, t + 8) > 0 && i32(data, t + 12) > 0) {
         const key = u32(data, t + 32);
-        const rings = thermals(key, u32(data, t + 28));
+        // 普通槽与本层热槽各有独立名称引用。只有同一键可将正片圆盘绑定到定义符号。
+        const name = u32(data,t+28);
+        const shared = fixed && name && slot.figType===2 && name===u32(data,padOff+layerOff+28)
+          ? flash?.names.get(name) : undefined;
+        const rings = shared || !flash?.positiveOnly ? thermals(key,name) : undefined;
         if (rings) {
+          // FDEF、子形和整圈段链均经验证后才能发布正片引用。
+          if (shared) layer.regularFlashName = shared;
           layer.thermal = { key, rings, x: units.rawToMm(i32(data, t + 20)), y: units.rawToMm(i32(data, t + 24)) };
           layer.thermalSizeXMm = units.rawToMm(i32(data, t + 8));
           layer.thermalSizeYMm = units.rawToMm(i32(data, t + 12));

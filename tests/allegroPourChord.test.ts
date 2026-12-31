@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AllegroUnits } from "../src/allegro/units";
+import { renderGraphicPaths } from "../src/export/gerbvGraphicPaths";
 import { writeGfx } from "../src/allegro/write/gfx";
 import { writePours } from "../src/allegro/write/pours";
 import type { WriteCtx } from "../src/allegro/write/context";
@@ -85,5 +86,82 @@ test("轴向直径共用端点的纳米值，非半圆保留独立圆心", () =>
     assert.equal(segments[i]!.sweep_angle_deg,"-180");
     assert.notEqual(segments[i+1]!.cy,segments[i+1]!.y1);
     assert.notEqual(segments[i+1]!.sweep_angle_deg,"-180");
+  }
+});
+
+// 制片描边和填充铜区是两种独立实体。直接核验正式段表，避免后续绘图掩盖丢段。
+test("制片轮廓的单段整圆保留方向和外包，重复直线不出段", () => {
+  let id=0;
+  const rows: Record<string,Record<string,string>[]>={};
+  const edit={
+    nextId:()=>String(++id),addNode:()=>String(++id),
+    table:(name:string)=>({add:(r:Record<string,string>)=>(rows[name]??=[]).push(r)}),
+  };
+  const start={xMm:2,yMm:-1,isArc:false};
+  const arc={...start,isArc:true,cxMm:1,cyMm:-1,radiusMm:1,clockwise:true};
+  // 半径无效、圆心落在端点、缺少弧标记，均不能定义整圆。
+  const filmOutlines=[arc,{...arc,clockwise:false},{...arc,radiusMm:0},{...arc,cxMm:2},start]
+    .map(p=>({pts:[start,p],lineWidthMm:0.127}));
+  const src={units:new AllegroUnits(3,1000),outlines:[],pours:[],filmOutlines};
+  writePours({edit,src,copper:2,stats:{notes:[]}} as unknown as WriteCtx);
+  const segments=rows.area_figure_segment!;
+  assert.deepEqual(segments.map(s=>s.clockwise),["1","0"]);
+  for (const s of segments) {
+    assert.equal(s.segment_type,"2");
+    assert.deepEqual([s.x1,s.y1,s.x2,s.y2],["2000000","-1000000","2000000","-1000000"]);
+    assert.deepEqual([s.cx,s.cy,s.radius],["1000000","-1000000","1000000"]);
+  }
+  // 外包宽度为直径，制片笔宽独立保留。
+  const f=rows.area_figure![0]!;
+  assert.deepEqual([f.origin_x_mm,f.origin_y_mm,f.width_mm,f.height_mm,f.diameter_mm],
+    ["0","-2000000","2000000","2000000","127000"]);
+});
+
+test("同轴长圆的反向半圆共享同一纳米轴，保留有意错开的圆心",()=>{
+  let id=0;
+  const rows:Record<string,Record<string,string>[]>={};
+  const edit={nextId:()=>String(++id),addNode:()=>String(++id),
+    table:(name:string)=>({add:(r:Record<string,string>)=>(rows[name]??=[]).push(r)})};
+  const units=new AllegroUnits(1,1000);
+  // 源中心与半径恰为半个微英寸格，两个起点则位于整数格。
+  const point=(x:number,y:number)=>({xMm:units.rawToMm(x),yMm:units.rawToMm(y),isArc:false});
+  const cap=(x:number,y:number,cx:number)=>({...point(x,y),isArc:true,clockwise:true,
+    radiusMm:units.rawToMm(21718.5),cxMm:units.rawToMm(cx),cyMm:units.rawToMm(y)});
+  const slot=(cx:number)=>[point(1909659,1522831),cap(1953096,1522831,1931377.5),
+    point(1953096,1491335),cap(1909659,1491335,cx),point(1909659,1522831)];
+  const src={units,outlines:[],filmOutlines:[],pours:[{layerIndex:0,netName:"",
+    pts:[point(0,0),point(3000000,0),point(3000000,3000000),point(0,3000000)],
+    holes:[slot(1931377.5),slot(1931378.5)]}]};
+  writePours({edit,src,copper:2,stats:{notes:[]}} as unknown as WriteCtx);
+  const arcs=rows.copper_pour_segment!.filter(r=>r.segment_type==="2");
+  assert.equal(arcs.length,8);
+  for (const base of [0,4]) {
+    assert.equal(arcs[base]!.cx,arcs[base+1]!.cx);
+    assert.notEqual(arcs[base+2]!.cx,arcs[base+3]!.cx);
+    assert.equal(arcs[base]!.sweep_angle_deg,"-180");
+  }
+});
+
+// 由制片成员解析的圆与直段共用正式线宽。覆盖原生圆弧和无圆弧接口时的离散输出。
+test("BOARD_GEOMETRY 正式笔宽低于 0.01 mm 时仍按工程记录描边",()=>{
+  const rows:Record<string,Record<string,string>[]>={};
+  let id=0;
+  const edit={nextId:()=>String(++id), addNode:()=>String(++id),
+    table:(name:string)=>({add:(r:Record<string,string>)=>(rows[name]??=[]).push(r)})};
+  const stroke={layerIndex:0,use:"etch",widthMm:0.00254,closed:false};
+  const pt={xMm:1,yMm:2,isArc:false};
+  const src={gfx:[{...stroke,pts:[pt,{...pt,xMm:2}]},{...stroke,pts:[pt],radiusMm:1}],
+    texts:[],units:new AllegroUnits(1,10)};
+  writeGfx({src,edit,copper:2,stats:{lineWritten:0}} as unknown as WriteCtx);
+  assert.deepEqual(rows.graphic_path!.map(p=>p.line_width_mm),["2540","2540"]);
+  for (const arcs of [true,false]) {
+    const widths:number[]=[];
+    const img={addLine:(...args:number[])=>widths.push(args[4]!),
+      addArc:arcs ? (...args:number[])=>widths.push(args[6]!) : undefined};
+    renderGraphicPaths({proj:{rows:(k:string)=>rows[k]??[]},ensure:()=>img,isCopperKeepoutPlot:()=>false,
+      sampleOpts:{circleSegments:16},exportProfile:{vendor:"allegro"},planeNegLayerIds:new Set(),
+      altiumNegPlaneIds:new Set(),pins:{owners:new Map()}} as unknown as Parameters<typeof renderGraphicPaths>[0]);
+    assert.ok(widths.length>=2);
+    assert.ok(widths.every(v=>v===0.00254));
   }
 });

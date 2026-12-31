@@ -5,7 +5,7 @@ import { readPropRecords, type PropMap } from "./util.js";
 
 // 只检查顶点及弧定义的原字段。空白来自 Delphi 浮点格式，数值、单位及下标均须保持一致。
 const vertex = /^(?:VX|VY|CX|CY|KIND|SA|EA|R)\d+$/;
-function sameRing(a: PropMap, b: PropMap): boolean {
+export function sameRing(a: PropMap, b: PropMap): boolean {
   if (!a.has("VX0") || !a.has("VX1") || !a.has("VX2")) return false;
   for (const [k, value] of a) if (vertex.test(k) && value.trim() !== b.get(k)?.trim()) return false;
   for (const k of b.keys()) if (vertex.test(k) && !a.has(k)) return false;
@@ -25,7 +25,7 @@ export function sameShelvedPour(src: PropMap, copy: PropMap, index: number): boo
 }
 
 /** 仅识别同目录 ConvertPcbToAscii 工程副本。独立文档和多板工程保留其自身声明。 */
-function sourceDocument(file: string, board: PropMap): string | undefined {
+export function sourceDocument(file: string, board: PropMap): string | undefined {
   const { dir, name, base } = path.parse(file);
   if (!/_ASCII$/i.test(name) || fs.existsSync(path.join(dir, name + ".PrjPcb")) ||
       board.get("FILENAME")?.split(/[\\/]/).pop() !== base) return;
@@ -43,7 +43,7 @@ function sourceDocument(file: string, board: PropMap): string | undefined {
 }
 
 // 读取完整的长度前缀流。截断时不能用记录前缀改变副本的有效对象。
-function records(data: Buffer): PropMap[] {
+export function records(data: Buffer): PropMap[] {
   let pos = 0;
   while (pos < data.length) {
     if (data.length - pos < 4) return [];

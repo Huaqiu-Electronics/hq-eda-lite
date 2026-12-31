@@ -154,7 +154,7 @@ class HqpcbLiteClient:
         return self._request("POST", path, json_body=payload, **kwargs)
 
     def export_session_html(self, id: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
-        """导出单一自包含 HTML（PCB 或 Sch） (POST /api/session/{id}/export/html)."""
+        """导出单一自包含 HTML（PCB、Sch 或 Gerber） (POST /api/session/{id}/export/html)."""
         path = "/api/session/{id}/export/html".replace("{id}", quote(str(id), safe=""))
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
@@ -1197,6 +1197,42 @@ class HqpcbLiteClient:
             q["readonly"] = str(readonly)
         payload = None
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def get_gerber_preview(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
+        """读取光绘与钻孔图层 (GET /api/gerber/preview)."""
+        endpoint = "/api/gerber/preview"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def get_gerber_html(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, title: Optional[str] = None, theme: Optional[str] = None, lang: Optional[str] = None, **kwargs: Any) -> Any:
+        """导出 Gerber 单文件 HTML (GET /api/gerber/html)."""
+        endpoint = "/api/gerber/html"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if out is not None:
+            q["out"] = str(out)
+        if title is not None:
+            q["title"] = str(title)
+        if theme is not None:
+            q["theme"] = str(theme)
+        if lang is not None:
+            q["lang"] = str(lang)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def export_gerber_html(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 Gerber 单文件 HTML (POST /api/gerber/html)."""
+        path = "/api/gerber/html"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
 
     def create_session_sample(self, readonly: bool = False) -> Any:
         """用捆绑样例 samples/04_all_basics.hqpcbx 申请会话。"""

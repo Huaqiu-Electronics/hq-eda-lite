@@ -67,3 +67,33 @@ export function textVisibleByView(t, opts) {
   if (t?.designator) return opts?.showRefDes !== false
   return opts?.showText !== false
 }
+
+/** 预览和 3D 丝印贴图共用世界坐标。一个岛单独填充，避免重叠的实心笔画相互抵消。 */
+export function drawLabelVector(ctx, vector, minX, maxY, ppm, color) {
+  ctx.save()
+  ctx.scale(ppm, -ppm)
+  ctx.translate(-minX, -maxY)
+  ctx.fillStyle = ctx.strokeStyle = color
+  ctx.lineCap = 'round'
+  const a = vector.lines || []
+  for (let i = 0; i < a.length; i += 5) {
+    if (!i || a[i + 4] !== a[i - 1]) {
+      if (i) ctx.stroke()
+      ctx.beginPath()
+      ctx.lineWidth = a[i + 4]
+    }
+    ctx.moveTo(a[i], a[i + 1])
+    ctx.lineTo(a[i + 2], a[i + 3])
+  }
+  if (a.length) ctx.stroke()
+  for (const face of vector.faces || []) {
+    ctx.beginPath()
+    for (const ring of face) {
+      ctx.moveTo(...ring[0])
+      for (let i = 1; i < ring.length; i++) ctx.lineTo(...ring[i])
+      ctx.closePath()
+    }
+    ctx.fill('evenodd')
+  }
+  ctx.restore()
+}

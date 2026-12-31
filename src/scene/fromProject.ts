@@ -2,6 +2,8 @@
  * ORM ProjectTables → Cloud Scene NDJSON.gz（lite/web 与兼容 fmt=17）。
  */
 import zlib from "zlib";
+import { boardToCloud, cloudToNdjson } from "./cloud";
+import { appendLabels } from "./sceneLabels";
 import { cellInt, cellNum, decodeBlobCell, type ProjectTables } from "../../orm";
 import { selectActualCopper } from "../board/copper/storedGeometry";
 import { conductorLayers } from "../board/layerSpan";
@@ -11,17 +13,11 @@ import { componentView, isUnplacedOwned, pinOwners } from "../board/objectViews"
 
 export { decodeBlobCell };
 
-const MM_TO_DBU = 1e6;
 const BOARD_LAYER = 3000;
 const MAX_TRACES = 50000;
 const MAX_VIAS = 50000;
 const MAX_PADS = 50000;
 const MAX_PATHS = 50000;
-
-/** @param {number} v */
-function mm(v) {
-  return v / MM_TO_DBU;
-}
 
 /** @param {[number,number,number,number]} c */
 function hexColor(c) {
@@ -243,21 +239,6 @@ function circlePoly(cx, cy, radius) {
   xs.push(xs[0]);
   ys.push(ys[0]);
   return { xs, ys };
-}
-
-/** @param {number[][]} pts */
-function bbox(pts) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const p of pts) {
-    if (p[0] < minX) minX = p[0];
-    if (p[1] < minY) minY = p[1];
-    if (p[0] > maxX) maxX = p[0];
-    if (p[1] > maxY) maxY = p[1];
-  }
-  return [minX, minY, maxX, maxY];
 }
 
 /**
@@ -715,30 +696,7 @@ function projectToBoardItems(proj) {
     }
   }
 
-  let hasAdSilk = false;
-  for (const row of proj.rows("graphic_label")) {
-    const text = row.text || "";
-    if (!text || isUnplacedOwned(owners, row.id)) continue;
-    const adText = /"source"\s*:\s*"altium"/.test(row.properties_json || "");
-    const boxed = adText && cellInt(row, "is_use_ttfonts") !== 0;
-    if (adText && cellInt(row, "layer_id") === 1005) hasAdSilk = true;
-    items.push({
-      kind: "label",
-      align: row.text_align || "left",
-      baseline: row.text_baseline || "top",
-      boxWidth: boxed ? cellNum(row, "box_width_mm") : 0,
-      boxHeight: boxed ? cellNum(row, "box_height_mm") : 0,
-      layer_id: cellInt(row, "layer_id"),
-      xs: [cellNum(row, "origin_x_mm")],
-      ys: [cellNum(row, "origin_y_mm")],
-      width: Math.max(cellNum(row, "font_size_mm"), cellNum(row, "text_height_mm")),
-      angle: cellNum(row, "rotation_deg"),
-      mirrored: cellInt(row, "is_mirrored") !== 0,
-      designator: cellInt(row, "is_designator") !== 0,
-      text,
-    });
-  }
-
+  const hasAdSilk = appendLabels(proj, items, owners);
   appendCopperItems(proj, items, netNames);
 
   const used = new Set(items.map((it) => it.layer_id));
@@ -799,6 +757,14 @@ function projectToBoardItems(proj) {
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (const it of items) {
+    // 文字锚点可能在字框角上，缩放到全板时也需要覆盖远端及笔画半径。
+    if (it.vector) {
+      const [x0, y0, x1, y1] = it.vector.bounds;
+      minX = Math.min(minX, x0 * 1e6);
+      minY = Math.min(minY, y0 * 1e6);
+      maxX = Math.max(maxX, x1 * 1e6);
+      maxY = Math.max(maxY, y1 * 1e6);
+    }
     for (let k = 0; k < it.xs.length; k++) {
       const x = it.xs[k];
       const y = it.ys[k];
@@ -821,227 +787,9 @@ function projectToBoardItems(proj) {
   };
 }
 
-/**
- * @param {any} scene
- */
-function boardToCloud(scene) {
-  const layersOut = scene.layers || [];
-  const traces = [];
-  const vias = [];
-  const pads = [];
-  const paths = [];
-  const coppers = [];
-  const outlines = [];
-  const texts = [];
-  let oid = 1;
-
-  for (const it of scene.items || []) {
-    const kind = String(it.kind || "").toLowerCase();
-    const lid = it.layer_id | 0;
-    const xs = it.xs || [];
-    const ys = it.ys || [];
-    const wMm = it.width ? mm(it.width) : 0;
-    const hMm = it.height ? mm(it.height) : 0;
-    const net = it.net || "";
-
-    if (kind === "trace" && xs.length >= 2) {
-      for (let i = 0; i < xs.length - 1; i++) {
-        traces.push({
-          id: oid++,
-          layer_id: lid,
-          x1: mm(xs[i]),
-          y1: mm(ys[i]),
-          x2: mm(xs[i + 1]),
-          y2: mm(ys[i + 1]),
-          width: wMm || 0.2,
-          net,
-        });
-      }
-    } else if (kind === "via" && xs.length) {
-      vias.push({
-        id: it.id,
-        to_layer: it.to_layer,
-        blind_buried: !!it.blind_buried,
-        x: mm(xs[0]),
-        y: mm(ys[0]),
-        r: Math.max(0.05, (wMm || 0.4) * 0.5),
-        from_layer: lid,
-        net,
-      });
-    } else if ((kind === "pad" || kind === "pin") && xs.length) {
-      pads.push({
-        id: oid++,
-        root_id: it.owner?.id,
-        refdes: it.owner?.refdes,
-        rot: it.angle,
-        shape: it.shape,
-        x: mm(xs[0]),
-        y: mm(ys[0]),
-        w: wMm || 0.5,
-        h: hMm || wMm || 0.5,
-        layer_id: lid,
-        net,
-        pin_num: it.pin_num || "",
-        pin_name: it.pin_name || "",
-      });
-    } else if ((kind === "path" || kind === "silk") && xs.length >= 2) {
-      for (let i = 0; i < xs.length - 1; i++) {
-        paths.push({
-          layer_id: lid,
-          x1: mm(xs[i]),
-          y1: mm(ys[i]),
-          x2: mm(xs[i + 1]),
-          y2: mm(ys[i + 1]),
-          width: wMm || 0.15,
-        });
-      }
-    } else if ((kind === "copper" || kind === "pour") && xs.length >= 3) {
-      const pts = xs.map((x, i) => [mm(x), mm(ys[i])]);
-      const b = bbox(pts);
-      coppers.push({
-        id: oid++,
-        ...(it.pin_id && { root_id: it.owner?.id, refdes: it.owner?.refdes, pin_id: it.pin_id, pin_num: it.pin_num }),
-        layer_id: lid,
-        region_id: it.region_id ?? oid,
-        ...(it.pour_id && { pour_id: it.pour_id }),
-        points: pts,
-        hole: !!it.hole,
-        min_x: b[0],
-        min_y: b[1],
-        max_x: b[2],
-        max_y: b[3],
-        net,
-      });
-    } else if (
-      ["board", "outline", "keepin", "area", "package"].includes(kind) &&
-      xs.length >= 2
-    ) {
-      const pts = xs.map((x, i) => [mm(x), mm(ys[i])]);
-      const b = bbox(pts);
-      outlines.push({
-        points: pts,
-        layer_id: lid,
-        kind,
-        min_x: b[0],
-        min_y: b[1],
-        max_x: b[2],
-        max_y: b[3],
-      });
-    } else if (kind === "label" && xs.length) {
-      texts.push({
-        id: oid++,
-        x: mm(xs[0]),
-        y: mm(ys[0]),
-        text: String(it.text || ""),
-        layer_id: lid,
-        align: it.align,
-        baseline: it.baseline,
-        ...(it.boxWidth > 0 && { maxWidth: mm(it.boxWidth) }),
-        size: it.boxHeight > 0 ? Math.min(wMm || 1.0, mm(it.boxHeight)) : wMm || 1.0,
-        rot: Number(it.angle || 0),
-        mirrored: !!it.mirrored,
-        designator: !!it.designator,
-      });
-    }
-  }
-
-  const pad = 2.0;
-  const bounds = scene.hasBounds
-    ? {
-        min_x: mm(scene.min_x) - pad,
-        min_y: mm(scene.min_y) - pad,
-        max_x: mm(scene.max_x) + pad,
-        max_y: mm(scene.max_y) + pad,
-      }
-    : { min_x: 0, min_y: 0, max_x: 1, max_y: 1 };
-
-  const netSet = new Set();
-  for (const arr of [traces, vias, pads, coppers]) {
-    for (const x of arr) if (x.net) netSet.add(x.net);
-  }
-  const nets = [...netSet].sort();
-
-  return {
-    fmt: 17,
-    unit: "mm",
-    bounds,
-    layers: layersOut,
-    components: scene.components || [],
-    vias,
-    traces,
-    coppers,
-    pads,
-    paths,
-    outlines,
-    texts,
-    barcodes: [],
-    browser: { nets: nets.map((n) => ({ name: n })) },
-    stats: {
-      components: scene.components?.length || 0,
-      vias: vias.length,
-      traces: traces.length,
-      coppers: coppers.length,
-      // A pour can contain multiple outer contours and clearance holes.
-      copperAreas: new Set(coppers.filter(c => !c.hole).map(c => c.pour_id ?? c.region_id)).size,
-      pads: pads.length,
-      outlines: outlines.length,
-      nets: nets.length,
-    },
-    truncated: false,
-    message: "ok",
-  };
-}
-
-/**
- * @param {any} sc
- * @returns {Buffer}
- */
-function cloudToNdjson(sc) {
-  const lines = [];
-  const chunk = (obj) => lines.push(JSON.stringify(obj));
-  chunk({
-    part: "meta",
-    fmt: sc.fmt || 17,
-    unit: sc.unit || "mm",
-    bounds: sc.bounds,
-    layers: sc.layers || [],
-    stats: sc.stats || {},
-    truncated: !!sc.truncated,
-    message: sc.message || "ok",
-  });
-  for (const key of ["outlines", "components", "vias", "traces"]) {
-    chunk({ part: key, [key]: sc[key] || [] });
-  }
-  const coppers = sc.coppers || [];
-  const batch = 2500;
-  if (!coppers.length) {
-    chunk({ part: "coppers", coppers: [], append: false, more: false });
-  } else {
-    for (let i = 0; i < coppers.length; i += batch) {
-      const end = Math.min(i + batch, coppers.length);
-      chunk({
-        part: "coppers",
-        coppers: coppers.slice(i, end),
-        append: i > 0,
-        more: end < coppers.length,
-        total: coppers.length,
-      });
-    }
-  }
-  for (const key of ["pads", "paths", "texts", "barcodes", "browser"]) {
-    chunk({ part: key, [key]: sc[key] || (key === "browser" ? {} : []) });
-  }
-  chunk({ part: "done" });
-  return Buffer.from(lines.join("\n") + "\n", "utf8");
-}
-
-/**
- * @param {import('../../orm/load').ProjectTables} proj
- * @returns {Buffer}
- */
-function projectToSceneGzip(proj) {
-  const board = projectToBoardItems(proj);
-  const cloud = boardToCloud(board);
+/** 在线预览和单文件 HTML 使用相同的分块及压缩方式。 */
+function projectToSceneGzip(proj: ProjectTables): Buffer {
+  const cloud = boardToCloud(projectToBoardItems(proj));
   return zlib.gzipSync(cloudToNdjson(cloud));
 }
 

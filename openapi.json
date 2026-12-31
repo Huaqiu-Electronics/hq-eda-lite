@@ -39,6 +39,10 @@
     {
       "name": "docs",
       "description": "本 OpenAPI / Swagger"
+    },
+    {
+      "name": "gerber",
+      "description": "只读光绘与钻孔预览"
     }
   ],
   "components": {
@@ -692,13 +696,14 @@
                           },
                           "board": {
                             "type": "string",
-                            "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                            "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP"
                           },
                           "kind": {
                             "type": "string",
                             "enum": [
                               "pcb",
-                              "sch"
+                              "sch",
+                              "gerber"
                             ],
                             "description": "文档类型"
                           },
@@ -711,7 +716,7 @@
                           },
                           "viewUrl": {
                             "type": "string",
-                            "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                            "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview），Gerber → /gerberview"
                           },
                           "mode": {
                             "type": "string",
@@ -763,13 +768,14 @@
                           },
                           "board": {
                             "type": "string",
-                            "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                            "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP"
                           },
                           "kind": {
                             "type": "string",
                             "enum": [
                               "pcb",
-                              "sch"
+                              "sch",
+                              "gerber"
                             ],
                             "description": "文档类型"
                           },
@@ -782,7 +788,7 @@
                           },
                           "viewUrl": {
                             "type": "string",
-                            "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                            "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview），Gerber → /gerberview"
                           },
                           "mode": {
                             "type": "string",
@@ -820,7 +826,7 @@
                 "properties": {
                   "board": {
                     "type": "string",
-                    "description": "绝对路径 .hqpcb / .hqpcbx / .hqsch（亦接受 path）",
+                    "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP",
                     "example": "samples/04_all_basics.hqpcbx"
                   },
                   "path": {
@@ -878,13 +884,14 @@
                         },
                         "board": {
                           "type": "string",
-                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP"
                         },
                         "kind": {
                           "type": "string",
                           "enum": [
                             "pcb",
-                            "sch"
+                            "sch",
+                            "gerber"
                           ],
                           "description": "文档类型"
                         },
@@ -897,7 +904,7 @@
                         },
                         "viewUrl": {
                           "type": "string",
-                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview），Gerber → /gerberview"
                         },
                         "mode": {
                           "type": "string",
@@ -974,13 +981,14 @@
                         },
                         "board": {
                           "type": "string",
-                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP"
                         },
                         "kind": {
                           "type": "string",
                           "enum": [
                             "pcb",
-                            "sch"
+                            "sch",
+                            "gerber"
                           ],
                           "description": "文档类型"
                         },
@@ -993,7 +1001,7 @@
                         },
                         "viewUrl": {
                           "type": "string",
-                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview），Gerber → /gerberview"
                         },
                         "mode": {
                           "type": "string",
@@ -1231,8 +1239,8 @@
         "tags": [
           "session"
         ],
-        "summary": "导出单一自包含 HTML（PCB 或 Sch）",
-        "description": "先 `POST /api/session` 打开板文件，再对本接口导出。PCB 嵌入 scene+viewer；Sch 嵌入 scene+schview（离线无 HQML dock）。有 `out` 时写盘返回 JSON；无 `out` 时直接下载 HTML。",
+        "summary": "导出单一自包含 HTML（PCB、Sch 或 Gerber）",
+        "description": "先 `POST /api/session` 打开板文件，再对本接口导出。PCB 嵌入 scene+viewer；Sch 嵌入 scene+schview（离线无 HQML dock）。有 `out` 时写盘返回 JSON；无 `out` 时直接下载 HTML。Gerber 会话嵌入独立 SVG 图层，保留图层显隐和缩放功能。",
         "parameters": [
           {
             "name": "id",
@@ -11827,13 +11835,14 @@
                         },
                         "board": {
                           "type": "string",
-                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP"
                         },
                         "kind": {
                           "type": "string",
                           "enum": [
                             "pcb",
-                            "sch"
+                            "sch",
+                            "gerber"
                           ],
                           "description": "文档类型"
                         },
@@ -11846,7 +11855,7 @@
                         },
                         "viewUrl": {
                           "type": "string",
-                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview），Gerber → /gerberview"
                         },
                         "mode": {
                           "type": "string",
@@ -12011,13 +12020,14 @@
                         },
                         "board": {
                           "type": "string",
-                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP"
                         },
                         "kind": {
                           "type": "string",
                           "enum": [
                             "pcb",
-                            "sch"
+                            "sch",
+                            "gerber"
                           ],
                           "description": "文档类型"
                         },
@@ -12030,7 +12040,7 @@
                         },
                         "viewUrl": {
                           "type": "string",
-                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview），Gerber → /gerberview"
                         },
                         "mode": {
                           "type": "string",
@@ -12239,13 +12249,14 @@
                         },
                         "board": {
                           "type": "string",
-                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch） 或 Gerber 文件、目录、ZIP"
                         },
                         "kind": {
                           "type": "string",
                           "enum": [
                             "pcb",
-                            "sch"
+                            "sch",
+                            "gerber"
                           ],
                           "description": "文档类型"
                         },
@@ -12258,7 +12269,7 @@
                         },
                         "viewUrl": {
                           "type": "string",
-                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview），Gerber → /gerberview"
                         },
                         "mode": {
                           "type": "string",
@@ -13072,6 +13083,171 @@
             "description": "快照失效或属于其他会话"
           }
         }
+      }
+    },
+    "/api/gerber/preview": {
+      "get": {
+        "tags": [
+          "gerber"
+        ],
+        "summary": "读取光绘与钻孔图层",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SVG 图层、毫米范围和解析提示"
+          },
+          "400": {
+            "description": "输入无可预览图层或目标路径无效"
+          },
+          "404": {
+            "description": "会话或文件不存在"
+          }
+        },
+        "operationId": "get_gerber_preview"
+      }
+    },
+    "/api/gerber/html": {
+      "get": {
+        "tags": [
+          "gerber"
+        ],
+        "summary": "导出 Gerber 单文件 HTML",
+        "responses": {
+          "200": {
+            "description": "返回单文件 HTML，指定 out 时返回保存路径和图层数"
+          },
+          "400": {
+            "description": "输入无可预览图层或目标路径无效"
+          },
+          "404": {
+            "description": "会话或文件不存在"
+          }
+        },
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "description": "Gerber 文件、目录或 ZIP"
+            }
+          },
+          {
+            "name": "out",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "theme",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "light",
+                "dark"
+              ]
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "zh",
+                "en"
+              ]
+            }
+          }
+        ],
+        "operationId": "get_gerber_html"
+      },
+      "post": {
+        "tags": [
+          "gerber"
+        ],
+        "summary": "导出 Gerber 单文件 HTML",
+        "responses": {
+          "200": {
+            "description": "返回单文件 HTML，指定 out 时返回保存路径和图层数"
+          },
+          "400": {
+            "description": "输入无可预览图层或目标路径无效"
+          },
+          "404": {
+            "description": "会话或文件不存在"
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "Gerber 文件、目录或 ZIP"
+                  },
+                  "out": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "theme": {
+                    "type": "string",
+                    "enum": [
+                      "light",
+                      "dark"
+                    ]
+                  },
+                  "lang": {
+                    "type": "string",
+                    "enum": [
+                      "zh",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "export_gerber_html"
       }
     }
   },

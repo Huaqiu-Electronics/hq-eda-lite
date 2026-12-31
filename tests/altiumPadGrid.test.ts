@@ -7,6 +7,7 @@ import { BoardEdit } from "../src/board/boardEdit";
 import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
 import { pushAltiumToBoard } from "../src/altium/write/push";
 import { emptyAltiumBoard, type AltiumPad } from "../src/altium/types";
+import { alignAltiumFillCenters, altiumFillBounds } from "../src/altium/util";
 import { auToMmRegion, alignAltiumPadCenters, altiumPlotMmFromAu, auToMmFromOrigin, auToMmRaw, auToMmTrack } from "../src/altium/util";
 
 test("plot units round half ticks symmetrically and preserve aperture precision", () => {
@@ -95,7 +96,8 @@ test("explicit mask regions never suppress pad openings by location or pad size"
       assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx: 0, hasBottom: false}));
     }
     // 第三个盘明确盖油，第四个盘收缩至零；前两个盘即使与手画窗重叠也应保留开窗。
-    src.pads[2]!.tentSolder = true;
+    if (layer === "TOP") src.pads[2]!.tentSolderTop = true;
+    else src.pads[2]!.tentSolderBot = true;
     const pts = [[-0.01,-0.01],[0.3,-0.01],[0.3,0.01],[-0.01,0.01]].map(([x,y]) => ({
       xMm: x!, yMm: y!, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false,
     }));
@@ -502,4 +504,106 @@ test("ASCII split mask fields keep explicit zero when top expansion has no cache
   assert.equal(pad(reserved,"3mil",split).solderExpMm,0.0762);
   assert.equal(pad(reserved,"0mil",["TOPPASTE","topsolder"]).solderExpMm,pad(reserved,"0mil",[]).solderExpMm);
   for (const value of [undefined,"","invalid"]) assert.ok(pad(reserved,value,split).solderExpMm < 0);
+});
+
+test("pad tenting is per face for both formats and survives project reload", () => {
+  for (const binary of [true, false]) {
+    const src = emptyAltiumBoard();
+    for (const flags of [0, 1, 2, 3]) {
+      if (binary) {
+        const body = Buffer.alloc(103);
+        body[0] = 74;
+        body[1] = flags << 5;
+        body.writeInt32LE(flags * 1000000, 13);
+        for (let i = 21; i <= 41; i += 4) body.writeInt32LE(350000, i);
+        body.writeInt32LE(100000, 45);
+        body.fill(1, 49, 52);
+        body[60] = 1;
+        body.writeInt32LE(30000, 90);
+        body[102] = 2;
+        const head = Buffer.alloc(21);
+        head[0] = 2;
+        head.writeUInt32LE(body.length, 17);
+        parseAltiumPads(Buffer.concat([head, body, Buffer.alloc(4)]), [], src.pads, null);
+      } else {
+        const props = new Map(Object.entries({
+          LAYER: "MULTILAYER", X: flags * 100 + "mil", Y: "0mil",
+          XSIZE: "35mil", YSIZE: "35mil", HOLESIZE: "10mil", PLATED: "TRUE",
+          CSEV: "2", CSE: "3mil", SHAPE: "ROUND", TENTING: "TRUE",
+        }));
+        // 分面键优先，显式 FALSE 覆盖总开关。无分面键时两面均盖油。
+        if (flags === 0) props.set("TENTINGTOP", "FALSE");
+        if (flags === 1) props.set("TENTINGTOP", "TRUE");
+        if (flags === 2) props.set("TENTINGBOTTOM", "TRUE");
+        assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx: 0, hasBottom: true}));
+      }
+      const pad = src.pads[flags]!;
+      assert.deepEqual([pad.tentSolderTop, pad.tentSolderBot], [!!(flags & 1), !!(flags & 2)]);
+    }
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    const cells = saved.rows("pad_geometry");
+    // 四种组合必须分栈，顶、底各有两个有效开窗。
+    assert.equal(saved.rows("padstack_def").length, 4);
+    for (const scope of ["Solder_Top", "Solder_Bottom"]) {
+      assert.equal(cells.filter(r => r.layer_scope === scope).length, 2);
+    }
+  }
+});
+
+test("a zero pad axis suppresses copper and retains the signed mask opening and drill", () => {
+  for (const binary of [true, false]) {
+    const src = emptyAltiumBoard();
+    if (binary) {
+      const body = Buffer.alloc(103);
+      body[0] = 74;
+      for (const off of [25, 33, 41]) body.writeInt32LE(1300000, off);
+      body.writeInt32LE(600000, 45);
+      body.fill(1, 49, 52);
+      body.writeInt32LE(40000, 90);
+      body[102] = 2;
+      const header = Buffer.alloc(21);
+      header[0] = 2;
+      header.writeUInt32LE(body.length, 17);
+      parseAltiumPads(Buffer.concat([header,body,Buffer.alloc(4)]), [], src.pads, null);
+    } else {
+      assert.ok(commitAsciiPad(new Map(Object.entries({
+        LAYER: "MULTILAYER", SHAPE: "ROUND", PLATED: "FALSE", XSIZE: "0mil", YSIZE: "130mil",
+        CSEV: "2", CSE: "4mil", HOLESIZE: "60mil", X: "0mil", Y: "0mil",
+      })), [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+    }
+    // 铜面无宽度，但两侧外扩 4 mil 后应生成 8 × 138 mil 的长圆窗。
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    assert.equal(saved.rows("drill_geometry").length, 1);
+    const rows = saved.rows("pad_geometry");
+    assert.deepEqual(rows.map(r => r.layer_scope).sort(), ["Solder_Bottom","Solder_Top"]);
+    for (const r of rows) {
+      assert.equal(r.shape_class, "oval");
+      assert.equal(Number(r.width_mm), 203200);
+      assert.equal(Number(r.height_mm), 3505200);
+    }
+  }
+});
+
+test("rectangular Fill uses its integer AU centre relative to the sheet, without resizing", () => {
+  const origin = { xAu: 14000001, yAu: 33000009, xMm: 35.56, yMm: 83.82002, gridNm: 254 };
+  const make = (angleDeg: number, keepout = false) => ({
+    ...altiumFillBounds(auToMmRaw(49725251 + origin.xAu), auToMmRaw(11575250 + origin.yAu),
+      auToMmRaw(50104750 + origin.xAu), auToMmRaw(12225250 + origin.yAu), angleDeg),
+    angleDeg, keepout, altiumLayer: 35, netName: "",
+  });
+  const fill = make(180), rotated = make(45), blocked = make(0, true);
+  const width = fill.x2Mm - fill.x1Mm;
+  alignAltiumFillCenters([fill, rotated, blocked], origin);
+  assert.ok(Math.abs((fill.y1Mm + fill.y2Mm) / 2 - origin.yMm - 30.226508) < 1e-9);
+  assert.ok(Math.abs((fill.x1Mm + fill.x2Mm) / 2 - origin.xMm - 126.7841) < 1e-9);
+  assert.ok(Math.abs(fill.x2Mm - fill.x1Mm - width) < 1e-9);
+  assert.deepEqual(rotated, make(45));
+  assert.deepEqual(blocked, make(0, true));
+  const metric = make(90);
+  alignAltiumFillCenters([metric], { ...origin, gridNm: 0 });
+  assert.deepEqual(metric, make(90));
 });

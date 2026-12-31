@@ -758,7 +758,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     if (silkTextN >= maxSilkText) break
     const raw = String(t.text || '').trim()
     if (!raw) continue
-    if (!textVisibleByView(t, opts)) continue
+    if (t.renderCache || !textVisibleByView(t, opts)) continue
     const useLid = t.layer_id
     if (!silkLayerIds.has(useLid)) continue
     const sizeMm = t.size > 0 ? t.size : 1.2
@@ -768,6 +768,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     const cy = tipBaselineCy(t.y, sizeMm, t.baseline)
     silkLabels.push({
       text: raw,
+      vector: t.vector,
       maxWidth: t.maxWidth,
       x: t.x,
       y: cy,

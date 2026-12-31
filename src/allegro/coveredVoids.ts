@@ -401,8 +401,32 @@ function materialFor(p: AllegroPoly): Material | undefined {
   return { windows:p.holes, linked, ring:p.pts, key: p.sourceKey, outer, box: bounds(outer), holeCount:p.holes.length, excluded: holes as Box[], disks };
 }
 
+type Annulus = { key:number; outer:AllegroPt; inner:AllegroPt; window:AllegroPt[] };
+
+/** 两个同向半圆的弦只形成一条线。按原生圆心和正式端点证明整圆，不以弦代替面积。 */
+function pairedArcs(ring: AllegroPt[]) {
+  if (ring.length !== 3) return;
+  const [a,b,c] = ring as [AllegroPt,AllegroPt,AllegroPt];
+  if (a.isArc || !b.isArc || !c.isArc || a.widthMm || b.widthMm || c.widthMm ||
+      a.xMm !== c.xMm || a.yMm !== c.yMm || b.clockwise !== c.clockwise ||
+      b.cxMm !== c.cxMm || b.cyMm !== c.cyMm || b.radiusMm !== c.radiusMm) return;
+  const x=mmToStore(b.cxMm), y=mmToStore(b.cyMm), r=mmToStore(b.radiusMm);
+  const dx=mmToStore(b.xMm)-x, dy=mmToStore(b.yMm)-y;
+  if (r<=0 || r>1e9 || Math.abs(dx)>r || Math.abs(dy)>r ||
+      mmToStore(a.xMm)-x!==-dx || mmToStore(a.yMm)-y!==-dy) return;
+  if (BigInt(dx)**2n + BigInt(dy)**2n === BigInt(r)**2n) return b;
+}
+
+/** 只有一个同心开窗的实铜环才能单独证明整段环带。 */
+function annulus(p: AllegroPoly): Annulus | undefined {
+  if (!p.sourceKey || p.holes.length!==1) return;
+  const outer=pairedArcs(p.pts), window=p.holes[0]!, inner=pairedArcs(window);
+  if (outer && inner && outer.cxMm===inner.cxMm && outer.cyMm===inner.cyMm &&
+      inner.radiusMm<outer.radiusMm) return {key:p.sourceKey,outer,inner,window};
+}
+
 /** 同网材料取并集时，完整覆盖环带的两个同心开窗取交集。仍保留中心无铜区。 */
-function intersectDisks(hole: AllegroPt[], owner: number, group: Material[]) {
+function intersectDisks(hole: AllegroPt[], owner: number, group: Material[], rings?: Annulus[]) {
   const key = diskKey(hole);
   if (!key) return hole;
   const target = supportBox(hole[0]!);
@@ -413,6 +437,15 @@ function intersectDisks(hole: AllegroPt[], owner: number, group: Material[]) {
       if (disk.ring[0]!.radiusMm < result[0]!.radiusMm && covers(sibling, target, disk.index))
         result = disk.ring;
     }
+  }
+  // 必须覆盖整个原孔，多个不完整的铜岛不能拼作覆盖证明。复制内孔，原始边界不变。
+  const disk=hole[0]!;
+  let radius=result[0]!.radiusMm;
+  if (!disk.widthMm) for (const ring of rings ?? []) {
+    if (ring.key===owner || ring.outer.cxMm!==disk.cxMm || ring.outer.cyMm!==disk.cyMm ||
+        ring.outer.radiusMm<=disk.radiusMm || ring.inner.radiusMm>=radius) continue;
+    radius=ring.inner.radiusMm;
+    result=ring.window;
   }
   return result === hole ? hole : result.map(p => ({...p}));
 }
@@ -541,11 +574,17 @@ function commonWindows(hole:Ring,owner:number,peers:Material[],grid:number) {
 export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
   const groups = new Map<string, Material[]>();
   const linked = new Map<string, Material[]>();
+  const rings = new Map<string, Annulus[]>();
   for (const p of board.pours) {
     if (!p.netName || board.plotNegByLayer[p.layerIndex]) continue;
+    const key = `${p.layerIndex}:${p.netName}`;
+    const ring=annulus(p);
+    if (ring) {
+      if (!rings.has(key)) rings.set(key,[]);
+      rings.get(key)!.push(ring);
+    }
     const material = materialFor(p);
     if (!material) continue;
-    const key = `${p.layerIndex}:${p.netName}`;
     const group = groups.get(key);
     if (material.linked) {
       const active=linked.get(key);
@@ -560,8 +599,10 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
   let removed = 0, reduced = 0, clipped = 0, divided = 0;
   for (const p of board.pours) {
     if (!p.sourceKey || !p.netName || board.plotNegByLayer[p.layerIndex]) continue;
-    const group = groups.get(`${p.layerIndex}:${p.netName}`);
-    if (!group) continue;
+    const key = `${p.layerIndex}:${p.netName}`;
+    const group = groups.get(key) ?? [];
+    const annuli = rings.get(key);
+    if (!group.length && !annuli) continue;
     // 只有经过原生 BOUNDARY 双向链核实的 ACTUAL 才参与动态面求交。
     // 独立图形之间允许重叠，不能拿普通同网铜边切开另一个静态圆孔。
     const dynamic = p.sourceBaseKey && p.sourceBaseKey!==p.sourceKey ? group : linked.get(`${p.layerIndex}:${p.netName}`) ?? [];
@@ -574,7 +615,7 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
     // 同层同网的 ACTUAL 在共同覆盖区只保留双方共有的开窗。
     const windows = p.holes.flatMap(hole=>commonWindows(hole,p.sourceKey!,dynamic,grid) ?? [hole]);
     const normalized = windows.map(hole => {
-      const result = intersectDisks(hole, p.sourceKey!, group);
+      const result = intersectDisks(hole, p.sourceKey!, group, annuli);
       if (result !== hole) reduced++;
       return result;
     }).filter((hole) => {

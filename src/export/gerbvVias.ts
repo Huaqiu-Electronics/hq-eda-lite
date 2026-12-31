@@ -1,4 +1,5 @@
 import { cellNum } from "../../orm";
+import { outsidePhotoplotFrame } from "./gerbvPhotoplot";
 import { thermalRegions } from "./gerbvThermal";
 import { copperSpan, normalizeCopperLayerId } from "../board/layerSpan";
 import { viaPadDiametersByLayer } from "../board/objectViews";
@@ -56,6 +57,9 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
   let { tBench } = context;
   // —— vias ——
   const viaLayerPads = viaPadDiametersByLayer(proj);
+  // 全正片从正式制造框选择曝光。负片可另用扩边或绘图范围，不能据此剔除正片盘。
+  const outside = context.exportProfile.vendor==="allegro" && !planeNegLayerIds.size
+    ? outsidePhotoplotFrame(proj) : undefined;
   const renderPlane = altiumNegPlaneIds.size ? thermalRegions(proj) : undefined;
   /** Allegro via padstack tech openings → Soldermask/Pastemask films. */
   const flashViaTechOpenings = (
@@ -123,13 +127,18 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
       // Altium Internal Plane 负片：即使 padstack 该层铜环为 0（REMOVEDPADS /
       // mid=0），仍须开窗/热焊盘（金标 InP 对过孔发 THD/C；AD009/074）。
       const flashLayers =
-        stackPads && stackPads.size > 0
+        (stackPads && stackPads.size > 0) || (fromAltiumVendor && row.padstackdef_id)
           ? span.filter((layer) => {
               if (altiumNegPlaneIds.has(Number(layer))) return true;
-              const d = stackPads.get(layer);
+              const d = stackPads?.get(layer);
               if (d != null && d > 0) return true;
               // 空层表示已移除。不能再用外径和弧弦推测连接，补回被移除的铜环。
-              if (fromKicad) return false;
+              if (fromKicad || fromAltiumVendor) return false;
+              // Allegro 静态抑制的普通内层槽由导入器逐实例写入。空槽不能再由走线外径补盘。
+              const lid = Number(layer);
+              if (context.exportProfile.vendor === "allegro" && viaSuppressLayerIds.has(lid) &&
+                  !context.dynamicSuppressLayerIds.has(lid) && !planeNegLayerIds.has(lid) &&
+                  layer !== fromStr && layer !== toStr) return false;
               return netIdPresent(viaNet)
                 ? layerHasTraceAt(layer, x, y, outer * 0.5, viaNet)
                 : layerHasTraceAt(layer, x, y, outer * 0.5);
@@ -275,6 +284,8 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         ) {
           continue;
         }
+        // 只限制本层普通盘的正片曝光，过孔对象、孔跨、工艺槽和钻孔独立。
+        if (outside?.(cellNum(row,"x_mm"),cellNum(row,"y_mm"),layerPadDbu ?? Math.round(layerOuter*MM_TO_DBU))) continue;
         ensure(lid).addFlashCircle(
           x,
           y,
@@ -293,8 +304,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         // 负片平面：无铜环也开窗（同 flashLayers 口径）。
         if (
           !altiumNegPlaneIds.has(lid) &&
-          stackPads &&
-          stackPads.size > 0 &&
+          ((stackPads && stackPads.size > 0) || (fromAltiumVendor && row.padstackdef_id)) &&
           !(layerPadDbu && layerPadDbu > 0)
         ) {
           continue;
@@ -413,6 +423,8 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         ) {
           continue;
         }
+        // 只限制本层普通盘的正片曝光，过孔对象、孔跨、工艺槽和钻孔独立。
+        if (outside?.(cellNum(row,"x_mm"),cellNum(row,"y_mm"),layerPadDbu ?? Math.round(layerOuter*MM_TO_DBU))) continue;
         ensure(lid).addFlashCircle(
           x,
           y,

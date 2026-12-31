@@ -5,6 +5,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { collectPadsByPick, loadStepInstances } from './board3dStep.js'
+import { drawLabelVector } from './textAlign.js'
 
 /**
  * @typedef {object} Board3DHost
@@ -179,25 +180,35 @@ export function createBoard3DView(host) {
     for (const lab of labels) {
       const text = String(lab.text || '')
       if (!text) continue
-      const hMm = Math.max(0.2, Number(lab.size) || 1.2)
-      const pxH = Math.min(128, Math.max(32, Math.round(hMm * 48)))
-      measure.font = `600 ${pxH}px "Segoe UI", "PingFang SC", "Microsoft YaHei", Arial, sans-serif`
-      const tw = Math.ceil(measure.measureText(text).width) + 8
       const canvas = document.createElement('canvas')
-      canvas.width = Math.max(8, tw)
-      canvas.height = pxH + 8
-      const ctx = canvas.getContext('2d')
-      ctx.clearRect(0, 0, canvas.width, canvas.height)
-      ctx.font = measure.font
-      ctx.fillStyle = '#f2f2f2'
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(text, 4, canvas.height * 0.5)
+      let hMm = Math.max(0.2, Number(lab.size) || 1.2)
+      let wMm
+      const b = lab.vector?.bounds
+      if (b) {
+        // 含旋转、镜像的板坐标直接贴到 XY 平面，留两像素抗锯齿边缘。
+        const ppm = Math.min(80 / hMm, 2044 / Math.max(b[2] - b[0], b[3] - b[1]))
+        canvas.width = Math.ceil((b[2] - b[0]) * ppm) + 4
+        canvas.height = Math.ceil((b[3] - b[1]) * ppm) + 4
+        wMm = canvas.width / ppm
+        hMm = canvas.height / ppm
+        drawLabelVector(canvas.getContext('2d'), lab.vector,
+          (b[0] + b[2] - wMm) / 2, (b[1] + b[3] + hMm) / 2, ppm, '#f2f2f2')
+      } else {
+        const pxH = Math.min(128, Math.max(32, Math.round(hMm * 48)))
+        measure.font = `600 ${pxH}px "Segoe UI", "PingFang SC", "Microsoft YaHei", Arial, sans-serif`
+        canvas.width = Math.max(8, Math.ceil(measure.measureText(text).width) + 8)
+        canvas.height = pxH + 8
+        const ctx = canvas.getContext('2d')
+        ctx.font = measure.font
+        ctx.fillStyle = '#f2f2f2'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(text, 4, canvas.height * 0.5)
+        wMm = hMm * (canvas.width / canvas.height)
+      }
       const tex = new THREE.CanvasTexture(canvas)
       tex.colorSpace = THREE.SRGBColorSpace
       tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy?.() || 1)
       tex.needsUpdate = true
-      const wMm = hMm * (canvas.width / canvas.height)
       const geo = new THREE.PlaneGeometry(wMm, hMm)
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
@@ -210,23 +221,27 @@ export function createBoard3DView(host) {
         polygonOffsetUnits: -2,
       })
       const mesh = new THREE.Mesh(geo, mat)
-      // PlaneGeometry 中心锚点 → 按 align 平移到 graphic_label 原点
-      const a = String(lab.align || 'left').toLowerCase()
-      let ox = 0
-      if (a === 'left' || a === '') ox = wMm * 0.5
-      else if (a === 'right') ox = -wMm * 0.5
-      if (lab.mirrored) ox = -ox
-      // tipBaselineCy 已把 y 调到字心；平面中心即字心
-      const rad = ((lab.rot || 0) * Math.PI) / 180
-      mesh.position.set(
-        (lab.x || 0) + ox * Math.cos(rad),
-        (lab.y || 0) + ox * Math.sin(rad),
-        lab.z || 0,
-      )
-      mesh.rotation.z = rad
-      if (lab.mirrored) mesh.scale.x = -1
-      // 底丝印朝 -Z，翻板后可见
-      if (lab.bot) mesh.rotation.x = Math.PI
+      if (b) {
+        mesh.position.set((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, lab.z || 0)
+      } else {
+        // 旧版场景只携带锚点，需要在贴图平面上补齐对齐与旋转。
+        const a = String(lab.align || 'left').toLowerCase()
+        let ox = 0
+        if (a === 'left' || a === '') ox = wMm * 0.5
+        else if (a === 'right') ox = -wMm * 0.5
+        if (lab.mirrored) ox = -ox
+        // tipBaselineCy 已把 y 调到字心；平面中心即字心
+        const rad = ((lab.rot || 0) * Math.PI) / 180
+        mesh.position.set(
+          (lab.x || 0) + ox * Math.cos(rad),
+          (lab.y || 0) + ox * Math.sin(rad),
+          lab.z || 0,
+        )
+        mesh.rotation.z = rad
+        if (lab.mirrored) mesh.scale.x = -1
+        // 底丝印朝 -Z，翻板后可见
+        if (lab.bot) mesh.rotation.x = Math.PI
+      }
       mesh.renderOrder = 3
       mesh.userData.part = {
         kind: 'silk',

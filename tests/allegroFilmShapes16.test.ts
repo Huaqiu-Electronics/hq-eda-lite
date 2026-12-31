@@ -1,3 +1,6 @@
+import { silkFilm16 } from "../src/allegro/silkFilm16";
+import type { CopperFilm } from "../src/allegro/copperFilm";
+import { silkLines16 } from "../src/allegro/silkLines16";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { placedBoardRects16, readFilmShapes16 } from "../src/allegro/filmShapes16";
@@ -63,4 +66,36 @@ test("板框使用板级符号实例的对角点，不使用定义副本或内�
   put(216, 70);
   put(332, 70);
   assert.deepEqual(read(), []);
+});
+
+test("同片的 SHAPE 独立投影后补齐板级 LINE，仅共享轮廓仍生效的层跳过", () => {
+  const b = source();
+  // 板级 LINE 和 RECT 分属两个哨兵。零宽取本片笔宽，显式宽度不被覆盖。
+  b.writeUInt32LE(80,0x5c);
+  b.writeUInt32LE(81,0x60);
+  [0xfd010014,81,80,80,0,82].forEach((v,i)=>b.writeUInt32LE(v,488+4*i));
+  [21,82,83,81,0,0,0,0,1000,0].forEach((v,i)=>b.writeUInt32LE(v,516+4*i));
+  [21,83,81,81,0,200,1000,0,1000,1000].forEach((v,i)=>b.writeUInt32LE(v,560+4*i));
+  const board = {units,filmOutlineByLayer:[true,false]};
+  const films = [0,1].map(copperLayer=>({use:"etch" as const,copperLayer,onBottom:false,widthMm:0.1}));
+  const run = () => silkLines16(b,board,128,new Set(),new Map(),films);
+  assert.equal(read(b).length,2);
+  assert.deepEqual(run().map(g=>[g.layerIndex,g.widthMm]),[[1,0.1],[1,units.rawToMm(200)]]);
+  // 破损尾节点不能只出前缀。
+  b.writeUInt32LE(84,568);
+  assert.deepEqual(run(),[]);
+});
+
+test("实例板框采用已解析的独立铜片，复合视图不覆盖本片笔宽或成员",()=>{
+  const board={units,comps:[],copperCount:2,plotNegByLayer:[false,false],filmOutlineByLayer:[true,true]};
+  const film: CopperFilm={name:"OUTER",width:180,outline:true,negative:false,etchAfterPads:true,
+    composite:false,tooling:false,pin:true,via:true};
+  const read=(data:Buffer,selection:(CopperFilm|undefined)[]) =>
+    silkFilm16(data,128,board,new Map(),selection).outlineFilms.filter(f=>f.use==="etch");
+  // 两张片都可有铜成员。此处已经按独立铜片解析完成，不再从原始成员重选笔宽。
+  assert.deepEqual(read(source(),[film,{...film,width:220}]).map(f=>[f.copperLayer,f.widthMm]),
+    [[0,0.18],[1,0.22]]);
+  assert.deepEqual(read(source(),[undefined,{...film,outline:false}]),[]);
+  board.filmOutlineByLayer[0]=false;
+  assert.deepEqual(read(source(),[film,undefined]),[]);
 });

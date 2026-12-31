@@ -5,6 +5,7 @@ import { pinFilmDeclarations } from "../src/allegro/artworkSuppress";
 import { mirrorViaSpan } from "../src/allegro/viaMirror";
 import { writeVias } from "../src/allegro/write/vias";
 import type { WriteCtx } from "../src/allegro/write/context";
+import { readPadGeom17 } from "../src/allegro/padGeom17";
 import { createPadReader } from "../src/allegro/padScan";
 import { readThermalFigures } from "../src/allegro/thermalFigures16";
 import { resolveThermalPins, resolveTopSolderPad, ringContainsPin } from "../src/allegro/thermalConnection";
@@ -365,4 +366,36 @@ test("正片普通槽按 FDEF 名称键和闭合单环取形，字符串同名�
   assert.equal(slots[0]!.sizeXMm,0.2);
   assert.equal(slots[0]!.outline[1]!.radiusMm,0.1);
   assert.equal(exact.sizeXMm,1.5);
+});
+
+// 盲孔从第二层开始。普通槽和热槽均以局部槽零寻址，名称相同但键不同不得替代。
+test("17.2 正片只按同槽名称键和已验证的单环定义发布闪光符号",()=>{
+  const data=Buffer.alloc(2200), start=256, pad=start+0x3fc;
+  const put=(i:number,...values:number[])=>values.forEach((v,j)=>data.writeUInt32LE(v,i+j*4));
+  put(0,0x140400);
+  put(start,0x0100001c);
+  put(start+44,2);
+  put(start+64,250);
+  put(pad-36,23,0,200,200,0,0,0,91,100);
+  put(pad,2,0,600,600,0,0,0,91,0);
+  const names=new Map([[91,"UNIT"],[92,"UNIT"]]);
+  const rings=readThermalFigures(symbol(),units,0)(100,91)!;
+  function read(n=1,bottom=false) {
+    const geom=readPadGeom17(data,start,units,3,new Map(),
+      (key,name)=>key===100 && name===91 ? rings.slice(0,n) : undefined,{names,positiveOnly:true})!;
+    const pin={boardLevel:true,onBottom:bottom,angleDeg:0,xMm:0,yMm:0,drillMm:geom.drillMm,layerGeometries:geom.layers};
+    const board={plotNegByLayer:[false,false,false],copperCount:3,pads:[pin],segs:[],comps:[],vias:[],pours:[]} as unknown as AllegroBoard;
+    resolveThermalPins(board,undefined,true);
+    const layer=board.pads[0]!.layerGeometries[0]!;
+    return [layer.layerIndex,layer.figType,layer.sizeXMm,layer.outline.length];
+  }
+  assert.deepEqual(read(),[1,22,0.2,5]);
+  // 多环、翻面、名称键不同和找不到定义都保留原生圆盘。
+  const original=[1,2,0.6,0];
+  assert.deepEqual(read(2),original);
+  assert.deepEqual(read(1,true),original);
+  put(pad+28,92);
+  assert.deepEqual(read(),original);
+  put(pad+28,91);put(pad-4,101);
+  assert.deepEqual(read(),original);
 });

@@ -83,6 +83,13 @@ void main() {
           lodCull = true;
         }
       }
+    } else if (aKind > 5.5 && aKind < 6.5) {
+      // 板字笔画的局部 X 沿线段，向外扩一像素容纳抗锯齿边缘。
+      float halfLen = length(aAux.xy);
+      vec2 axis = halfLen > 0.0 ? aAux.xy / halfLen : vec2(1.0, 0.0);
+      localOut = aLocal * (vec2(halfLen, 0.0) + aAux.z + 1.0 / uScale);
+      docPos = aPos + axis * localOut.x + vec2(-axis.y, axis.x) * localOut.y;
+      lodCull = aAux.w * uScale < uLodMinPx;
     } else if (aKind > 4.5 && aKind < 5.5) {
       float halfPx = aAux.r * uScale;
       if (uLodMinPx > 0.0 && aAux.b < 0.5 && halfPx * 2.0 < uLodMinPx) {
@@ -152,6 +159,8 @@ void main() {
   vLocal = localOut;
   if (aKind > 8.5 && aKind < 9.5) {
     vGeomAux = vec4(aAux.r, abs(aAux.g), aAux.b, aAux.a);
+  } else if (aKind > 5.5 && aKind < 6.5) {
+    vGeomAux = vec4(length(aAux.xy), aAux.z, 0.0, 0.0);
   } else {
     vGeomAux = vec4(0.0);
   }
@@ -379,6 +388,13 @@ void main() {
     }
   } else if (vKind > 8.5 && vKind < 9.5) {
     fragColor = vec4(layerRgb, arcEdgeCov);
+  } else if (vKind > 5.5 && vKind < 6.5) {
+    float dist = length(vec2(max(abs(vLocal.x) - vGeomAux.x, 0.0), vLocal.y));
+    float pixel = max(length(vec2(dFdx(vLocal.y), dFdy(vLocal.y))), 1e-7);
+    float cov = clamp((vGeomAux.y - dist) / pixel + 0.5, 0.0, 1.0);
+    cov = min(cov, 2.0 * vGeomAux.y / pixel);
+    if (cov < 0.02) discard;
+    fragColor = vec4(layerRgb, cov);
   } else if (vKind > 4.5 && vKind < 5.5) {
     if (hasLayerFillStyle > 0.5 && dispMode > 0.5 - 1e-3 && dispMode < 1.5 + 1e-3) {
       float strokePx = max(hatchLw, 1.0);

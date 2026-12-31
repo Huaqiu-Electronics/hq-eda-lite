@@ -4,7 +4,7 @@ import { AltiumFontType, AltiumStrokeFont, type AltiumSmartUnion, type AltiumTex
 import { altiumPlotMmFromAu, auToMm, auToMmRaw, parseLenMm, parseProps, rd16, rd32, rdI32, utf16leString, type PropMap } from "./util.js";
 import {
   applyAltiumTextAnchor,
-  applyAltiumTextJustAlignOnly, applyAutoKnockout, setFreeTextInkSize,
+  applyAltiumTextJustAlignOnly, applyAutoKnockout, insetTextFrame, setFreeTextInkSize,
   normalizeAltiumFontFamily,
   strokeLocalInsetDeltaMm,
 } from "./textUtil.js";
@@ -462,6 +462,12 @@ export function parseAltiumTexts(
     }
     // 只有存在 @230 且明确标为自由字，才允许从固定反白框切换到自动边距。
     const explicitRect = text.invertedRect && (isFrame || body.length <= 230);
+    // Texts6 的 Frame 与 BorderSpaceType 分别声明文本框和内距模式。
+    // 自动排版的单边距用正式反白描边的一半表示，旧版固定框保留其已有锚点。
+    if (isFrame && text.invertedRect && body[231] === 0 && rdI32(body, 111) >= 0) {
+      text.wrapInvertedText = true;
+      text.fmt.strokeWidthMm = 2 * auToMm(rdI32(body, 111));
+    }
     // 反白实心区域没有独立对齐点时以 X45 角点定位框。
     if (!usedJc && explicitRect && text.fmt.fontType === AltiumFontType.TrueType) {
       text.xMm = altiumPlotMmFromAu(rdI32(body, 13));
@@ -470,12 +476,16 @@ export function parseAltiumTexts(
     // Texts6 @111 为单边反白边距。无框自由字的缓存矩形会随特殊字符串展开而改变。
     // 旧记录无 Frame 字节。INVERTED 单独启用时，单边距同样由 @111 给出。
     const negative = text.invertedRect || (body.length <= 230 && text.inverted);
-    if (!usedJc && !explicitRect && negative && justCode === 5 &&
+    // Texts6 没有 ASCII 的两角坐标。高级捕捉的自由特殊串仅以中心、墨迹和边距排版。
+    const variableCenter = usedJc && body[240] !== 0 && /^\.[A-Za-z_]\w*$/.test(text.text);
+    if ((!usedJc || variableCenter) && !explicitRect && negative && justCode === 5 &&
         text.fmt.fontType === AltiumFontType.TrueType && rdI32(body, 111) >= 0) {
       applyAutoKnockout(text, auToMm(rdI32(body, 111)));
+      if (usedJc) applyAltiumTextJustAlignOnly(text, justCode);
     } else if (!usedJc) {
       applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
     }
+    if (isFrame && body[231] === 0) insetTextFrame(text, auToMm(rdI32(body, 111)));
     if (strokeJc6InsetAfterAnchor > 0 && (text.inverted || text.invertedRect || !/\n[\s\S]/.test(text.text))) {
       const d = strokeLocalInsetDeltaMm(
         text.angleDeg,
@@ -485,6 +495,11 @@ export function parseAltiumTexts(
       );
       text.xMm += d.dx;
       text.yMm += d.dy;
+    }
+    // 条码的局部原点不受文字框对齐码影响。
+    if (text.fmt.fontType === AltiumFontType.Barcode) {
+      text.xMm = storedXMm;
+      text.yMm = storedYMm;
     }
     applyAltiumLayerStackTableTextSwX(text, flags1, stackUnions);
     if (text.text.trim()) texts.push(text);

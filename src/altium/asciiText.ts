@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { asciiBool, asciiLenAu, asciiLenMm } from "./asciiFields.js";
 import { altiumLayerFromName } from "./layers.js";
-import { applyAltiumTextAnchor, applyAltiumTextJustAlignOnly, applyAutoKnockout, setFreeTextInkSize, strokeLocalInsetDeltaMm,
+import { applyAltiumTextAnchor, applyAltiumTextJustAlignOnly, applyAutoKnockout, insetTextFrame, setFreeTextInkSize, strokeLocalInsetDeltaMm,
   normalizeAltiumFontFamily } from "./textUtil.js";
 import { AltiumFontType, AltiumStrokeFont, type AltiumBoard, type AltiumEmbeddedFont,
   type AltiumText } from "./types.js";
@@ -323,6 +323,12 @@ export function fillAsciiText(
     text.yMm = altiumPlotMmFromAu(lengthAu("Y"));
   }
   const border = props.get("INVERTEDTTTEXTBORDER");
+  // 默认内距模式按框内净宽排版。固定框不消费遗留的反白描边。
+  const spacing = props.get("BORDERSPACETYPE")?.trim() || "0";
+  if (isFrame && text.invertedRect && spacing === "0" && border?.trim() && asciiLenMm(border) >= 0) {
+    text.wrapInvertedText = true;
+    text.fmt.strokeWidthMm = 2 * asciiLenMm(border);
+  }
   // 只有反白自由字没有独立锚点时才按边距包围实际墨迹，保留显式的零边距。
   if (!isFrame && !jcMoved && text.invertedRect && justCode === 5 &&
       text.fmt.fontType === AltiumFontType.TrueType && border?.trim() && asciiLenMm(border) >= 0) {
@@ -347,6 +353,7 @@ export function fillAsciiText(
   } else {
     applyAltiumTextAnchor(text, justCode, justValid, boxW);
   }
+  if (isFrame && spacing === "0") insetTextFrame(text, asciiLenMm(props.get("TEXTBORDERMARGIN") ?? border ?? ""));
   if (strokeJc6InsetAfterAnchor > 0 && (text.inverted || text.invertedRect || !/\n[\s\S]/.test(text.text))) {
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,
@@ -356,6 +363,11 @@ export function fillAsciiText(
     );
     text.xMm += d.dx;
     text.yMm += d.dy;
+  }
+  // 条码 X/Y 已是局部原点。高级捕捉中心只控制编辑时的手柄。
+  if (text.fmt.fontType === AltiumFontType.Barcode) {
+    text.xMm = storedXMm;
+    text.yMm = storedYMm;
   }
   return { ok: !!text.text.trim(), layerName: layer };
 }

@@ -439,9 +439,11 @@ export function pickAtPoint(scene, ctx, wx, wy, tolMm) {
       if (!layerOk(scene,t.layer_id, ctx)) continue
       const s = Math.max(t.size || 1, eps)
       if (!lodOk(s)) continue
-      const d2 = (t.x - wx) * (t.x - wx) + (t.y - wy) * (t.y - wy)
-      if (d2 > (s + pad) * (s + pad)) continue
-      if (d2 > s * s) continue
+      const b = t.vector?.bounds
+      const dx = b ? Math.max(0, b[0] - wx, wx - b[2]) : t.x - wx
+      const dy = b ? Math.max(0, b[1] - wy, wy - b[3]) : t.y - wy
+      const d2 = dx * dx + dy * dy
+      if (d2 > (b ? eps * eps : s * s)) continue
       out.push(mk('文字', `text:${i}`, t.text || 'text', t.x, t.y, {
         层: t.layer_id, 字号: t.size, 位号: t.designator ? '是' : '否',
       }, '', t.layer_id, {
@@ -791,7 +793,10 @@ function collectRegion(scene, ctx, hitFn) {
       const t = scene.texts[i]
       if (t.designator ? !vis('refdes') : !vis('text')) continue
       if (!layerOk(scene,t.layer_id, ctx)) continue
-      if (!hitFn(null, t.x, t.y, Math.max(t.size || 1, 0.3) / 2)) continue
+      const b = t.vector?.bounds
+      if (b) {
+        if (!hitFn({ minX: b[0], minY: b[1], maxX: b[2], maxY: b[3] })) continue
+      } else if (!hitFn(null, t.x, t.y, Math.max(t.size || 1, 0.3) / 2)) continue
       out.push(mk('文字', `text:${i}`, t.text || 'text', t.x, t.y, {
         层: t.layer_id, 位号: t.designator ? '是' : '否',
       }, '', t.layer_id, {

@@ -66,8 +66,20 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
         }
         return arcCenterDbu(units, from, value);
       };
-      row.cx = String(center(a.xMm, end.xMm, edge.cxMm));
-      row.cy = String(center(a.yMm, end.yMm, edge.cyMm));
+      // 同一长圆两端的半圆共用源轴。相反起笔的 I/J 分别量化会把同一轴拆成两个纳米值。
+      const j = (i + 2) % count;
+      const opposite = j + 1 < count ? ring[j+1]! : (closeEdge ?? head);
+      const caps = count === 4 && opposite.isArc && edge.radiusMm === opposite.radiusMm &&
+        edge.clockwise === opposite.clockwise && !(j ? ring[j]! : closeEdge ?? head).isArc && !(i ? a : closeEdge ?? a).isArc;
+      // 只复用完全相等的半圆中心轴，两端原始直径必须逐点对应。其它弧沿用原生相对量化。
+      const sharedX = caps && edge.cxMm === opposite.cxMm && a.yMm === edge.cyMm && end.yMm === edge.cyMm &&
+        ring[j]!.yMm === opposite.cyMm && opposite.yMm === opposite.cyMm &&
+        a.xMm === opposite.xMm && end.xMm === ring[j]!.xMm;
+      const sharedY = caps && edge.cyMm === opposite.cyMm && a.xMm === edge.cxMm && end.xMm === edge.cxMm &&
+        ring[j]!.xMm === opposite.cxMm && opposite.xMm === opposite.cxMm &&
+        a.yMm === opposite.yMm && end.yMm === ring[j]!.yMm;
+      row.cx = String(sharedX ? mmToStore(edge.cxMm) : center(a.xMm, end.xMm, edge.cxMm));
+      row.cy = String(sharedY ? mmToStore(edge.cyMm) : center(a.yMm, end.yMm, edge.cyMm));
       row.radius = String(mmToStore(edge.radiusMm));
       row.sweep_angle_deg = arcSweep(row, edge.clockwise);
     }
@@ -245,6 +257,12 @@ export function writePours(ctx: WriteCtx): void {
       maxX = Math.max(maxX, p.xMm);
       maxY = Math.max(maxY, p.yMm);
     }
+    // 同起终点的外包范围来自圆弧本身，不能用单个端点生成零尺寸索引。
+    if (singleAreaCircle(poly.pts)) {
+      const {cxMm,cyMm,radiusMm} = poly.pts[1]!;
+      minX = cxMm-radiusMm; maxX = cxMm+radiusMm;
+      minY = cyMm-radiusMm; maxY = cyMm+radiusMm;
+    }
     const figId = edit.nextId("area_figure", TableId.AreaFigure);
     edit.table("area_figure").add({
       id: figId,
@@ -314,6 +332,14 @@ function writePhotoplotOutline(ctx: WriteCtx, ring: AllegroPt[]): void {
 }
 
 /** area_figure_segment 环：保留源弧，与 copper_pour_segment / V5 AllegroAreaJob 同口径。 */
+/** 制片 LINE 允许一段原生整圆。只认源端点严格相等的到达弧，近邻开弧不能合圆。 */
+function singleAreaCircle(ring: AllegroPt[]): boolean {
+  if (ring.length !== 2) return false;
+  const [a,b] = [ring[0]!,ring[1]!];
+  return b.isArc && b.radiusMm > 0 && a.xMm === b.xMm && a.yMm === b.yMm &&
+    (b.cxMm !== a.xMm || b.cyMm !== a.yMm);
+}
+
 function writeRingSegmentsArea(
   ctx: WriteCtx,
   ring: AllegroPt[],
@@ -332,7 +358,8 @@ function writeRingSegmentsArea(
     last--;
   }
   const count = last + 1;
-  if (count < 2) return;
+  // 剥掉尾点后整圆只有一个顶点，保留尾点携带的圆心、方向和半径。
+  if (count < 2 && !singleAreaCircle(ring)) return;
   const edgeCount = closed ? count : count - 1;
   // Open drafting chains must remain open when written on a manufacturing layer.
   if (edgeCount < 1) return;

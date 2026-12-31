@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Idempotent: pcbview 窗口/画布 resize 时自动 fit（online + 单一 HTML）。
+ * Idempotent: pcbview 自动 fit（online + 单一 HTML）与在线 Gerber 入口。
  * sync.sh 在同步上游后调用，避免 rsync 冲掉 Lite 改动。
  */
 import fs from "fs";
@@ -92,6 +92,15 @@ const board3dNew = `  const ro = new ResizeObserver(() => {
     applyFaceCamera(botFaceUp, !botFaceUp)
   })
   ro.observe(el)`;
+
+// 离线 PCB 没有可访问的本机服务，打开 Gerber 只放在在线版文件菜单中。
+const openItem = "      { label: '打开', disabled: true },";
+const exportGerber = "    if (action === 'export-gerber') return void exportGerberZip()";
+patchOnce("webview/pcbViewConstants.js", openItem,
+  openItem + "\n      { label: '打开 Gerber…', action: 'open-gerber' },", "'open-gerber'", "Gerber menu");
+patchOnce("boot.js", exportGerber,
+  "    if (action === 'open-gerber') return void window.open('/gerberview?' + new URLSearchParams({ theme, lang }), '_blank', 'noopener')\n" + exportGerber,
+  "'open-gerber'", "Gerber viewer");
 
 console.log("patch pcbview autofit-on-resize");
 patchOnce("boot.js", bootOld, bootNew, "let resizeFitRaf = 0", "boot.js");

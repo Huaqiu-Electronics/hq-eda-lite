@@ -9,7 +9,7 @@ import { pushAltiumToBoard } from "../src/altium/write/push";
 import { projectToGerberFiles } from "../src/export/toGerbv";
 
 // 只改变框标志、缓存宽度和捕捉选项。X/Y 是自由文字的落笔原点，不能再加笔宽。
-function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explicit = true) {
+function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explicit = true, inset = 0) {
   const data = Buffer.alloc(257);
   data[0] = 5;
   data.writeUInt32LE(252, 1);
@@ -22,6 +22,7 @@ function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explic
   body.writeDoubleLE(90, 27);
   body[35] = 1;
   body.writeInt32LE(100000, 36);
+  body.writeInt32LE(inset * 10000, 111);
   body.writeInt32LE(width * 10000, 124);
   body.writeInt32LE(600000, 128);
   // 对齐码和缓存宽度都存在时，仅显式框标志启用框内对齐。
@@ -38,7 +39,7 @@ function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explic
   // ASCII 属性名保留源格式的 CENETER 拼写。
   const fields = new Map(Object.entries({
     LAYER: "TOPOVERLAY", TEXT: "AB", X: "100mil", Y: "200mil", HEIGHT: "40mil",
-    WIDTH: "10mil", FONT: ["", "DEFAULT", "SANSSERIF", "SERIF"][font]!, MIRROR: "TRUE", ROTATION: "90",
+    INVERTEDTTTEXTBORDER: inset + "mil", WIDTH: "10mil", FONT: ["", "DEFAULT", "SANSSERIF", "SERIF"][font]!, MIRROR: "TRUE", ROTATION: "90",
     TTFINVERTEDTEXTJUSTIFY: "6", INVRECTWIDTH: width + "mil", INVRECTHEIGHT: "60mil",
     ADVANCESNAPPING: String(snap), MULTILINE: String(frame),
     JUSTIFICATIONCENETERX: "150mil", JUSTIFICATIONCENETERY: "180mil",
@@ -306,6 +307,20 @@ test("a free negative label follows its baseline and border instead of the saved
     assert.equal(fixed.invertedRect, true);
     assert.equal(fixed.textBaseline, "middle");
     assert.equal(fixed.boxWidthMm, 3.175);
+    b[230] = 1;
+    const framed: AltiumText[] = [];
+    parseAltiumTexts(data, new Map([[0, "REV"]]), framed, null);
+    for (const t of [fixed, framed[0]!]) {
+      assert.equal(t.wrapInvertedText, true);
+      assert.ok(Math.abs(t.fmt.strokeWidthMm - 2 * margin * 0.0254) < 1e-12);
+    }
+    // 固定矩形即使带有旧边距字段也不能自动改行。
+    attrs.set("BORDERSPACETYPE", "1");
+    const legacy = emptyText();
+    assert.ok(fillAsciiText(attrs, legacy).ok);
+    b[231] = 1;
+    parseAltiumTexts(data, new Map([[0, "REV"]]), framed, null);
+    assert.ok(!legacy.wrapInvertedText && !framed.at(-1)!.wrapInvertedText);
   }
 });
 
@@ -425,5 +440,18 @@ test("free upright AD text uses natural ink at the anchor after reopening", () =
     assert.notEqual(silk(mirror, 8, 3), reference);
     // 粗体不能套用普通字面的度量约束，保持既有的墨区约束。
     assert.notEqual(silk(mirror, 8, 2, true), silk(mirror, 0, 2, true));
+  }
+});
+
+test("both readers inset a mirrored bottom-centre stroke frame along its rotated normal", () => {
+  for (const frame of [true, false]) {
+    const before = readBoth(frame, 180, true);
+    readBoth(frame, 180, true, 1, true, 5).forEach((text, i) => {
+      const a = before[i]!;
+      const step = frame ? 0.127 : 0;
+      assert.ok(Math.abs(text.xMm - a.xMm + step) < 1e-9);
+      assert.ok(Math.abs(text.yMm - a.yMm) < 1e-9);
+      assert.ok(Math.abs(text.boxWidthMm - a.boxWidthMm + 2 * step) < 1e-9);
+    });
   }
 });

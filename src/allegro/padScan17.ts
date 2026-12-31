@@ -177,7 +177,14 @@ function indexPadSizes17(
     }
   }
   const figMap = readFiguresForPad(data, figures, board.units, layout16);
-  const thermals = board.plotNegByLayer?.some(Boolean) ? readThermalFigures(data, board.units, readStringTable(data).objectStart, 4) : undefined;
+  // 全正片也允许普通槽显式引用闪光符号。只有看到相关的槽时才索引 FDEF 及其铜形。
+  const negative = !!board.plotNegByLayer?.some(Boolean);
+  const flash = board.magic === 0x140400 ? {names, positiveOnly: !negative} : undefined;
+  let symbols: ReturnType<typeof readThermalFigures> | undefined;
+  const thermals = negative || flash ? (key:number, name:number) => {
+    symbols ??= readThermalFigures(data, board.units, readStringTable(data).objectStart, 4);
+    return symbols(key,name);
+  } : undefined;
   for (let i = 0; i + 40 <= data.length; i++) {
     if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
     const key = u32(data, i + 4);
@@ -200,7 +207,7 @@ function indexPadSizes17(
       keepUnusedInternal: layerMode === 257,
     };
     nameByKey.set(key, name);
-    const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap, thermals);
+    const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap, thermals, flash);
     if (geom) {
       size.xMm = geom.xMm;
       size.yMm = geom.yMm;

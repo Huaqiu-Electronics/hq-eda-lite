@@ -1,3 +1,4 @@
+import { LayerType } from "../src/altium/layers";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BoardEdit } from "../src/board/boardEdit";
@@ -5,12 +6,13 @@ import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
 import { pushAltiumToBoard } from "../src/altium/write/push";
 import { fillCorners } from "../src/altium/write/graphics";
 import { emptyText, fillAsciiText } from "../src/altium/asciiText";
-import { commitAsciiFill } from "../src/altium/asciiPrim";
+import { commitAsciiArc, commitAsciiFill, commitAsciiPad, commitAsciiTrack, flushAsciiTracks } from "../src/altium/asciiPrim";
 import { parseExtendedMaskInfo } from "../src/altium/areaScan";
 import { parseAltiumTexts } from "../src/altium/textScan";
 import { AltiumFontType, emptyAltiumBoard, type AltiumPt, type AltiumText } from "../src/altium/types";
 import { auToMmTrack } from "../src/altium/util";
 import { barcodeAreas, code128Runs } from "../src/altium/write/barcode";
+import { code39Runs, barcodeCaptions } from "../src/export/gerbvBarcode";
 import { pasteIslands } from "../src/altium/write/graphicAreas";
 import { pasteAreaGap } from "../src/altium/write/pads";
 
@@ -131,4 +133,83 @@ test("bottom region openings follow the declaration even with no SMD pads", () =
     assert.equal(names.filter(n => n.startsWith("altium_region_mask_")).length, count);
     assert.ok(!names.some(n => n.startsWith("altium_region_paste_")));
   }
+});
+
+// 用同一条线和弧覆盖零外扩、正值、负值以及完全耗尽的开窗。
+test("manual track and arc openings apply the declared gap on both edges", () => {
+  for (const [mil, expected] of [[0, 254000], [2, 355600], [-2, 152400], [-5, 0]] as const) {
+    const board = emptyAltiumBoard();
+    const tracks: Parameters<typeof commitAsciiTrack>[2] = [];
+    const props = new Map(Object.entries({ LAYER: "TOP", WIDTH: "10mil", X1: "0mil", Y1: "0mil",
+      X2: "50mil", Y2: "0mil", X: "10mil", Y: "20mil", RADIUS: "30mil", STARTANGLE: "0",
+      ENDANGLE: "90", SOLDERMASKEXPANSIONMODE: "Manual", SOLDERMASKEXPANSION_MANUAL: mil + "mil" }));
+    assert.ok(commitAsciiTrack(props, [], tracks, { maxMidIdx: 0, hasBottom: false }));
+    flushAsciiTracks(tracks, 2, board.segs, board.lines);
+    assert.ok(commitAsciiArc(props, [], board.arcs));
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(board, edit);
+    const saved = new BoardEdit(edit.serialize());
+    // 顶层阻焊只包含这两个源对象，内缩为零时不应留下倒置路径。
+    const widths = saved.rows("graphic_path").filter(r => Number(r.layer_id) === LayerType.SoldermaskTop)
+      .map(r => Number(r.line_width_mm));
+    assert.deepEqual(widths, expected ? [expected, expected] : []);
+  }
+});
+
+// 同一尺寸的普通盘与自定义盘必须分栈。自定义面只取代所属工艺层的闪光。
+test("a linked custom opening leaves an equal standard pad and its copper intact", () => {
+  for (const linked of [0, 1]) {
+    const board = emptyAltiumBoard();
+    for (const x of ["10mm", "20mm"]) {
+      const pad = new Map(Object.entries({ LAYER: "TOP", X: x, Y: "1mm", XSIZE: "1mm", YSIZE: "1mm" }));
+      assert.ok(commitAsciiPad(pad, [], board.pads, { maxMidIdx: 0, hasBottom: false }));
+    }
+    const x = board.pads[linked]!.xMm;
+    board.regions.push({
+      name: "custom", netName: "", kind: 0, padIndex: linked, altiumLayer: 1, polyIndex: -1,
+      boardCutout: false, keepout: false, pts: fillCorners(x - 1, 0, x + 1, 2, 0), holes: [],
+      solderMaskExpMode: 2, solderMaskExpMm: 0.05, pasteMaskExpMode: 2, pasteMaskExpMm: -0.1,
+    });
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(board, edit);
+    const saved = new BoardEdit(edit.serialize());
+    const layers = (table: string, id: number) => saved.rows(table).filter(r => +r.layer_id! === id).length;
+    assert.equal(layers("pad_geometry", LayerType.Conductor1), 2);
+    for (const layer of [LayerType.SoldermaskTop, LayerType.PastemaskTop]) {
+      assert.equal(layers("pad_geometry", layer), 1);
+      assert.equal(layers("area_figure", layer), 1);
+    }
+  }
+});
+
+test("full ASCII Code 39 and Code 128 select the specified symbol sets", () => {
+  // 星号、A、星号，中间各留一个窄空。小写字母扩展为加号和大写字母。
+  assert.equal(code39Runs("A"), "121121211" + "1" + "211112112" + "1" + "121121211");
+  assert.equal(code39Runs("a").length, 39);
+  assert.equal(code39Runs(":").length, 39);
+  assert.equal(code39Runs("中"), "");
+  // Start B, a, Code A, A, check=(104+65+2*101+3*33) mod 103, stop.
+  assert.equal(code128Runs("aA"), "211214" + "121124" + "311141" + "111323" + "312311" + "2331112");
+});
+
+test("captioned codes round-trip as a barcode with one child label and no geometry payload", () => {
+  const board = emptyAltiumBoard();
+  const t = emptyText();
+  t.fmt.fontType = AltiumFontType.Barcode;
+  t.text = "A2"; t.altiumLayer = 33; t.xMm = 10; t.yMm = 20; t.angleDeg = 90;
+  t.mirrored = true; t.heightMm = 1; t.boxWidthMm = 10; t.boxHeightMm = 6;
+  Object.assign(t.barcode, { kind: 0, showText: true, renderMode: 1, inverted: true,
+    fontName: "Arial", marginXMm: 0.2, marginYMm: 0.1, fullWMm: 22, fullHMm: 4 });
+  board.texts.push(t);
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(board, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const child = saved.rows("graphic_label")[0]!;
+  const code = barcodeCaptions(saved).get(String(child.id))!;
+  assert.equal(code.barcodeName, "Code39");
+  assert.equal(Number(code.areaWidthMm), 10000000);
+  assert.equal(Number(code.codeHeightMm), 5800000);
+  assert.ok(!code.paramsJson);
+  assert.deepEqual([child.origin_x_mm, child.origin_y_mm], ["9900000", "19800000"]);
+  assert.deepEqual([child.box_width_mm, child.box_height_mm], ["9600000", "5800000"]);
 });

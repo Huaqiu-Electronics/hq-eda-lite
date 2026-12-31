@@ -494,3 +494,40 @@ test("copper arc groups respect source resolution, sweep and hole ownership", ()
     }
   }
 });
+
+test("ASCII island reads every declared hole and respects zero counts and legacy keys", () => {
+  const props = new Map([["LAYER", "TOP"], ["POLYGON", "0"], ["KIND", "0"],
+    ["MAINCONTOURVERTEXCOUNT", "4"], ["HOLECOUNT", "4097"]]);
+  for (const [i, [x, y]] of [[0, 0], [50000, 0], [50000, 100], [0, 100]].entries()) {
+    props.set("MVX" + i, String(x));
+    props.set("MVY" + i, String(y));
+  }
+  // 直接构造互不相交的三角孔，验证超过旧上限后仍然保留每个岛的内环。
+  for (let h = 0; h < 4097; h++) {
+    props.set(`HOLE${h}VERTEXCOUNT`, "3");
+    for (const [i, [x, y]] of [[1, 1], [1, 8], [8, 1]].entries()) {
+      props.set(`H${h}VX${i}`, String(h * 10 + x!));
+      props.set(`H${h}VY${i}`, String(y));
+    }
+  }
+  const decode = () => {
+    const { regions } = emptyAltiumBoard();
+    assert.ok(commitAsciiRegion(props, [], regions, { maxMidIdx: 0, hasBottom: false }));
+    return regions[0]!.holes;
+  };
+  const holes = decode();
+  assert.equal(holes.length, 4097);
+  assert.equal(holes[4096]![2]!.xMm, auToMmRaw(40968));
+  props.set("HOLECOUNT", "0");
+  assert.equal(decode().length, 0);
+  props.set("HOLECOUNT", "2");
+  props.set("HOLE0VERTEXCOUNT", "0");
+  assert.deepEqual(decode(), [holes[1]]);
+  // 老格式无计数，使用本岛连续坐标，不把缺少 Y 的末点补成零。
+  props.delete("HOLECOUNT");
+  props.delete("HOLE0VERTEXCOUNT");
+  props.delete("H0VY2");
+  props.delete("H2VX0");
+  props.delete("HOLE2VERTEXCOUNT");
+  assert.deepEqual(decode(), [holes[1]]);
+});

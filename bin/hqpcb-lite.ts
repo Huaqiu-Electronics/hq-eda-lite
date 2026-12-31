@@ -4,6 +4,7 @@
  *
  * 用法：
  *   node bin/hqpcb-lite.js --session-mode multi
+ *   node bin/hqpcb-lite.js --board /path/to/CopperTop.GTL --open-browser
  *   curl -X POST localhost:PORT/api/session -d '{"board":".../samples/04_all_basics.hqpcbx"}'
  */
 import { start, stop, wait, openBrowser } from "../src/app";
@@ -18,7 +19,7 @@ function usage() {
       "  --port N               同 --listen 127.0.0.1:N\n" +
       "  --assets DIR           前端目录（默认 lite/web；或 PCB_WEB_ASSETS）\n" +
       "  --plugins DIR          插件根（默认 lite/plugins；或 PCB_WEB_PLUGINS）\n" +
-      "  --board PATH           启动时创建首个会话（.hqpcb/.hqpcbx）\n" +
+      "  --board PATH           打开 PCB、HQSch 或 Gerber 文件、目录、ZIP\n" +
       "  --session-mode MODE    multi|single（默认 multi；或 PCB_LITE_SESSION_MODE）\n" +
       "  --port-file PATH       发现 JSON\n" +
       "  --readonly             会话默认 readonly=1\n" +
@@ -63,6 +64,7 @@ function parseArgs(argv) {
       continue;
     }
     if (a === "--board") {
+      // 目录与 ZIP 同样可以启动只读会话，统一由文档入口检查路径。
       opts.board = String(argv[++i] || "").trim();
       continue;
     }
@@ -132,7 +134,8 @@ async function main() {
     plugins: res.plugins,
     portFile: res.portFile,
     board: res.board,
-    readonly: !!opts.readonly,
+    // 制造文件总是只读，以当前文档返回的实际权限为准。
+    readonly: res.session?.readonly ?? !!opts.readonly,
     mode: res.mode,
     sessionMode: res.sessionMode,
     session: res.session,
@@ -141,6 +144,7 @@ async function main() {
     host: "hqpcb-lite",
   };
   if (opts.readyJson) {
+    // 标准输出只发送一次可供父进程读取的启动信息。
     process.stdout.write(JSON.stringify(ready) + "\n");
   }
   process.stderr.write(
@@ -153,6 +157,7 @@ async function main() {
       "\n"
   );
   if (opts.openBrowser) {
+    // 视图由会话类型决定，Gerber 和原理图不能套用 PCB 的场景地址。
     openBrowser(res.viewUrl || res.swaggerUrl);
   }
 

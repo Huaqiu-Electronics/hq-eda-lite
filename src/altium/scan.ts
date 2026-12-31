@@ -1,5 +1,7 @@
+import { applyOutlineSize } from "./asciiRegion.js";
+import { importStackRegions } from "./stackRegions.js";
 import { projectPlotSettings } from "./plot.js";
-import { appendTrack, expandMultiArcs } from "./multiLayer.js";
+import { appendTrack, expandMultiArcs, bindPolygonNets } from "./multiLayer.js";
 import { binaryContact } from "./planeContact.js";
 /** loadAltiumBoard orchestration (mirrors AltiumPcbScan.cpp). */
 
@@ -11,7 +13,7 @@ import {
   parseAltiumFills,
   parseAltiumRegions,
   parseExtendedMaskInfo,
-  parseExtendedMaskModes,
+  type AltiumMaskExt,
 } from "./areaScan.js";
 import { loadAltiumAsciiBoard } from "./asciiScan.js";
 import { boardOutlineFromProps } from "./asciiPrim.js";
@@ -42,7 +44,7 @@ import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectPar
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
-  alignAltiumPadCenters, altiumOriginQuant, altiumPlotMmFromAu,
+  alignAltiumFillCenters, alignAltiumPadCenters, altiumOriginQuant, altiumPlotMmFromAu,
   auToMm, auToMmRaw,
   auToMmDia,
   auToMmFlash,
@@ -157,7 +159,7 @@ function parseTracks(
   notes: string[] | null,
   stackCopper?: readonly { altiumIndex: number }[] | null,
   /** Tracks6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
-  maskModesByStreamIdx?: Map<number, number>,
+  maskByStreamIdx?: ReadonlyMap<number, AltiumMaskExt>,
   origin?: { gridNm?: number; xAu: number; yAu: number; xMm: number; yMm: number } | null,
   nativeGrid = false,
 ): void {
@@ -190,7 +192,7 @@ function parseTracks(
     const copper = nativeGrid && layer >= 1 && layer <= 32 && b[2] !== 2;
     let widthMm = (overlay ? altiumPlotMmFromAu : copper ? auToMmRaw : auToMm)(rdI32(b, 29));
     if (widthMm <= 0) widthMm = 0.15;
-    const maskMode = maskModesByStreamIdx?.get(streamIdx) ?? 0;
+    const mask = maskByStreamIdx?.get(streamIdx);
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
     // 上下丝印与铜走线共用相对设计原点的绘图网格。
     const multi = layer === 74 && b[2] !== 2;
@@ -210,7 +212,7 @@ function parseTracks(
       : plotTrack ? auToMmTrack(y2Au) : auToMm(y2Au);
     if (cu >= 0 || multi) {
       const seg: AltiumSeg = {
-        polyIndex: rd16(b, 5),
+        polyIndex: net === kNetNone ? rd16(b, 5) : undefined,
         x1Mm,
         y1Mm,
         x2Mm,
@@ -219,7 +221,7 @@ function parseTracks(
         layerIndex: cu,
         netName: net !== kNetNone && net < netNames.length ? netNames[net]! : "",
         keepout: b[2] === 2,
-        solderMaskExpMode: maskMode,
+        solderMaskExpMode: mask?.mode ?? 0, solderMaskExpMm: mask?.maskMm ?? 0,
       };
       appendTrack(segs, seg, copperCount, stackCopper);
     } else {
@@ -354,7 +356,9 @@ export function parseVias(
       via.solderExpMm = auToMm(rdI32(b, 54));
       // 单面盖油是逐面覆盖。另一面的开窗取该孔的 CSE，包括零值。
       // 旧版仍保留全局 CSEV，转为 ASCII 时已展开成 Manual。
-      const sideOverride = via.tentTop !== via.tentBot;
+      // 32 个 REMOVEDPADS 字节之后紧跟 CUSE 和有符号 CSB。独立底面不改写 CSEV。
+      if (b.length >= 246 && b[241] === 1) via.solderExpBotMm = auToMm(rdI32(b, 242));
+      const sideOverride = via.solderExpBotMm == null && via.tentTop !== via.tentBot;
       via.solderFromRule = b[66] !== 2 && !sideOverride;
     }
     // Vias6 偏移 254 为扩展块的字节数，首字段是孔边外扩布尔值。
@@ -375,7 +379,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
 
   if (isAltiumAsciiPcbDoc(absolute)) {
-    return expandMultiArcs(loadAltiumAsciiBoard(absolute));
+    return bindPolygonNets(expandMultiArcs(loadAltiumAsciiBoard(absolute)));
   }
 
   if (!isOleCompoundFile(absolute)) {
@@ -447,8 +451,8 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   // 扩展属性按原语流位置关联，不能按输出实体重新编号。
   const tracksData = cfb.stream("Tracks6/Data");
   const extPrimDataEarly = cfb.stream("ExtendedPrimitiveInformation/Data");
-  const trackMaskModes = parseExtendedMaskModes(extPrimDataEarly, "Track");
-  const arcMaskModes = parseExtendedMaskModes(extPrimDataEarly, "Arc");
+  const trackMaskModes = parseExtendedMaskInfo(extPrimDataEarly, "Track");
+  const arcMaskModes = parseExtendedMaskInfo(extPrimDataEarly, "Arc");
   // 有 LAYER*NEXT 叠构时层数以 stack 为准（含 Internal Plane 39–54）。
   // 无叠构时 copperFromTracks 按逻辑 Mid 抬升；有 stack 时禁止抬升以免垫幽灵层。
   if (board.stack.copper.length < 2) {
@@ -524,6 +528,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     for (const region of board.regions) region.boardOutline = region.boardCutout;
   }
 
+  importStackRegions(board, boardProps, cfb);
   // 形状流保存原生圆弧，离散区域流提供已填充铜岛。
   const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
   const regions6 = cfb.stream("Regions6/Data");
@@ -566,7 +571,27 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes,
     fillMaskModes,
   );
-  parseAltiumDims(cfb.stream("Dimensions6/Data"), board.dims, board.notes);
+  const dimensions = cfb.stream("Dimensions6/Data");
+  if (dimensions.includes("DIMENSIONLAYER=TOPOVERLAY") || dimensions.includes("DIMENSIONLAYER=BOTTOMOVERLAY")) {
+    // Dimensions6 引用流内编号；被过滤的禁布线和跨层复制都不能改变它。
+    const widths = board.dimensionWidths = new Map<string, number>();
+    const collect = (data: Buffer, type: number, key: string, offset: number) => {
+      let slot = 0;
+      for (let at = 0; at + 5 <= data.length;) {
+        const n = data.readUInt32LE(at + 1);
+        if (!n || at + 5 + n > data.length) break;
+        if (data[at] === type) {
+          if (n >= offset + 4) widths.set(key + slot, auToMmRaw(data.readInt32LE(at + 5 + offset)));
+          slot++;
+        }
+        at += n + 5;
+      }
+    };
+    collect(tracksData, 4, "track", 29);
+    collect(cfb.stream("Arcs6/Data"), 1, "arc", 41);
+  }
+  parseAltiumDims(dimensions, board.dims, board.notes, board);
+  delete board.dimensionWidths;
 
   // 组件实体的轮廓与模型资源分开读取。
   const shapeBodies = cfb.stream("ShapeBasedComponentBodies6/Data");
@@ -583,43 +608,11 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
   parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);
 
-  let haveCut = false;
-  let minX = 0;
-  let minY = 0;
-  let maxX = 0;
-  let maxY = 0;
-  for (const region of board.regions) {
-    if (!region.boardOutline || region.pts.length < 3) continue;
-    for (const pt of region.pts) {
-      if (!haveCut) {
-        minX = maxX = pt.xMm;
-        minY = maxY = pt.yMm;
-        haveCut = true;
-      } else {
-        minX = Math.min(minX, pt.xMm);
-        minY = Math.min(minY, pt.yMm);
-        maxX = Math.max(maxX, pt.xMm);
-        maxY = Math.max(maxY, pt.yMm);
-      }
-    }
-  }
-  if (haveCut && maxX - minX > 1e-6 && maxY - minY > 1e-6) {
-    // 尺寸跟切割轮廓；原点优先保留 Board6 ORIGIN（Gerber −ORIGIN），勿用 cutout 包围盒左下角
-    //（AD004 cutout≈(83.2,37.3) 而 ORIGIN≈(97.8,25.4)，错用 cutout 会整板 XOR ~5000mm²）。
-    const keepOrigin =
-      boardProps.has("ORIGINX") && boardProps.has("ORIGINY");
-    if (!keepOrigin) {
-      board.sheet.xMm = minX;
-      board.sheet.yMm = minY;
-    }
-    board.sheet.widthMm = maxX - minX;
-    board.sheet.heightMm = maxY - minY;
-    board.sheet.valid = true;
-    board.notes.push(
-      keepOrigin
-        ? "板框：尺寸用 BoardRegions；原点用 Board6 ORIGIN（Gerber）。"
-        : "板框：已用 BoardRegions 切割轮廓校正 SHEET。",
-    );
+  // 圆弧和直线共同决定外框，不让内容包围盒参与已有原点的量化。
+  if (applyOutlineSize(board.regions, board.sheet)) {
+    board.notes.push(board.sheet.originAu
+      ? "板框：尺寸取切割轮廓，原点保留 ORIGIN。"
+      : "板框：已用切割轮廓校正 SHEET。");
   }
 
   if (board.sheet.valid) {
@@ -630,6 +623,8 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     alignAltiumPadCenters(board.pads, designOrigin);
     // 过孔各层共用同一中心，铜盘、孔与开窗同步定位。
     alignAltiumPadCenters(board.vias, designOrigin);
+    // 矩形在完成设计原点定位后再作为独立闪点投影。
+    alignAltiumFillCenters(board.fills, designOrigin);
   }
 
   if (
@@ -648,7 +643,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes.push("未解析到网络/器件/铜线/过孔/焊盘/铜皮/区域/填充（可能仅含未实现原语）。");
   }
 
-  return expandMultiArcs(board);
+  return bindPolygonNets(expandMultiArcs(board));
 }
 
 export { AltiumCfb, isOleCompoundFile } from "./cfb.js";

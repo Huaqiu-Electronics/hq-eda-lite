@@ -26,7 +26,29 @@ export function altiumFillBounds(x1: number, y1: number, x2: number, y2: number,
   const cy = roundCoordinate((y1 + y2) / 2);
   const halfWidth = roundCoordinate(x2 - x1) / 2;
   const halfHeight = roundCoordinate(y2 - y1) / 2;
-  return { x1Mm: cx - halfWidth, y1Mm: cy - halfHeight, x2Mm: cx + halfWidth, y2Mm: cy + halfHeight };
+  // 先相加还原两倍的 AU 中心，整除时保留低端。宽高独立量化。
+  const mid = (a: number, b: number) => Math.floor(Math.round((a + b) * 10000 / 0.0254) / 2);
+  const centerAu = { x: mid(x1, x2), y: mid(y1, y2) };
+  return { centerAu, x1Mm: cx - halfWidth, y1Mm: cy - halfHeight, x2Mm: cx + halfWidth, y2Mm: cy + halfHeight };
+}
+
+/** 英制 2.5 矩形闪点与焊盘使用同一张图纸的相对坐标。只平移，不重算光圈。 */
+export function alignAltiumFillCenters(
+  fills: import("./types.js").AltiumFill[], origin: AltiumOriginQuant | null,
+): void {
+  if (origin?.gridNm !== 254) return;
+  for (const fill of fills) {
+    if (!fill.centerAu || fill.keepout) continue;
+    const x = auToMmFromOrigin(fill.centerAu.x, origin.xAu, origin.xMm, origin.gridNm);
+    const y = auToMmFromOrigin(fill.centerAu.y, origin.yAu, origin.yMm, origin.gridNm);
+    const dx = x - (fill.x1Mm + fill.x2Mm) / 2;
+    const dy = y - (fill.y1Mm + fill.y2Mm) / 2;
+    fill.x1Mm += dx;
+    fill.x2Mm += dx;
+    fill.y1Mm += dy;
+    fill.y2Mm += dy;
+    delete fill.centerAu;
+  }
 }
 
 /** X45 的每个刻度为 0.00001 mm，1 AU 等于 127/500 个刻度。正负半格均远离零。 */

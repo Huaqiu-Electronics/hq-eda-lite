@@ -175,8 +175,11 @@ export function renderGerbvPins(
       // 异网 / NoConnect 整圆（异形）清铜。
       if (altiumNegPlaneIds.has(padLid) && fromAltium) {
         // 开窗已按实际物理层建栈，板级规则不能覆盖局部连接结论。
+        // 无孔开窗随该层焊盘实例定位、旋转，钻孔开窗仍以孔中心和槽轴为准。
+        const land = hole <= 0;
         if (renderThermal(ensure(padLid), String(def?.padstack_def_id), padLid,
-          pinXmm * 1e6, pinYmm * 1e6, slot ? drillAngle : 0, false, true)) continue;
+          land ? Number(p.x) : pinXmm * 1e6, land ? Number(p.y) : pinYmm * 1e6,
+          land ? Number(p.angle) || 0 : slot ? drillAngle : 0, false, true)) continue;
         // AD098/100 原生负片平面不为无孔跨层 Pad 出开窗。
         // component_pin 的层范围可为空；用正式 padstack 分层盘定义判断跨层。
         if (hole <= 0 && new Set(
@@ -441,7 +444,7 @@ export function renderGerbvPins(
       if (context.midCopper) {
         if (context.pinSuppressLayerIds.has(padLid) && !outerCopperKeys.has(layerKey) &&
             pads.some(q => q.layer !== p.layer && copperOrder.includes(normalizeCopperLayerId(q.layer))) &&
-            !context.midCopper.connected(padLid,pinNet,p) &&
+            !context.midCopper.connected(padLid,pinNet,p,owner?.id) &&
             !(hole === 0 && onBarrel(layerKey, pinNet, p.x, p.y, Math.min(p.w, p.h)))) continue;
       } else if (
         viaSuppressLayerIds.has(padLid) &&
@@ -478,6 +481,9 @@ export function renderGerbvPins(
       const flash = p;
       // 阻焊直出与铜层受同一 AM4 限制。需要合并的开窗仍交给阻焊合并流程。
       const directMask = !maskAsPoly && (lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM);
+      // 内层 FreePoly 应保留原生圆弧，不能用 AM 折线代替板上的真实边界。
+      if (fromAltium && copperOrder.includes(layerKey) && flash.customSegments?.length &&
+          emitLargePadRegion(ensure(lid), flash, true)) continue;
       if (context.exportProfile.vendor === "allegro" && (copperOrder.includes(layerKey) || directMask) &&
           emitLargePadRegion(ensure(lid), flash)) continue;
       flashPadOntoImage(

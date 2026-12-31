@@ -42,7 +42,8 @@ export function parseRemovedPadsUm(rem: string): boolean[] | undefined {
   for (const m of rem.matchAll(/(\d{5,})=1/g)) {
     const id = Number.parseInt(m[1]!, 10);
     const layer = id >= 0x01000000 ? id - 0x01000000 : id;
-    const copperIdx = layer - 1;
+    // 信号组末端是 Bottom，电源层的键属于另一个组。
+    const copperIdx = id === 0x0100ffff ? 31 : layer - 1;
     if (copperIdx >= 0 && copperIdx < um.length) {
       um[copperIdx] = true;
       any = true;

@@ -1,4 +1,6 @@
 import { cellInt, cellNum } from "../../orm";
+import { buildTraceParentLookup } from "../board/copperClearance";
+import type { Row } from "../board/boardEdit";
 import type { SegInput } from "./geomSample";
 import { kicadTrackArcPlot } from "./kicadTrackArc";
 import { MM_TO_DBU, mm, MASK_LAYER_TOP, MASK_LAYER_BOTTOM } from "./gerbvCommon";
@@ -20,6 +22,47 @@ export function altiumTraceArc(seg: SegInput): SegInput {
   return { ...seg, cx: mx + nx * offset, cy: my + ny * offset };
 }
 
+/** 两段的直径端点和弧中点必须精确相差四分之一转，不能凭共端点或半径接近合并。 */
+export function diameterPair(a: SegInput, b: SegInput): SegInput | undefined {
+  if (a.st !== 2 || b.st !== 2 || a.cw !== b.cw || !(a.rad > 0) || a.rad !== b.rad ||
+      a.x1 !== b.x2 || a.y1 !== b.y2 || a.x2 !== b.x1 || a.y2 !== b.y1) return;
+  const cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
+  const dx = a.x1 - cx, dy = a.y1 - cy, sign = a.cw ? -1 : 1;
+  if (a.cx !== cx - sign * dy || a.cy !== cy + sign * dx ||
+      b.cx !== cx + sign * dy || b.cy !== cy - sign * dx) return;
+  // 以 DBU 的整数平方校验直径，大尺寸板也不通过浮点容差接受近圆。
+  if (![dx, dy, a.rad].every(Number.isSafeInteger) ||
+      BigInt(dx) ** 2n + BigInt(dy) ** 2n !== BigInt(a.rad) ** 2n) return;
+  return { ...a, cx, cy, x2: a.x1, y2: a.y1 };
+}
+
+/** 只处理同一条闭合路径内恰好两段的实体。相交或同网的其它路径没有合并资格。 */
+function closedTraceCircles(proj: GerbvSession["proj"]) {
+  const result = new Map<string, SegInput | null>();
+  if (!proj.rows("trace_path").some(p => cellInt(p, "segment_count") === 2)) return result;
+  const { routesById, parentObjOf } = buildTraceParentLookup(proj);
+  const groups = new Map<string, Row[]>();
+  for (const row of proj.rows("trace_segment")) {
+    const path = parentObjOf.get(row.id);
+    if (!path || cellInt(routesById.get(path) ?? {}, "segment_count") !== 2) continue;
+    if (!groups.has(path)) groups.set(path, []);
+    groups.get(path)!.push(row);
+  }
+  const read = (s: Row) => segFromRow(s, "x1_mm", "y1_mm", "x2_mm", "y2_mm", "cx_mm", "cy_mm", "radius_mm");
+  for (const rows of groups.values()) {
+    if (rows.length !== 2) continue;
+    const [first, second] = rows.sort((a,b) => cellInt(a,"seq_no") - cellInt(b,"seq_no"));
+    if (!first || !second || cellInt(first,"seq_no") !== 0 || cellInt(second,"seq_no") !== 1 ||
+        cellInt(first,"layer_id") !== cellInt(second,"layer_id") ||
+        cellNum(first,"width_mm") !== cellNum(second,"width_mm")) continue;
+    const circle = diameterPair(read(first), read(second));
+    if (!circle) continue;
+    result.set(first.id, circle);
+    result.set(second.id, null);
+  }
+  return result;
+}
+
 /** 绘制走线与铜胶片带入的板框描边。 */
 export function renderGerbvTraces(context: GerbvSession, afterPads = false) {
   const {
@@ -39,6 +82,9 @@ export function renderGerbvTraces(context: GerbvSession, afterPads = false) {
   // 负片胶片把 ETCH 排在 PIN/VIA 之后时，走线清除须晚于避让暗闪。
   const late = (lid: number) => allegroNeg(lid) && context.etchAfterPadsLayerIds.has(lid);
   // —— traces（直线 / 弧 / 贝塞尔）——
+  // 工程中整圆由两段可编辑的半圆组成。制片参数允许时，按完整一周发出一条指令。
+  const circles = context.fromAltiumVendor && !context.splitFullCircles && !afterPads
+    ? closedTraceCircles(proj) : undefined;
   // 几何只取正式子段，网络归属由路径持有。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
@@ -64,7 +110,9 @@ export function renderGerbvTraces(context: GerbvSession, afterPads = false) {
       "radius_mm",
       "extra_json"
     );
-    let seg = adArc ? altiumTraceArc(rawSeg) : resolveTraceArcCenter(rawSeg);
+    const circle = circles?.get(row.id);
+    if (circle === null) continue;
+    let seg = circle ?? (adArc ? altiumTraceArc(rawSeg) : resolveTraceArcCenter(rawSeg));
     // Allegro 整圆走线的弧中点位于直径对端，圆心取两端中点。
     if (exportProfile.vendor === "allegro" && rawSeg.st === 2 && rawSeg.x1 === rawSeg.x2 &&
         rawSeg.y1 === rawSeg.y2 && (rawSeg.rad ?? 0) > 0 && rawSeg.cx != null && rawSeg.cy != null) {

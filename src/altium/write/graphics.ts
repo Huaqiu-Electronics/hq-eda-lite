@@ -5,7 +5,7 @@ import { TableId, WriteCtx } from "./context.js";
 import { auToMmTrack } from "../util.js";
 import { writeRoutedArc } from "./traces.js";
 import { maskContour } from "./maskContour.js";
-import { barcodeAreas } from "./barcode.js";
+import { barcodeAreas, captionedBarcode } from "./barcode.js";
 import { resolveFontId } from "./fonts.js";
 
 const SOURCE_LINE = 2;
@@ -179,7 +179,8 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     ctx.stats.arcWritten++;
   }
 
-  for (const text of src.texts) {
+  for (const original of src.texts) {
+    let text = original;
     // Comment/Designator follow NAMEON/COMMENTON (Comment off by default), same as V5.
     if (text.isComment || text.isDesignator) {
       let nameOn = true;
@@ -196,12 +197,40 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     // Internal Plane TTF：金标为负片暗绘 G36 开窗（AD013「2」/「B」），勿再屏蔽。
     const layerId = mapAltiumLayerId(text.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
+    let parent = ctx.compNodeByIndex.get(text.compIndex);
     if (text.fmt.fontType === AltiumFontType.Barcode) {
-      // 条码内容只参与编码，不重复生成普通标签。
-      for (const ring of barcodeAreas(text)) {
+      // AD 定宽类型 2 的制造片使用 Code 128。固定框内静区占用码宽，
+      // 自由码以源宽高为码区，正片无外加底板。屏幕显示的模块宽不能当作线宽。
+      if (text.barcode.kind === 2 && text.barcode.renderMode === 1) {
+        const b = text.barcode;
+        const mx = b.inverted ? b.marginXMm : 0, my = b.inverted ? b.marginYMm : 0;
+        const fixed = text.boxWidthMm > 0 && text.boxHeightMm > 0;
+        text = { ...text, barcode: { ...b, kind: 1, minWMm: 0, marginXMm: mx, marginYMm: my,
+          fullWMm: fixed ? text.boxWidthMm - 2 * mx : b.fullWMm,
+          fullHMm: fixed ? text.boxHeightMm - 2 * my : b.fullHMm } };
+      }
+      const ink = barcodeAreas(text);
+      for (const ring of ink) {
         writeAreaRing(ctx, ring, layerId, "altium_barcode", { isFilled: true, usageRaw: "altium_barcode" });
       }
-      continue;
+      if (ink.length) continue;
+      const code = captionedBarcode(text);
+      if (!code) continue;
+      // 码体是父对象，注字的原点是内框左下角，二者可独立编辑。
+      const id = ctx.board.nextId("graphic_barcode", TableId.GraphicBarcode);
+      const db = (mm: number) => String(mmToStore(mm));
+      ctx.board.table("graphic_barcode").add({
+        id, layerId: String(layerId), originXMm: db(text.xMm), originYMm: db(text.yMm),
+        markKind: "0", barcodeType: String(text.barcode.kind + 1),
+        barcodeName: text.barcode.kind === 0 ? "Code39" : "Code128", content: text.text,
+        textHeightMm: db(text.heightMm), codeHeightMm: db(code.height),
+        areaWidthMm: db(code.width), areaHeightMm: db(code.areaHeight),
+        isInverted: text.barcode.inverted ? "1" : "0", showText: "1",
+        rotationDeg: String(text.angleDeg), isMirrored: text.mirrored ? "1" : "0",
+        fontFamily: text.barcode.fontName,
+      });
+      parent = ctx.board.addNode(id, parent ?? "0");
+      text = code.label;
     }
     const labelId = ctx.board.nextId("graphic_label", TableId.GraphicLabel);
     const fsz = mmToStore(text.heightMm > 0 ? text.heightMm : 1);
@@ -263,6 +292,8 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       is_italic: text.fmt.italic ? "1" : "",
       is_inverted: text.inverted || text.invertedRect ? "1" : "",
       is_inverted_rect: text.invertedRect ? "1" : "",
+      // 可折行框即使只有一行也保留排版能力，固定框的硬换行在正文中。
+      is_mult_line: (text.invertedRect ? text.wrapInvertedText : text.text.includes("\n")) ? "1" : "0",
       // 角点为板坐标，不能用笔宽推导，零值也是有效的框角。
       box_left_mm: String(mmToStore(text.boxOrigin?.xMm ?? 0)),
       box_bottom_mm: String(mmToStore(text.boxOrigin?.yMm ?? 0)),
@@ -271,7 +302,6 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       // Mark Altium so Gerber export can avoid KiCad Newstroke/pen clamp.
       properties_json: JSON.stringify({ source: "altium" }),
     });
-    const parent = ctx.compNodeByIndex.get(text.compIndex);
     ctx.board.addNode(labelId, parent ?? "0");
     ctx.stats.labelWritten++;
   }
@@ -414,12 +444,14 @@ export function writeAreaRing(
   const ring = closeRing(pts);
   if (ring.length < 3 && !(ring.length === 2 && ring.every((p) => p.isArc && p.radiusMm > 0))) return undefined;
   const figId = ctx.board.nextId("area_figure", TableId.AreaFigure);
-  const xs = ring.map((p) => p.xMm);
-  const ys = ring.map((p) => p.yMm);
-  const minX = Math.min(...xs);
-  const minY = Math.min(...ys);
-  const maxX = Math.max(...xs);
-  const maxY = Math.max(...ys);
+  // 顶点数可能超过引擎的函数实参数量上限，逐点累积范围，不切断或简化轮廓。
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const { xMm, yMm } of ring) {
+    minX = Math.min(minX, xMm);
+    minY = Math.min(minY, yMm);
+    maxX = Math.max(maxX, xMm);
+    maxY = Math.max(maxY, yMm);
+  }
   ctx.board.table("area_figure").add({
     id: figId,
     layer_id: String(layerId),

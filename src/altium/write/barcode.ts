@@ -1,4 +1,4 @@
-import type { AltiumPt, AltiumText } from "../types.js";
+import { AltiumFontType, type AltiumPt, type AltiumText } from "../types.js";
 
 // ISO/IEC 15417 的码字表。每个码字从黑条开始，交替记录条、空的模块数。
 const widths = `212222 222122 222221 121223 121322 131222 122213 122312 132212 221213
@@ -33,7 +33,8 @@ export function code128Runs(value: string): string {
       continue;
     }
     const c = value.charCodeAt(i++);
-    const next = c >= 96 ? 1 : c < 32 || set !== 1 ? 0 : 1;
+    // AD 将 0–95 放入 A，96–127 放入 B。标点与大写字母也会触发 B → A。
+    const next = c >= 96 ? 1 : 0;
     if (next !== set) words.push(set === -1 ? 103 + next : 101 - next);
     set = next;
     words.push(c < 32 ? c + 64 : c - 32);
@@ -79,4 +80,32 @@ export function barcodeAreas(t: AltiumText): AltiumPt[][] {
   }
   if (b.inverted) rect(x, low, w, high);
   return areas;
+}
+
+/** 带注字的一维条码。固定框与按码高自动扩展的框具有不同的尺寸约束。 */
+export function captionedBarcode(t: AltiumText) {
+  const b = t.barcode;
+  if (!b.showText || (b.kind !== 0 && b.kind !== 1)) return;
+  const mx = b.marginXMm, my = b.marginYMm;
+  const fixed = t.boxWidthMm > 0 && t.boxHeightMm > 0;
+  const width = fixed ? t.boxWidthMm : b.fullWMm + 2 * mx;
+  const areaHeight = fixed ? t.boxHeightMm : b.fullHMm + 2 * my;
+  const w = width - 2 * mx, h = areaHeight - 2 * my;
+  if (!(w > 0 && h > 0 && t.heightMm > 0)) return;
+  // 指定最小模块的码制按整段模块总长定位；零模块宽只留下可读文字。
+  const bars = b.renderMode !== 0 || b.minWMm > 0;
+  let span = w;
+  if (bars && b.renderMode === 0 && b.kind === 1) {
+    const pattern = code128Runs(t.text);
+    if (!pattern) return;
+    span = [...pattern].reduce((sum, n) => sum + Number(n), 0) * b.minWMm;
+  }
+  const a = t.angleDeg * Math.PI / 180, x = t.mirrored ? -mx : mx;
+  const label: AltiumText = { ...t, xMm: t.xMm + x * Math.cos(a) - my * Math.sin(a),
+    yMm: t.yMm + x * Math.sin(a) + my * Math.cos(a),
+    fmt: { ...t.fmt, fontType: AltiumFontType.TrueType, bold: false, italic: false },
+    fontFamily: b.fontName, inverted: false, invertedRect: false,
+    textAlign: "left", textBaseline: "bottom", originType: "bottom_left",
+    boxWidthMm: span, boxHeightMm: fixed ? h : 0 };
+  return { label, width, areaHeight, height: bars ? h : 0 };
 }

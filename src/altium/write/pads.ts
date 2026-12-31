@@ -1,5 +1,6 @@
+import { writeInnerContour } from "../innerPad.js";
 import { openingKey, planeOpenings, writeOpenings } from "../planeContact.js";
-import type { AltiumBoard, AltiumPad, AltiumRule, AltiumStackCu } from "../types.js";
+import type { AltiumBoard, AltiumPad, AltiumRegion, AltiumRule, AltiumStackCu } from "../types.js";
 import { remapUnusedMidToPhysical, shapeFlagsFor } from "../types.js";
 import {
   altiumCopperIndex,
@@ -118,7 +119,7 @@ function stackKey(
   const mb = pad.solderBotFromCuse
     ? `b${pad.solderExpBotMm.toFixed(6)}`
     : "";
-  const tn = `${pad.tentSolder ? 1 : 0}${pad.tentSolderBot ? "b" : ""}`;
+  const tn = `${pad.tentSolderTop ? 1 : 0}${pad.tentSolderBot ? "b" : ""}`;
   const fh = pad.solderFromHoleEdge ? 1 : 0;
   const pl = pad.plated === false ? 0 : 1;
   const off =
@@ -161,7 +162,8 @@ function padGeomTypes(pad: AltiumPad): {
 
 function axisPair(x: number, y: number): { x: number; y: number } | null {
   if (x <= 1e-9 && y <= 1e-9) return null;
-  return { x: x > 1e-9 ? x : y, y: y > 1e-9 ? y : x };
+  // 已解析的零轴不是缺省轴。外扩后两轴都为正才有实际制造面。
+  return { x, y };
 }
 
 /**
@@ -176,6 +178,12 @@ function copperSizeForScope(
   if (scope === "top") return axisPair(pad.sizeTopXMm, pad.sizeTopYMm);
   if (scope === "mid") return axisPair(pad.sizeMidXMm, pad.sizeMidYMm);
   return axisPair(pad.sizeBotXMm, pad.sizeBotYMm);
+}
+
+// 单层内焊盘的实体和负片定义共用同一局部尺寸。
+function innerLandSize(pad: AltiumPad) {
+  return copperSizeForScope(pad, "mid") ?? copperSizeForScope(pad, "top") ??
+    { x: pad.sizeXMm, y: pad.sizeYMm };
 }
 
 /** 物理内层 → Altium Mid 序号尺寸；无逐层表则回退 MIDXSIZE。 */
@@ -234,6 +242,7 @@ function appendPadGeom(
     : padGeomTypes(sized);
   const w = mmToStore(Math.max(0, sx + 2 * expandMm));
   const h = mmToStore(Math.max(0, sy + 2 * expandMm));
+  if (w <= 0 || h <= 0) return;
   const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
   // PTH：孔在 LOCATION，铜/阻焊按局部 hole_offset 闪（pinGeometry 再旋到板坐标）。
   const pthOff =
@@ -260,22 +269,72 @@ function appendPadGeom(
   ctx.edit.addNode(gid, stackNode);
 }
 
+/** 区域制造层的显式声明优先，缺声明才从同面所属 Pad 取值。 */
+export function ownedRegionModes(region: AltiumRegion, owner?: AltiumPad) {
+  const same = owner?.altiumLayer === region.altiumLayer;
+  const bottom = region.altiumLayer === 32;
+  const mask = region.solderMaskExpMode == null && same && !owner.solderFromHoleEdge &&
+    !(bottom ? owner.tentSolderBot : owner.tentSolderTop)
+    ? (bottom && owner.solderBotFromCuse ? owner.solderExpBotMm : owner.solderExpMm) : undefined;
+  const paste = region.pasteMaskExpMode == null && same ? owner.pasteExpMm : undefined;
+  return { mask, paste };
+}
+
+type RegionLayers = { top: boolean; bottom: boolean; paste: boolean };
+
+/** 自定义区域取代同一焊盘同一工艺层的基础闪光，其他面和钻孔保持不变。 */
+function regionLayers(src: AltiumBoard) {
+  const result = new Map<number, RegionLayers>();
+  for (const r of src.regions) {
+    if (r.padIndex == null || r.keepout || r.boardCutout || r.kind !== 0 || r.polyIndex >= 0 ||
+        r.pts.length < 3 || (r.altiumLayer !== 1 && r.altiumLayer !== 32)) continue;
+    const pad = src.pads[r.padIndex];
+    if (!pad || (pad.altiumLayer !== r.altiumLayer && pad.altiumLayer !== 74)) continue;
+    const { mask, paste } = ownedRegionModes(r, pad);
+    const layers = result.get(r.padIndex) ?? { top: false, bottom: false, paste: false };
+    if (r.solderMaskExpMode || mask != null) layers[r.altiumLayer === 1 ? "top" : "bottom"] = true;
+    if (r.pasteMaskExpMode || paste != null) layers.paste = true;
+    result.set(r.padIndex, layers);
+  }
+  return result;
+}
+
 function ensureStack(
   ctx: WriteCtx,
   cache: Map<string, string>,
   pad: AltiumPad,
+  regions?: RegionLayers,
 ): string {
   const copper = ctx.copper;
   const topCu = LayerType.Conductor1;
   const botCu = topCu + copper - 1;
+  const smdCuIdx = !pad.thruHole && !isAltiumPastePadLayer(pad.altiumLayer) && !isAltiumSilkPadLayer(pad.altiumLayer)
+    ? altiumCopperIndex(pad.altiumLayer, copper, ctx.src.stack.copper)
+    : -1;
   const openings = solderLayer(pad.altiumLayer) == null && pad.thruHole
     ? planeOpenings(ctx.src, pad.planeContact, pad.netName, pad.drillMm, topCu, botCu, pad.slotLenMm, pad.slotRect) : [];
+  // 直接放在物理内电层的无孔焊盘定义负片开窗本身，不参与钻孔避空规则。
+  if (smdCuIdx > 0 && smdCuIdx < copper - 1 && ctx.src.stack.copper[smdCuIdx]?.isPlane &&
+      pad.drillMm === 0 && pad.slotLenMm === 0) {
+    const size = innerLandSize(pad);
+    const shape = pad.shapeMid || pad.shapeTop;
+    const w = mmToStore(size.x), h = mmToStore(size.y);
+    // 只发布可精确编码的圆、长圆和直角矩形，旋转留给引脚实例。
+    if (w > 0 && h > 0 && (shape === 1 || (shape === 2 && !pad.cornerRMm))) {
+      openings.push({ layer: topCu + smdCuIdx, diameter: Math.min(w, h),
+        inner: 0, gap: 0, span: w - h, rect: shape === 2 });
+    }
+  }
   const maskLayer = solderLayer(pad.altiumLayer);
   // 工艺层自身就是开窗尺寸。其它焊盘先求值再复用，避免相同铜盘共享不同开窗。
   const maskExpTop = maskLayer == null ? padExpandMm(ctx.src, pad, true) : 0;
   const pasteExp = maskLayer == null ? padExpandMm(ctx.src, pad, false) : 0;
+  // 栈缓存要区分由区域负责的工艺层，防止同尺寸普通焊盘丢失开窗。
+  const variant = (regions?.top ? "_rt" : "") + (regions?.bottom ? "_rb" : "") +
+    (regions?.paste ? "_rp" : "") +
+    (pad.innerContours ? "_contour" + Array.from(pad.innerContours.values(), r => r.source).join("_") : "");
   const base = stackKey({ ...pad, solderExpMm: maskExpTop, pasteExpMm: pasteExp },
-    ctx.src.stack.copper) + (maskLayer == null ? "" : "_solder" + maskLayer);
+    ctx.src.stack.copper) + (maskLayer == null ? "" : "_solder" + maskLayer) + variant;
   // 层圆角仅参与本次导入的栈去重，导出直接读取 pad_geometry。
   const corners = pad.layerCorners
     ? [pad.cornerPct, pad.layerCorners.mid, pad.layerCorners.bottom].map(v => v ?? -1).join(",")
@@ -289,9 +348,6 @@ function ensureStack(
   const onBottomPaste = pad.altiumLayer === 36;
   const onBottomSilk = pad.altiumLayer === 34;
   const onBottom = pad.altiumLayer === 32;
-  const smdCuIdx = !pad.thruHole && !onPasteLayer && !onSilkLayer
-    ? altiumCopperIndex(pad.altiumLayer, copper, ctx.src.stack.copper)
-    : -1;
   const onMidOnly = smdCuIdx > 0 && smdCuIdx < copper - 1;
   const smdCu = onMidOnly
     ? topCu + smdCuIdx
@@ -387,8 +443,13 @@ function ensureStack(
       const botSz = copperSizeForScope(pad, "bot");
       if (topSz) appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0, topSz, pad.shapeTop);
       // mid 几何始终写入：铺铜把 pad 当障碍开窗；unusedMidRemoved 只影响导出暗闪（_um）。
-      if (midSz || pad.sizeMidXByLayer) {
+      if (midSz || pad.sizeMidXByLayer || pad.innerContours) {
         for (let i = 1; i < copper - 1; i++) {
+          const inner = pad.innerContours?.get(i);
+          if (inner) {
+            writeInnerContour(ctx, stackNode, topCu+i, i, inner.points);
+            continue;
+          }
           const layerMid = copperSizeForInnerPhys(pad, i, ctx.src.stack.copper);
           if (!layerMid) continue;
           appendPadGeom(
@@ -408,12 +469,7 @@ function ensureStack(
       }
     } else if (onMidOnly) {
       // SMD LAYER=MIDn：只写该物理内层（AD046 NetTie Mid1；无 Top/Mask/Paste）。
-      const midSz =
-        copperSizeForScope(pad, "mid") ??
-        copperSizeForScope(pad, "top") ?? {
-          x: pad.sizeXMm,
-          y: pad.sizeYMm,
-        };
+      const midSz = innerLandSize(pad);
       appendPadGeom(
         ctx,
         stackNode,
@@ -470,14 +526,14 @@ function ensureStack(
   }
   // 底面 SMD 锡膏跟 Bot 铜（AD046 等清掉镜像 top 后勿再用 topMask→0 → 开窗缩成 2×exp）。
   const pasteSize = onBottom ? botMask : topMask;
-  const pasteAlive =
+  const pasteAlive = !regions?.paste &&
     Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6;
   // Altium paste Gerber is SMD-only (AD001 Top Paste flashes ≈ SMD count).
   // Thru-hole pads get mask but not paste — matches KiCad wantsPaste(layers).
   // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
   // 独立阻焊区域和盘开窗各自贡献正片。仅按盘的盖油标志与外扩后的实际尺寸决定开窗。
-  const topOpen = !pad.tentSolder && mmToStore(Math.min(topMask.x, topMask.y) + 2 * maskExpTop) > 0;
-  const botOpen = !pad.tentSolder && !pad.tentSolderBot &&
+  const topOpen = !regions?.top && !pad.tentSolderTop && mmToStore(Math.min(topMask.x, topMask.y) + 2 * maskExpTop) > 0;
+  const botOpen = !regions?.bottom && !pad.tentSolderBot &&
     mmToStore(Math.min(botMask.x, botMask.y) + 2 * maskExpBot) > 0;
   // 内层 SMD 无阻焊/锡膏 Gerber（AD046 Mid1 NetTie）。
   if (!onMidOnly) {
@@ -576,6 +632,7 @@ function ensureStack(
 }
 export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
   const stackCache = new Map<string, string>();
+  const custom = regionLayers(src);
   const byComp = new Map<number, number[]>();
   let skippedNonSignal = 0;
   for (let i = 0; i < src.pads.length; i++) {
@@ -660,7 +717,7 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
 
     for (const pi of padIdxs) {
       const pad = src.pads[pi]!;
-      const stackId = ensureStack(ctx, stackCache, pad);
+      const stackId = ensureStack(ctx, stackCache, pad, custom.get(pi));
       // 引脚只引用正式焊盘栈。各层外形和尺寸由 pad_geometry 保存。
       const local = padToLocal(pad, host);
       const pinDefId = ctx.board.nextId("symbol_pin_def", TableId.SymbolPinDef);

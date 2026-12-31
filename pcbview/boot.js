@@ -518,6 +518,7 @@ async function main() {
   syncViewColorsFromTree()
 
   function applyChrome() {
+    updateFontFallbacks()
     if (root) {
       root.setAttribute('data-theme', theme)
       root.setAttribute('data-lang', lang)
@@ -1023,7 +1024,8 @@ async function main() {
     const hasBaked = Object.keys(cfgAll.meshByDefGzip || {}).length > 0
     const livePath = !!boardPathOf()
     // 在线 WebView：预拉 occt；有 path 即走真 STEP API。
-    if (livePath || !hasBaked) {
+    // 单文件预览只使用随 HTML 内嵌的资源，不从离线脚本 URL 加载 OCCT。
+    if (!cfgAll.offlineEmbedded && (livePath || !hasBaked)) {
       try {
         await ensureOcctScript()
       } catch (e) {
@@ -2979,6 +2981,7 @@ async function main() {
       // 默认隐藏；仅 .menu-root.open 时由 CSS 显示，避免菜单全展开。
       popup.hidden = true
       for (const item of menu.items || []) {
+        if (cfg.offlineEmbedded && item.action === 'open-gerber') continue
         if (item.sep) {
           popup.appendChild(Object.assign(document.createElement('div'), { className: 'menu-sep' }))
           continue
@@ -3103,6 +3106,8 @@ async function main() {
       return
     }
     if (action === 'pcb-save' || action === 'pcb-save-as') return void saver.save(action === 'pcb-save-as')
+    // 新窗口保留当前板的未保存编辑，光绘查看器独立管理自己的图层。
+    if (action === 'open-gerber') return void window.open('/gerberview?' + new URLSearchParams({ theme, lang }), '_blank', 'noopener')
     if (action === 'export-gerber') return void exportGerberZip()
     if (action === 'setup-layer-stack') return void openLayerStack()
     if (action === 'setup-constraints') return void openConstraints()
@@ -3362,7 +3367,21 @@ async function main() {
     }
   }
 
+  // 插件、选择和测量共用临时状态消息。字体替代数量随场景更新，单独保留。
+  function updateFontFallbacks() {
+    const count = scene?.stats?.fontFallbacks
+    let note = $('#pcb-font-fallbacks')
+    if (!count) return note?.remove()
+    if (!note && status) {
+      note = document.createElement('span')
+      note.id = 'pcb-font-fallbacks'
+      status.before(note)
+    }
+    if (note) note.textContent = lang === 'zh' ? `${count} 条文字使用默认字体` : `Font fallbacks: ${count}`
+  }
+
   function displaySceneStatus() {
+    updateFontFallbacks()
     const st = scene.stats || {}
     const stepN = (scene.components || []).filter((c) => c.has_step).length
     setStatus(

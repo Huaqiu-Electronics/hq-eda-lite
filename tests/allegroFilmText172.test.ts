@@ -24,10 +24,10 @@ function fixture() {
   put(576,0x1060030,32,11,11,0,0x10001,0,41,0,0,5000,1000,0,90000);
   put(640,0xfd010031,40,22,5000,1000,0x20000,65);
   put(700,0x1060231,41,32,5000,1000,0x20000,66);
-  function labels(use=[true,false,true]){
+  function labels(use=[true,false,true], widths=new Map<string, number>()){
     const board={magic:data.readUInt32LE(0),units:new AllegroUnits(3,1000),notes:[],copperCount:3,
-      filmOutlineByLayer:use,fpDefKeys:new Set(),boardSubNames:[]} as unknown as AllegroBoard;
-    readTexts(board,data);
+      filmOutlineByLayer:use,fpDefKeys:new Set(),boardSubNames:["TOP"],layerNames:["TOP","MID","BOTTOM"]} as unknown as AllegroBoard;
+    readTexts(board,data,widths);
     return board.texts.filter(t=>t.use==="etch");
   }
   return {put,labels};
@@ -53,4 +53,24 @@ test("17.2 无效 SHAPE 和正文链不能污染独立板级字",()=>{
   assert.deepEqual(labels().map(t=>t.text),["A","A"]);
   put(456,21);
   assert.deepEqual(labels(),[]);
+});
+
+// 物理层名称与 BOARD 自定义子类名允许重复。该字未出现在被选胶片的成员表。
+test("17.2 同名 BOARD 字不能随 ETCH 发布",()=>{
+  const {put,labels}=fixture();
+  put(800,0x10030,50,20,20,0,0x10001,0,51,0,0,1000,2000);
+  put(864,0x10031,51,50,1000,2000,0x20000,67);
+  put(520,50);
+  assert.deepEqual(labels().map(t=>t.text),["B","A","A"]);
+});
+
+test("17.2 双零笔宽不落铜，正值字块、正值胶片和未声明胶片独立处理",()=>{
+  const {put,labels}=fixture();
+  const widths=new Map([["ETCH/0",0],["ETCH/1",0],["ETCH/2",0.2]]);
+  assert.equal(labels(undefined,widths).length,3);
+  // 同一个板框字被两张片选中，只有一张片提供了笔宽。
+  put(260,0);
+  assert.deepEqual(labels(undefined,widths).map(t=>[t.text,t.copperLayer,t.strokeMm]),[["A",2,0.2]]);
+  widths.delete("ETCH/1");
+  assert.deepEqual(labels(undefined,widths).map(t=>t.text),["B","A"]);
 });

@@ -165,6 +165,28 @@ function hitsBakeDoc(minX, minY, maxX, maxY, doc) {
   return !(maxX < doc.minX || minX > doc.maxX || maxY < doc.minY || minY > doc.maxY)
 }
 
+// 每条圆头笔画只提交一个矩形，两个端帽由片元着色器计算。
+// 和普通走线分开，避免最小线宽或交互时省略端帽改变字形。
+const strokeCorners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]
+export function writeLabelMesh(buf, vector, size, obj) {
+  const a = vector.lines || []
+  for (let i = 0; i < a.length; i += 5) {
+    const cx = (a[i] + a[i + 2]) / 2
+    const cy = (a[i + 1] + a[i + 3]) / 2
+    const dx = a[i + 2] - cx
+    const dy = a[i + 3] - cy
+    for (const [u, v] of strokeCorners) {
+      buf.writeVertex14(cx, cy, dx, dy, a[i + 4] / 2, size, u, v, 6, obj)
+    }
+  }
+  for (const [outer, ...holes] of vector.faces || []) {
+    const tris = triangulateWithHoles(outer, holes)
+    for (let i = 0; i < tris.length; i += 6) {
+      writeTriangleVerts(buf, tris[i], tris[i + 1], tris[i + 2], tris[i + 3], tris[i + 4], tris[i + 5], obj)
+    }
+  }
+}
+
 function buildMesh(scene, opts, atlas, classStyle) {
   const buf = new VertBuf()
   const objs = []
@@ -436,15 +458,23 @@ function buildMesh(scene, opts, atlas, classStyle) {
   }
 
   if ((opts.showText || opts.showRefDes) && !skipSilk && scene.texts) {
-    for (const t of scene.texts) {
-      if (!textVisibleByView(t, opts)) continue
+    for (let ti = 0; ti < scene.texts.length; ti++) {
+      const t = scene.texts[ti]
+      if (t.renderCache || !textVisibleByView(t, opts)) continue
       if (!layerInSchema(scene, t.layer_id)) continue
       const sizeMm = t.size > 0 ? t.size : 1.2
-      if (!hitsBakeDoc(t.x - sizeMm, t.y - sizeMm, t.x + sizeMm * 8, t.y + sizeMm, bakeDoc)) continue
+      const bounds = t.vector?.bounds || [t.x - sizeMm, t.y - sizeMm, t.x + sizeMm * 8, t.y + sizeMm]
+      if (!hitsBakeDoc(...bounds, bakeDoc)) continue
       // 板上丝印 (kind=3.4) 只用着色器 lodMinPx 剔除亚像素糊字；
       // 勿套 Tip 的 ~10px 门限，否则 fit 全板时丝印/位号会整批消失。
-      const obj = objForLayer(t.layer_id)
+      const obj = isSel(`text:${ti}`)
+        ? objForSelected(viewColorRgb(opts, 'selected', '#3d8bfd'))
+        : objForLayer(t.layer_id)
       if (obj == null) continue
+      if (t.vector) {
+        writeLabelMesh(buf, t.vector, sizeMm, obj)
+        continue
+      }
       const ang = ((t.rot || 0) * Math.PI) / 180
       // 对齐 QSql：缺省 left/top，勿 center（锚点会偏半宽）
       const ha = tipHAlign(t.align)

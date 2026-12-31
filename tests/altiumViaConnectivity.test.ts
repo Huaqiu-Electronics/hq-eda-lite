@@ -1,5 +1,5 @@
 import { pinGeometry } from "../src/board/pinGeometry";
-import { commitAsciiPad } from "../src/altium/asciiPrim";
+import { commitAsciiPad, commitAsciiVia } from "../src/altium/asciiPrim";
 import { parseVias } from "../src/altium/scan";
 import { parseAltiumPads } from "../src/altium/primScan";
 import { pushAltiumToBoard } from "../src/altium/write/push";
@@ -285,5 +285,166 @@ test("slot rotation follows the stored drill axis even after a stack rename", ()
     assert.equal(y1,-y2!);
     assert.ok(x2! > 0);
     assert.equal(Math.sign(y2!),expected === 45 ? 1 : -1);
+  }
+});
+
+test("Vias6 reads a complete signed CSB only when CUSE is set", () => {
+  const read = (enabled: number, value: number, length = 291) => {
+    const raw = Buffer.alloc(296);
+    raw[0] = 3;
+    raw.writeUInt32LE(length, 1);
+    const t = raw.subarray(5);
+    t[1] = 0x20;
+    t.writeInt32LE(275591, 21);
+    t.writeInt32LE(118110, 25);
+    t[29] = 1;
+    t[30] = 32;
+    t[66] = 1;
+    t[241] = enabled;
+    t.writeInt32LE(value, 242);
+    t.writeUInt32LE(33, 254);
+    t[258] = 1;
+    const src = emptyAltiumBoard();
+    parseVias(raw.subarray(0, length + 5), [], src.vias, [], 2);
+    return src.vias[0]!;
+  };
+  // 单面盖油和缓存的手动孔边标志都不应改变 CSEV=Rule。
+  const via = read(1, 59055);
+  assert.equal(via.solderFromRule, true);
+  assert.ok(Math.abs(via.solderExpBotMm! - 0.15) < 1e-5);
+  assert.equal(read(1, 0).solderExpBotMm, 0);
+  assert.equal(read(1, -10000).solderExpBotMm, -0.0254);
+  assert.equal(read(0, 59055).solderExpBotMm, undefined);
+  assert.equal(read(1, 59055, 245).solderExpBotMm, undefined);
+});
+
+test("separate bottom mask openings survive padstack reuse and project reload", () => {
+  const src = emptyAltiumBoard();
+  for (const [i, CSB] of ["0mil", "2mil", "-20mil", "2mil"].entries()) {
+    commitAsciiVia(new Map(Object.entries({
+      X: String(i * 100) + "mil", Y: "50mil", DIAMETER: "40mil", HOLESIZE: "20mil",
+      CSEV: "2", CSE: "4mil", CUSE: "TRUE", CSB, TENTINGTOP: "TRUE",
+      TENTINGBOTTOM: i === 3 ? "TRUE" : "FALSE",
+    })), [], src.vias);
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const cells = saved.rows("pad_geometry");
+  assert.equal(cells.filter(r => r.layer_scope === "Solder_Top").length, 0);
+  // 内缩到零与显式盖油均不产生开窗，前两个同孔径的过孔应分别保存。
+  assert.deepEqual(cells.filter(r => r.layer_scope === "Solder_Bottom")
+    .map(r => Number(r.diameter_mm)).sort((a,b) => a-b), [1016000, 1117600]);
+});
+
+test("via PADMODE uses logical slots before writing the physical stack", () => {
+  const diameters = (mode: string, mid: string, layers = [1, 5, 2, 4, 3, 32]) => {
+    const src = emptyAltiumBoard();
+    src.copperCount = layers.length;
+    src.stack.copper = layers.map(altiumIndex => ({ altiumIndex,
+      isPlane: altiumIndex >= 39 } as AltiumStackCu));
+    const props = new Map(Object.entries({
+      X: "50mil", Y: "20mil", STARTLAYER: "TOP", ENDLAYER: "BOTTOM",
+      DIAMETER: "30mil", HOLESIZE: "10mil", TOPLAYERSIZE: "32mil",
+      PADMODE: mode, MIDLAYER1SIZE: mid, BOTTOMLAYERSIZE: "34mil",
+    }));
+    if (mode === "2") props.set("MIDLAYER4SIZE", "16mil");
+    commitAsciiVia(props, [], src.vias);
+    const edit = new BoardEdit(buildEmptyHqpcbx(layers.length));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    return saved.rows("pad_geometry").filter(g => g.pad_use_type === "1")
+      .map(g => Number(g.diameter_mm) / 25400);
+  };
+  // 简单模式不读缓存。三段式的显式零只保留孔径，所有内信号层共用一个槽。
+  assert.deepEqual(diameters("0", "0mil"), [30,30,30,30,30,30]);
+  assert.deepEqual(diameters("1", "0mil"), [32,10,10,10,10,34]);
+  assert.deepEqual(diameters("1", "18mil"), [32,18,18,18,18,34]);
+  // 独立模式的缺省槽继承 DIAMETER。交换层序与插入电源层不能移动源槽。
+  assert.deepEqual(diameters("2", "0mil"), [32,16,10,30,30,34]);
+  assert.deepEqual(diameters("1", "18mil", [1,39,5,32]), [32,30,18,34]);
+});
+
+test("REMOVEDPADS controls signal copper independently of drill, plane and mask", () => {
+  const src = emptyAltiumBoard();
+  src.copperCount = 5;
+  src.stack.copper = [1, 5, 39, 2, 32].map(altiumIndex =>
+    ({ altiumIndex, isPlane: altiumIndex === 39 } as AltiumStackCu));
+  const props = new Map(Object.entries({
+    X: "10mil", Y: "20mil", STARTLAYER: "TOP", ENDLAYER: "BOTTOM",
+    DIAMETER: "30mil", HOLESIZE: "10mil",
+    REMOVEDPADS: "SerializeLayerHash.Version=2,ClassName=CustomLayerHash,16777217=1,16777221=1,16842751=1,16842753=1,",
+  }));
+  commitAsciiVia(props, [], src.vias);
+  const edit = new BoardEdit(buildEmptyHqpcbx(5));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const g = saved.rows("pad_geometry");
+  // 删除 Top、Mid4 和 Bottom。负片层和重新排序的 Mid1 仍在。
+  assert.deepEqual(g.filter(x => x.pad_use_type === "1").map(x => Number(x.layer_id)), [2, 3]);
+  assert.equal(g.filter(x => x.pad_use_type === "2").length, 2);
+  assert.equal(saved.rows("drill_geometry").length, 1);
+  assert.equal(saved.rows("padstack_def").some(x => x.padstack_name.includes("_um")), false);
+});
+
+test("coincident through pad and via retain both source stacks after reload", () => {
+  const src = emptyAltiumBoard();
+  const shared = { X:"20mil", Y:"50mil", HOLESIZE:"10mil", LAYER:"MULTILAYER" };
+  assert.ok(commitAsciiPad(new Map(Object.entries({ ...shared, NAME:"P", SHAPE:"ROUND",
+    XSIZE:"25mil", YSIZE:"25mil", PLATED:"TRUE" })), [], src.pads, { maxMidIdx:0, hasBottom:false }));
+  assert.ok(commitAsciiVia(new Map(Object.entries({ ...shared, DIAMETER:"30mil" })), [], src.vias));
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 两个独立对象的铜径相差 5 mil，不能以相同的孔径和位置抹去其中一个。
+  assert.equal(saved.rows("via").length, 1);
+  const stack = saved.rows("via")[0]!.padstackdef_id;
+  const nodes = saved.rows("object_node");
+  const stackFor = (id: string) => nodes.find(n => n.id === nodes.find(n => n.object_id === id)?.parent_node_id)?.object_id;
+  assert.ok(saved.rows("pad_geometry").some(r => stackFor(r.id!) === stack && +r.diameter_mm === 762000));
+  assert.ok(saved.rows("pad_geometry").some(r => stackFor(r.id!) !== stack &&
+    (+r.diameter_mm === 635000 || +r.width_mm === 635000)));
+});
+
+test("single-side tenting never reopens an aperture closed by manual expansion", () => {
+  const src = board();
+  src.rules.push({name:"mask", kind:"SOLDERMASKEXPANSION", style:"", scope1:"All", scope2:"All",
+    priority:1, enabled:true, scopeAll:true, gapMm:0.1, widthMm:0, minWidthMm:0, maxWidthMm:0, drillMm:0});
+  for (const tentTop of [false, true]) {
+    for (const solderExpMm of [-1, -0.25, 0]) {
+      src.vias.push({xMm: 1 + src.vias.length, yMm: 2, drillMm: 0.2, sizeMm: 0.5, netName:"",
+        tentTop, tentBot:!tentTop, solderExpMm, solderFromRule:false});
+    }
+  }
+  // 顶面关闭时仍应接受独立底面指定的有效开窗。
+  src.vias.push({xMm:8, yMm:2, drillMm:0.2, sizeMm:0.5, netName:"",
+    tentTop:true, tentBot:false, solderExpMm:-1, solderExpBotMm:0.05, solderFromRule:false});
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  writeVias({src, edit, board:edit, copper:4, nets:buildNetMaps(src), stats:emptyStats(),
+    compNodeByIndex:new Map(), compIdByIndex:new Map(), fontIdByKey:new Map()}, src);
+  const saved = new BoardEdit(edit.serialize());
+  const widths = (layer: string) => saved.rows("pad_geometry").filter(r => r.layer_scope === layer)
+    .map(r => Number(r.width_mm)).sort((a,b) => a-b);
+  assert.deepEqual(widths("Solder_Top"), [500000]);
+  assert.deepEqual(widths("Solder_Bottom"), [500000,600000]);
+});
+
+test("a land on a negative physical layer supplies its own local aperture without clearance", () => {
+  const src = board();
+  src.copperCount = 4;
+  for (const [i, layer] of ["PLANE1", "PLANE10", "TOP"].entries()) {
+    const row = new Map(Object.entries({LAYER:layer, NAME:String(i), X:i * 200 + "mil", Y:"0mil",
+      SHAPE:"RECTANGLE", XSIZE:"120mil", YSIZE:"80mil", HOLESIZE:"0mil", CPC:"20mil", ROTATION:"90"}));
+    assert.ok(commitAsciiPad(row, [], src.pads, {maxMidIdx:0, hasBottom:false}));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 层序与 PLANE 编号相反，普通信号层不产生反焊盘。
+  const windows = saved.rows("pad_geometry").filter(r => Number(r.pad_use_type) === 3);
+  assert.deepEqual(windows.map(r => r.layer_scope).sort(), ["Inner_1","Inner_2"]);
+  for (const row of windows) {
+    assert.equal(row.shape_class, "rect");
+    assert.deepEqual([Number(row.width_mm), Number(row.height_mm)], [3048000,2032000]);
   }
 });

@@ -1,0 +1,87 @@
+import { emptyText } from "./asciiText.js";
+import { altiumLayerFromName } from "./primScan.js";
+import type { AltiumBoard, AltiumLine } from "./types.js";
+import { type PropMap } from "./util.js";
+
+/** 轴向、自动居中、内箭头的线性标注。源数据不满足该定义时不构造替代线段。 */
+export function appendCopperDimension(board: AltiumBoard, row: PropMap): boolean {
+  const val = (key: string) => row.get(key)?.trim() ?? "";
+  const layer = altiumLayerFromName(val("DIMENSIONLAYER") || val("LAYER"));
+  // MultiLayer 在每一个实际信号层生成完整标注，跳过负片和未启用的层号。
+  const overlay = layer === 33 || layer === 34;
+  const targets = overlay ? [{ altiumIndex: layer }] : board.stack.copper.filter(c => !c.isPlane && (layer === 74 || c.altiumIndex === layer));
+  if (!targets.length ||
+      val("DIMENSIONKIND") !== "1" || val("REFERENCES_COUNT") !== "2" ||
+      val("TEXTPOSITION") !== "Auto" || val("ARROWPOSITION") !== "Inside" ||
+      val("TEXTDIMENSIONUNIT") !== "Millimeters" || !["10", "10mil"].includes(val("TEXTFORMAT")) ||
+      !/^\d$/.test(val("TEXTPRECISION")) || val("TEXT1MIRROR") !== "FALSE") return false;
+  const angle = Number(val("TEXT1ANGLE"));
+  const vertical = angle === 90;
+  if (!val("ANGLE") || !val("TEXT1ANGLE") || !(angle === 0 || vertical) ||
+      !Number.isFinite(Number(val("ANGLE"))) || (Number(val("ANGLE")) - angle) % 180 !== 0) return false;
+  const ttf = val("USETTFONTS") === "TRUE";
+  if (!ttf && val("FONT") !== "DEFAULT") return false;
+  // u 是沿标注的坐标，v 是垂直标注的坐标。只量取两参考点在标注轴上的投影。
+  const u = vertical ? "Y" : "X", v = vertical ? "X" : "Y";
+  const mm = (k: string) => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:mil|mm)$/i.test(val(k)) ?
+    Number.parseFloat(val(k)) * (/mil$/i.test(val(k)) ? 0.0254 : 1) : NaN;
+  const axis = mm(v + "1"), arrow = mm("ARROWSIZE"), width = mm("ARROWLINEWIDTH");
+  const extension = mm("EXTENSIONOFFSET"), extWidth = mm("EXTENSIONLINEWIDTH");
+  const gap = mm("TEXTGAP"), pen = mm("TEXTLINEWIDTH"), height = mm("TEXTHEIGHT");
+  const tx = mm("TEXT1X"), ty = mm("TEXT1Y"), pickup = mm("EXTENSIONPICKGAP");
+  if (![axis, tx, ty, arrow, width, extension, extWidth, gap, pen, height, pickup].every(Number.isFinite) ||
+      Math.min(width, extWidth, arrow, height) <= 0 || Math.min(extension, gap, pickup, pen) < 0) return false;
+  const refs: { u: number; v: number; inset: number }[] = [];
+  for (const prefix of ["REFERENCE0", "REFERENCE1"]) {
+    const a = mm(prefix + "POINT" + u), b = mm(prefix + "POINT" + v);
+    const owner = val(prefix + "OBJECTSTRING");
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b === axis) return false;
+    let inset = pickup;
+    // 自由坐标没有图元边界。焊盘锚点额外扣除顶层焊盘及其显式阻焊外扩。
+    if (owner === "NoObject") inset = 0;
+    else if (owner === "Pad") {
+      const id = val(prefix + "PRIM");
+      const pad = /^\d+$/.test(id) && board.pads[Number(id)];
+      if (!pad || (layer !== 1 && layer !== 33) || pad.angleDeg !== 0 || val(prefix + "ANCHOR") !== "1") return false;
+      inset += (vertical ? pad.sizeTopXMm : pad.sizeTopYMm) / 2 + Math.max(0, pad.solderExpMm);
+    } else if (overlay && (owner === "Track" || owner === "Arc")) {
+      // 参考点在图元中心线上，延伸线从线边缘再退拾取间隙。
+      const width = board.dimensionWidths?.get(owner.toLowerCase() + val(prefix + "PRIM"));
+      if (!width || width <= 0) return false;
+      inset += width / 2;
+    } else if (owner !== "Poly" && owner !== "BoardOutline" && !(overlay && owner === "PolyRegion")) return false;
+    if (inset >= Math.abs(axis - b)) return false;
+    refs.push({u: a, v: b, inset});
+  }
+  refs.sort((a,b) => a.u - b.u);
+  const left = refs[0]!.u, right = refs[1]!.u, baseline = vertical ? ty : tx;
+  // 自动居中的文本起点确定两侧留白。笔画字体的落笔点还包括笔宽。
+  const margin = gap + (ttf ? 0 : pen);
+  const limits = [baseline - margin, left + right - baseline - margin];
+  if (!(left + arrow < limits[0]! && limits[0]! < limits[1]! && limits[1]! < right - arrow)) return false;
+  const lines: AltiumLine[] = [];
+  const draw = (a: number, b: number, c: number, d: number, widthMm: number) =>
+    lines.push({ x1Mm: vertical ? b : a, y1Mm: vertical ? a : b, x2Mm: vertical ? d : c,
+      y2Mm: vertical ? c : d, widthMm, altiumLayer: layer, keepout: false });
+  for (const [i, ref] of refs.entries()) {
+    const dir = Math.sign(axis - ref.v), tip = ref.u + (i ? -arrow : arrow);
+    draw(ref.u, ref.v + dir * ref.inset, ref.u, axis + dir * extension, extWidth);
+    draw(ref.u, axis, limits[i]!, axis, width);
+    // 内箭头两翼在尺寸线两侧对称，轴向长度为 ARROWSIZE。
+    for (const side of [-1, 1]) draw(ref.u, axis, tip, axis + side * arrow / 3, width);
+  }
+  const label = emptyText();
+  const unit = val("TEXTFORMAT") === "10mil" ? "mm" : "";
+  label.text = val("TEXTPREFIX") + (right - left).toFixed(Number(val("TEXTPRECISION"))) + unit + val("TEXTSUFFIX");
+  label.altiumLayer = layer;
+  label.xMm = tx; label.yMm = ty; label.angleDeg = angle; label.heightMm = height;
+  label.fmt.fontType = ttf ? 1 : 0; label.fmt.strokeWidthMm = pen;
+  label.fmt.bold = val("BOLD") === "TRUE"; label.fmt.italic = val("ITALIC") === "TRUE";
+  if (ttf) label.fontFamily = val("FONTNAME");
+  // 两条引线、两组箭头和文字共用同一批目标层，不生成跨层引用。
+  for (const { altiumIndex: altiumLayer } of targets) {
+    for (const line of lines) board.lines.push({ ...line, altiumLayer });
+    board.texts.push({ ...label, fmt: { ...label.fmt }, altiumLayer });
+  }
+  return true;
+}

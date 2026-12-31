@@ -1,10 +1,11 @@
 /** Dimensions6 (mirrors AltiumDimScan.cpp). */
 
-import type { AltiumDim } from "./types.js";
+import { appendCopperDimension } from "./copperDimension.js";
+import type { AltiumBoard, AltiumDim } from "./types.js";
 import { altiumLayerFromName } from "./primScan.js";
 import { parseLenMm, parseProps, rd32 } from "./util.js";
 
-export function parseAltiumDims(data: Buffer, dims: AltiumDim[], notes: string[] | null): void {
+export function parseAltiumDims(data: Buffer, dims: AltiumDim[], notes: string[] | null, board?: AltiumBoard): void {
   if (!data.length) return;
   let pos = 0;
   let skipped = 0;
@@ -37,6 +38,8 @@ export function parseAltiumDims(data: Buffer, dims: AltiumDim[], notes: string[]
     if (altiumLayer <= 0) altiumLayer = altiumLayerFromName(props.get("LAYER_V7") ?? "");
     if (altiumLayer <= 0) altiumLayer = 72;
 
+    // 铜片标注投影到实体线和普通文字，不能再同时写一条参考点连线。
+    if (board && appendCopperDimension(board, props)) continue;
     const dim: AltiumDim = {
       kind,
       altiumLayer,

@@ -375,3 +375,51 @@ test("同心孔的邻孔外包重叠时按真实圆弧判定，保留相交的�
     assert.equal(p!.sourceHoles![0]![0]!.radiusMm,2);
   }
 });
+
+/** 两段反向直径上的同向半圆，首点不带入边。 */
+function halves(r:number,clockwise=false) {
+  const edge=(y:number)=>({...point(0,y),isArc:true,clockwise,radiusMm:r});
+  return [point(0,r),edge(-r),edge(r)];
+}
+
+test("同网独立圆环覆盖同心开窗时保留中心孔及原 BASE，材料顺序不影响结果",()=>{
+  for (const reverse of [false,true]) {
+    const hole=disk(2), board=fixture(hole);
+    const [owner,other]=board.pours;
+    // 外环和内孔方向可以相反，但同一个环内的两条弧必须同向。
+    other!.pts=halves(3,true);
+    other!.holes=[halves(1)];
+    if (reverse) board.pours.reverse();
+    normalizeCoveredAllegroVoids(board);
+    // 小孔保留两段原生半圆；编辑本岛时不应改变另一岛的内孔。
+    assert.deepEqual(owner!.holes,[halves(1)]);
+    assert.deepEqual(owner!.sourceHoles,[hole]);
+    assert.notEqual(owner!.holes[0],other!.holes[0]);
+    assert.equal(board.pours.length,2);
+  }
+});
+
+test("偏心、断弧、反向折返、额外开窗及不同物理归属不能证明圆环覆盖",()=>{
+  const cases:((b:AllegroBoard)=>void)[]=[
+    b=>{b.pours[1]!.netName="VCC";},
+    b=>{b.pours[1]!.layerIndex=1;},
+    b=>{b.plotNegByLayer[0]=true;},
+    b=>{b.pours[1]!.sourceKey=1;},
+    b=>{b.pours[1]!.pts=halves(1.5);},
+    b=>{b.pours[1]!.pts[1]!.clockwise=true;},
+    // 即便在正式存储单位只偏离 1 nm，也不把弦端点吸附到直径上。
+    b=>{b.pours[1]!.pts[1]!.xMm=0.000001;},
+    b=>{b.pours[1]!.pts[2]!.yMm-=0.000001;},
+    b=>{b.pours[1]!.holes.push(disk(0.1,1.4));},
+    b=>{b.pours[1]!.holes[0]![1]!.widthMm=0.1;},
+    b=>{for (const p of b.pours[1]!.holes[0]!) { p.xMm+=0.000001; p.cxMm+=0.000001; }},
+  ];
+  for (const edit of cases) {
+    const hole=disk(2), b=fixture(hole);
+    b.pours[1]!.pts=halves(3);
+    b.pours[1]!.holes=[halves(1)];
+    edit(b);
+    normalizeCoveredAllegroVoids(b);
+    assert.deepEqual(b.pours[0]!.holes,[hole]);
+  }
+});

@@ -50,3 +50,30 @@ test("链外、环、断链、歧义键及无效名称不能发布带状态的�
     assert.ok(!board.nets.some((n) => n.key === 1002));
   }
 });
+
+function netPayload(change?: (write: (at: number, ...words: number[]) => void) => void) {
+  const data = Buffer.alloc(1024);
+  const write = (at: number, ...words: number[]) =>
+    words.forEach((value, i) => data.writeUInt32LE(value, at + i * 4));
+  write(0x64, 1000, 1001);
+  // +20..+32 的四个字恰好也满足 BRANCH 头部扫描条件。
+  write(128, 0x1b, 1001, 1000, 701, 0, 4, 2001, 0, 1002);
+  write(512, 4, 2001, 1001, 1001, 3001);
+  change?.(write);
+  return new NativeIndex(data, new Map([[701, "CLK"]]), 128);
+}
+
+test("NET 内部的 4 与首分支键不遮蔽真实 BRANCH，普通头与状态头同样验证", () => {
+  for (const tag of [0x1b, 0x21b]) {
+    const index = netPayload(write => write(128, tag));
+    assert.equal(index.find(4, 2001), 512);
+    assert.equal(index.netName(2001), "CLK");
+  }
+});
+
+test("NET 断链、环、外部重键、无分支或父键不符均不能解除歧义", () => {
+  for (const values of [[136, 999], [136, 1001], [704, 4, 2001, 1001, 1001], [512, 0], [524, 1002]]) {
+    const index = netPayload(write => write(values[0]!, ...values.slice(1)));
+    assert.equal(index.find(4, 2001), -1);
+  }
+});

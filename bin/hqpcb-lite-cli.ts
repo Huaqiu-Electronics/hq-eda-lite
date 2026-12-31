@@ -5,6 +5,8 @@
  * 两种写法均支持：
  *   hqpcb-lite-cli altium-html --in Board.PcbDoc --out preview.html --overwrite
  *   hqpcb-lite-cli altium-html Board.PcbDoc preview.html -f
+ *   hqpcb-lite-cli gerber-html ./Gerbers preview.html --theme dark
+ *   hqpcb-lite-cli gerber-html --in Board.gerbers.zip --out preview.html --json
  *
  * npm 传参请加 `--`，否则 `--in` 会被 npm 吃掉；此时可用位置参数：
  *   npm run cli -- altium-html --in Board.PcbDoc --out 1.html --overwrite
@@ -12,6 +14,7 @@
  */
 import {
   convertAltiumToHtml,
+  convertGerberToHtml,
   convertAltiumToHqpcbx,
   convertHqpcbxToGerber,
   convertHqpcbxToHtml,
@@ -40,6 +43,7 @@ function usage(exit = 1): never {
       "  kicad-png      KiCad .kicad_pcb → PNG（经 .hqpcbx）\n" +
       "  kicad-gerber   KiCad .kicad_pcb → Gerber ZIP（经 .hqpcbx）\n" +
       "  hqpcbx-html    已有 .hqpcbx → HTML（不生成）\n" +
+      "  gerber-html    Gerber 文件（含同目录图层）、目录或 ZIP → 单文件 HTML\n" +
       "  hqpcbx-png     已有 .hqpcbx → PNG（不生成）\n" +
       "  hqpcb-kicad    .hqpcb / .hqpcbx → .kicad_pcb\n" +
       "  hqpcbx-gerber  已有 .hqpcbx → Gerber ZIP（不生成）\n" +
@@ -425,6 +429,21 @@ async function main() {
 
   // 只把已校验的重铺输入传给 KiCad 命令，其他格式沿用各自的转换入口。
   const refillZones = kicadRefillOptions(cmd, flags);
+
+  // 制造文件没有工程中间态，结果按已加载和跳过的图层报告。
+  if (cmd === "gerber-html") {
+    const { inn, out } = requireInOut(cmd, flags);
+    // 只传查看器参数，避免将中间工程路径、插件或项目保存选项传给光绘解析器。
+    const { lang, theme, title, overwrite } = htmlOpts(flags);
+    const result = await convertGerberToHtml({ input: inn, out, lang, theme, title, overwrite });
+    // 自动化调用从 skipped 读取未绘制的文件；交互调用在标准错误逐项提示。
+    if (flags.json) process.stdout.write(JSON.stringify({ ok: true, ...result }) + "\n");
+    else {
+      for (const skipped of result.skipped) process.stderr.write("skipped " + skipped + "\n");
+      process.stderr.write(`ok html=${result.output} layers=${result.layerCount} bytes=${result.bytes}\n`);
+    }
+    return;
+  }
 
   if (cmd === "altium-hqpcbx") {
     const { inn, out } = requireInOut(cmd, flags);

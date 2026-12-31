@@ -5,6 +5,7 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { isGerberInput } from "../gerber/files";
 
 /**
  * 含 package.json 的包根（lite/），用于定位宿主仓；与 dist 运行根分离。
@@ -211,9 +212,17 @@ function validateBoardPath(abs) {
   if (base === "." || base === "..") throw new Error("invalid path");
 }
 
-/** 文档类型：PCB 板或原理图。 */
-function docKindOf(abs: string): "pcb" | "sch" {
-  return path.extname(abs).toLowerCase() === ".hqsch" ? "sch" : "pcb";
+/** 会话和启动入口可打开只读制造文件；工程写入 API 仍使用 validateBoardPath。 */
+function validateDocumentPath(abs: string) {
+  if (!path.isAbsolute(abs) || abs.includes("\0")) throw Error("invalid document path");
+  if (docKindOf(abs) !== "gerber") validateBoardPath(abs);
+}
+
+/** Gerber 目录按同级图层识别，已有工程路径不需要额外访问文件系统。 */
+function docKindOf(abs: string): "pcb" | "sch" | "gerber" {
+  if (/\.hqsch$/i.test(abs)) return "sch";
+  if (/\.hqpcbx?$/i.test(abs)) return "pcb";
+  return isGerberInput(abs) ? "gerber" : "pcb";
 }
 
 /**
@@ -301,6 +310,7 @@ export {
   resolveExtractBin,
   resolveSchviewDir,
   validateBoardPath,
+  validateDocumentPath,
   validateFootprintPath,
   validateOutputPath,
   defaultPortFile,

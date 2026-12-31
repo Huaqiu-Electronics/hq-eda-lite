@@ -1,6 +1,8 @@
 import test from "node:test";
+import { V5_LAYER_TYPE } from "../src/board/v5Layers";
 import assert from "node:assert/strict";
 import { createGerbvPadState } from "../src/export/gerbvPadState";
+import { renderGerbvVias } from "../src/export/gerbvVias";
 import { createGerbvPadFlash } from "../src/export/gerbvPadFlash";
 
 test("DYNAMIC via requires an incident segment node or actual same-net island copper", () => {
@@ -55,4 +57,57 @@ test("Allegro angled oval uses the CCW world angle on either major axis", () => 
     assert.equal(args[5], -args[3]!);
     assert.equal(args[6], -args[4]!);
   }
+});
+
+test("静态 YES 不用附近走线补回空普通槽，有盘内层和孔跨端点照常闪", () => {
+  const rows: Record<string, object[]> = {
+    // 四层通孔的第一个内层无普通槽，第二个内层持有普通槽。
+    via: [{ id:"v", net_id:"7", padstackdef_id:"p", layer_from_id:"0", layer_to_id:"3" }],
+    object_node: [{id:"p0",object_id:"p"}, ...[0,2,3].map(i=>({
+      id:"g"+i, object_id:"s"+i, parent_node_id:"p0",
+    }))],
+    pad_geometry: [0,2,3].map(i=>({
+      id:"s"+i, pad_use_type:"1", layer_id:String(i), diameter_mm:"600000",
+    })),
+  };
+  const flashed: number[] = [], drilled: number[] = [];
+  const context = {
+    proj:{rows:(table:string)=>rows[table]??[]}, pins:{holes:new Map(),holePlated:new Map()},
+    exportProfile:{vendor:"allegro"}, copperOrder:["0","1","2","3"],
+    planeLayerIds:new Set(), altiumNegPlaneIds:new Set(), planeNegLayerIds:new Set(),
+    viaSuppressLayerIds:new Set([1,2]), dynamicSuppressLayerIds:new Set(), outerCopper:new Set(["0","3"]),
+    netIdPresent:()=>true, viaSuppressConnected:()=>true, skipViaInPourHole:()=>false,
+    // 空层不应调用距离检查。其余三层和钻孔必须分别绘制。
+    layerHasTraceAt:()=>assert.fail("已移除的普通槽不能再次按外径推断连接"),
+    ensure:(lid:number)=>({addFlashCircle:()=>flashed.push(lid)}),
+    drillForSpan:()=>({addFlashCircle:()=>drilled.push(1)}), tBench:0,
+  } as unknown as Parameters<typeof renderGerbvVias>[0];
+  renderGerbvVias(context);
+  assert.deepEqual(flashed,[0,2,3]);
+  assert.equal(drilled.length,1);
+
+  // 过孔中心在原点，直径 600000 nm。矩形下边距中心多 1 nm，三个正片均不闪。
+  const frame=(y:number)=>{
+    rows.area_figure=[{id:"a",layer_id:String(V5_LAYER_TYPE.PlotOutline),usage_raw:"ALLEGRO_PHOTOPLOT_OUTLINE"}];
+    rows.area_figure_contour=[{id:"c",area_figure_id:"a",contour_type:"1"}];
+    const points=[[-1,y],[1,y],[1,500000],[-1,500000]];
+    rows.area_figure_segment=points.map(([x1,y1],i)=>({
+      contour_id:"c",segment_type:"1",seq_no:String(i),x1:String(x1),y1:String(y1),
+      x2:String(points[(i+1)%4]![0]),y2:String(points[(i+1)%4]![1]),
+    }));
+    flashed.length=0;
+    renderGerbvVias(context);
+  };
+  frame(300001);
+  assert.deepEqual(flashed,[]);
+  frame(300000);
+  assert.deepEqual(flashed,[0,2,3]);
+  frame(299999);
+  assert.deepEqual(flashed,[0,2,3]);
+  // 断开的制造框不能参与选择，所有情况下钻孔都保留。
+  frame(300001);
+  rows.area_figure_segment!.pop();
+  renderGerbvVias(context);
+  assert.deepEqual(flashed,[0,2,3]);
+  assert.equal(drilled.length,6);
 });

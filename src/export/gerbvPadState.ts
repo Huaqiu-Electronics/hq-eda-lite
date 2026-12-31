@@ -1,5 +1,6 @@
 import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import { cellInt, cellNum } from "../../orm";
+import { altiumTraceArc } from "./gerbvTraces";
 import { buildTraceParentLookup } from "../board/copperClearance";
 import { conductorLayers, normalizeCopperLayerId } from "../board/layerSpan";
 import { viaAntipadDiametersByLayer, viaThermalDiametersByLayer } from "../board/objectViews";
@@ -485,7 +486,9 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     if (context.midCopper && (context.viaSuppressLayerIds.has(Number(layer)) ||
         context.pinSuppressLayerIds.has(Number(layer)))) {
       const route = segFromRow(row, "x1_mm","y1_mm","x2_mm","y2_mm","cx_mm","cy_mm","radius_mm");
-      context.midCopper.addRoute(Number(layer),net,resolveTraceArcCenter(route),cellNum(row,"width_mm"));
+      // 接触测试与出片使用相同的弧中点定义，120 度弧的中点不能误读成圆心。
+      const edge = context.fromAltiumVendor && route.st === 2 ? altiumTraceArc(route) : resolveTraceArcCenter(route);
+      context.midCopper.addRoute(Number(layer),net,edge,cellNum(row,"width_mm"));
     }
     list.push(segment);
     if (context.dynamicSuppressLayerIds.has(Number(layer)) && netIdPresent(net) && net !== "-1") {

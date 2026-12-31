@@ -3,7 +3,7 @@ import { altiumLayerFromName, altiumMinPolygonArea, altiumNeckWidthMm, altiumPou
 import { asciiBool, asciiLenAu, asciiLenMm, asciiLenMmFlash, asciiNetName, noteCopperLayer } from "./asciiFields.js";
 import { auToMmRaw, type PropMap } from "./util.js";
 import { bindRegionAngles } from "./types.js";
-import type { AltiumPad, AltiumPoly, AltiumPt, AltiumRegion } from "./types.js";
+import type { AltiumPad, AltiumPoly, AltiumPt, AltiumRegion, AltiumSheet } from "./types.js";
 import { polygonGrid } from "./polygonGrid.js";
 
 export function commitAsciiPolygon(
@@ -56,14 +56,24 @@ export function commitAsciiPolygon(
   return true;
 }
 
-/** 避让岛主环：`MVXn`/`MVYn` 为二进制同款 AU（/10000→mil）。 */
-function fillPtsFromMvxProps(props: PropMap, pts: AltiumPt[]): void {
-  for (let i = 0; i < 65536; i++) {
-    const xKey = `MVX${i}`;
-    if (!props.has(xKey)) break;
+/** 按本条记录的声明读取，旧记录无计数时由连续键终止。缺失坐标不能补为零。 */
+function regionCount(props: PropMap, key: string): number {
+  const raw = props.get(key)?.trim();
+  if (raw == null) return props.size;
+  return /^\+?[0-9]+$/.test(raw) ? Math.min(Number(raw), props.size) : 0;
+}
+
+/** 岛主环 MV 和内环 HnV 均使用整数 AU，按同一序号配对 X 和 Y。 */
+function regionRing(props: PropMap, prefix: string, countKey: string): AltiumPt[] {
+  const count = regionCount(props, countKey);
+  const pts: AltiumPt[] = [];
+  for (let i = 0; i < count; i++) {
+    const x = props.get(`${prefix}X${i}`);
+    const y = props.get(`${prefix}Y${i}`);
+    if (x == null || y == null) break;
     pts.push({
-      xMm: auToMmRaw(Number.parseFloat((props.get(xKey) ?? "").trim() || "0")),
-      yMm: auToMmRaw(Number.parseFloat((props.get(`MVY${i}`) ?? "").trim() || "0")),
+      xMm: auToMmRaw(Number.parseFloat(x)),
+      yMm: auToMmRaw(Number.parseFloat(y)),
       isArc: false,
       cxMm: 0,
       cyMm: 0,
@@ -71,30 +81,15 @@ function fillPtsFromMvxProps(props: PropMap, pts: AltiumPt[]): void {
       clockwise: false,
     });
   }
+  return pts;
 }
 
-/** 避让岛孔：`HnVXm`/`HnVYm`（AU）。 */
+/** H 编号仅在本岛有效，不能跨岛续接。 */
 function fillHolesFromHnVxProps(props: PropMap, holes: AltiumPt[][]): void {
-  for (let h = 0; h < 4096; h++) {
-    const x0 = `H${h}VX0`;
-    if (!props.has(x0)) break;
-    // 每个 H 编号归属于当前岛，不能将不同岛的孔收进全板列表。
-    const hole: AltiumPt[] = [];
-    for (let i = 0; i < 65536; i++) {
-      const xKey = `H${h}VX${i}`;
-      if (!props.has(xKey)) break;
-      hole.push({
-        xMm: auToMmRaw(Number.parseFloat((props.get(xKey) ?? "").trim() || "0")),
-        yMm: auToMmRaw(
-          Number.parseFloat((props.get(`H${h}VY${i}`) ?? "").trim() || "0"),
-        ),
-        isArc: false,
-        cxMm: 0,
-        cyMm: 0,
-        radiusMm: 0,
-        clockwise: false,
-      });
-    }
+  const count = regionCount(props, "HOLECOUNT");
+  for (let h = 0; h < count; h++) {
+    if (!props.has(`H${h}VX0`) && !props.has(`HOLE${h}VERTEXCOUNT`)) break;
+    const hole = regionRing(props, `H${h}V`, `HOLE${h}VERTEXCOUNT`);
     if (hole.length >= 3) holes.push(hole);
   }
 }
@@ -106,7 +101,7 @@ function fillHolesFromHnVxProps(props: PropMap, holes: AltiumPt[][]): void {
 function indexedShapePoints(props: PropMap): AltiumPt[] | undefined {
   if (!asciiBool(props.get("ISSHAPEBASED") ?? "")) return;
   const n = Number(props.get("MAINCONTOURVERTEXCOUNT"));
-  if (!Number.isInteger(n) || n < 3 || n > props.size) return;
+  if (!Number.isInteger(n) || n < 2 || n > props.size) return;
   const mm = (key: string) => auToMmRaw(asciiLenAu(props.get(key) ?? ""));
   const pts: AltiumPt[] = [];
   for (let i = 0; i < n; ++i) {
@@ -128,6 +123,15 @@ function indexedShapePoints(props: PropMap): AltiumPt[] | undefined {
     const arrival = pts[(i + 1) % n]!;
     Object.assign(arrival, {isArc: true, clockwise, cxMm, cyMm, radiusMm});
     bindRegionAngles(arrival, sa, ea);
+  }
+  // 两个顶点也能以弧和弦或两条弧封闭。将末段的到达点显式放在尾部，
+  // 保留该点绑定的圆心和起止角，起点本身没有入边。
+  if (n === 2) {
+    const a = pts[0]!, b = pts[1]!;
+    if ((!a.isArc && !b.isArc) || (a.xMm === b.xMm && a.yMm === b.yMm)) return;
+    pts.push(a);
+    pts[0] = { xMm: a.xMm, yMm: a.yMm, isArc: false,
+      cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false };
   }
   // 直线与弧共用相同的原点换算，返回前不量化绝对坐标。
   return pts;
@@ -162,12 +166,15 @@ export function commitAsciiRegion(
   // 独立实铜与阻焊共用主环和弧索引。原始 AU 留到扣除图纸原点后再量化。
   const copperRegion = altiumLayer >= 1 && altiumLayer <= 32 && polyIndex < 0 &&
     [0, 1].includes(Number(props.get("KIND") ?? 0));
-  const pts = ((boardCutout || (!keepout && (mask || copperRegion))) && indexedShapePoints(props)) || [];
+  // 两点轮廓依赖索引中的弧段，普通点列无法表达回到起点的第二条弧。
+  const twoEdges = Number(props.get("MAINCONTOURVERTEXCOUNT")) === 2;
+  const indexed = twoEdges || boardCutout || (!keepout && (mask || copperRegion));
+  const pts = (indexed && indexedShapePoints(props)) || [];
   // 板内开槽与外板框使用相同的 AU 精度，圆心、半径和端点不能单独吸附。
   const regionMm = boardCutout ? asciiLenMmFlash : asciiLenMm;
   if (!pts.length) fillPtsFromVxProps(props, regionMm, pts);
   if (pts.length < 3) {
-    fillPtsFromMvxProps(props, pts);
+    for (const pt of regionRing(props, "MV", "MAINCONTOURVERTEXCOUNT")) pts.push(pt);
   }
   if (pts.length < 3) {
     for (let i = 0; props.has(`LOCATION.X${i}`) || props.has(`X${i}`); i++) {
@@ -287,4 +294,40 @@ export function boardOutlineFromProps(boardProps: PropMap): AltiumRegion | null 
     pts,
     holes: [],
   };
+}
+
+/** 板框外接矩形包含弧段实际经过的轴向极值。仅端点会把两个半圆误判为线段。 */
+export function applyOutlineSize(regions: AltiumRegion[], sheet: AltiumSheet): boolean {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  function include(x: number, y: number): void {
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  // 顺时针区间改从终点逆时针遍历，跨零点时仍取原扫角。
+  for (const region of regions) {
+    if (!region.boardOutline) continue;
+    for (const p of region.pts) {
+      include(p.xMm, p.yMm);
+      if (!p.isArc || !(p.radiusMm > 0) || !p.sweepDeg || p.entryDeg == null) continue;
+      const start = p.entryDeg + Math.min(0, p.sweepDeg);
+      const covers = (angle: number) =>
+        ((angle - start) % 360 + 360) % 360 <= Math.abs(p.sweepDeg!);
+      if (covers(0)) include(p.cxMm + p.radiusMm, p.cyMm);
+      if (covers(90)) include(p.cxMm, p.cyMm + p.radiusMm);
+      if (covers(180)) include(p.cxMm - p.radiusMm, p.cyMm);
+      if (covers(270)) include(p.cxMm, p.cyMm - p.radiusMm);
+    }
+  }
+  if (!(maxX - minX > 1e-6 && maxY - minY > 1e-6)) return false;
+  // ORIGIN 定义所有制片物件共用的坐标系，和图纸显示范围相互独立。
+  if (!sheet.originAu) {
+    sheet.xMm = minX;
+    sheet.yMm = minY;
+  }
+  sheet.widthMm = maxX - minX;
+  sheet.heightMm = maxY - minY;
+  sheet.valid = true;
+  return true;
 }

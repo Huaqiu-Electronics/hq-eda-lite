@@ -1,6 +1,7 @@
 /**
  * 离线转换流水线（无 HTTP、不启服务）：
  * Altium/KiCad → hqpcbx → HTML / PNG / Gerber
+ * Gerber 与 Excellon → 独立的交互式 HTML
  * 已有 .hqpcbx 时可用 --skip-hqpcbx / --in *.hqpcbx 跳过生成。
  */
 import fs from "node:fs";
@@ -11,6 +12,7 @@ import { convertKicadForGerber, convertKicadPcbToHqpcbx } from "../kicad/convert
 import { gerberRefill } from "../kicad/refillZones.js";
 import { emptyStats, type ImportStats } from "../kicad/types.js";
 import { packSingleHtml } from "../export/singleHtml.js";
+import { packGerberHtml } from "../gerber/html.js";
 import { exportProjectPng, type PngExportOpts } from "../export/png.js";
 import { exportGerberZip, type GerberExportOptions } from "../export/gerber.js";
 import {
@@ -52,6 +54,22 @@ export type ConvertCommonOpts = {
 };
 
 export type HtmlConvertOpts = ConvertCommonOpts & HtmlPackOpts;
+
+/**
+ * Gerber 已是出片结果，直接按物理坐标合成图层，不生成中间工程。
+ * input 接受单层路径、同级层目录或单个 ZIP，out 为目标 HTML 文件。
+ * 返回实际写入字节数、显示层数和跳过原因；没有可绘制图层时拒绝写盘。
+ */
+export async function convertGerberToHtml(opts: {
+  input: string; out: string; overwrite?: boolean; title?: string; lang?: string; theme?: string;
+}) {
+  const output = ensureExt(opts.out, ".html", "html");
+  // 预检可避免重复解析大板，发布时仍由原子写处理并发创建的同名文件。
+  assertOverwrite(output, opts.overwrite, "html");
+  const { html, ...result } = await packGerberHtml(opts.input, opts);
+  writeAtomicFile(output, html, !!opts.overwrite);
+  return { ...result, output };
+}
 
 export type PngConvertOpts = ConvertCommonOpts & PngExportOpts;
 

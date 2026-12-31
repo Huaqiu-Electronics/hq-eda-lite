@@ -9,13 +9,13 @@ import { safeRealpath } from "../board/boardEdit";
 import { closeOpenedProject } from "../../orm/openHqpcbxProject";
 import fs from "fs";
 import path from "path";
-import { docKindOf, validateBoardPath } from "../infra/paths";
+import { docKindOf, validateBoardPath, validateDocumentPath } from "../infra/paths";
 import { SseHub } from "../http/sse";
 
 export interface SessionRec {
   id: string;
   board: string;
-  kind: "pcb" | "sch";
+  kind: "pcb" | "sch" | "gerber";
   readonly: boolean;
   createdAt: string;
   sse: SseHub;
@@ -58,8 +58,10 @@ class SessionHub {
    */
   create(boardPath, opts) {
     opts = opts || {};
-    const abs = path.resolve(String(boardPath || "").trim());
-    validateBoardPath(abs);
+    const input = String(boardPath || "").trim();
+    if (!input) throw Error("missing board path");
+    const abs = path.resolve(input);
+    validateDocumentPath(abs);
     if (!fs.existsSync(abs)) {
       throw new Error("board not found: " + abs);
     }
@@ -86,7 +88,8 @@ class SessionHub {
       board: abs,
       kind,
       sch,
-      readonly: opts.readonly != null ? !!opts.readonly : this.readonlyDefault,
+      // Gerber 只提供制造数据的查看与导出，不能建立可写的工程草稿。
+      readonly: kind === "gerber" || (opts.readonly != null ? !!opts.readonly : this.readonlyDefault),
       createdAt: new Date().toISOString(),
       sse: new SseHub(),
     };
@@ -112,7 +115,7 @@ class SessionHub {
       });
     } catch (_) {}
     this.map.delete(rec.id);
-    this.releaseBoard(rec.board);
+    if (rec.kind !== "gerber") this.releaseBoard(rec.board);
     if (this.currentId === rec.id) {
       const next = this.map.keys().next();
       this.currentId = next.done ? "" : next.value;
@@ -177,7 +180,7 @@ class SessionHub {
   toPublic(rec) {
     const ro = rec.readonly ? "1" : "0";
     const kind = rec.kind || docKindOf(rec.board);
-    const viewPath = kind === "sch" ? "/schview" : "/pcbview";
+    const viewPath = { pcb: "/pcbview", sch: "/schview", gerber: "/gerberview" }[kind];
     // path= 保留给 web 查看器；session= 供 API/SSE 绑定会话。
     const viewUrl =
       this.baseUrl +

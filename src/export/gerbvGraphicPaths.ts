@@ -187,7 +187,7 @@ export function renderGraphicPaths(
       return;
     }
     const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
-    strokePoly(img, poly.xs, poly.ys, widthMm, context.fromKicad);
+    strokePoly(img, poly.xs, poly.ys, widthMm, preserveStroke || context.fromKicad);
   };
   // 以正式父子关系确定孔标，不能按邻近位置、孔径或图层文字推测工具号。
   const drillNodes = new Map<string,string>();
@@ -309,6 +309,8 @@ export function renderGraphicPaths(
     // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
     // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
     if (m.closed && !(m.width > 1e-9)) continue;
+    // BOARD_GEOMETRY 的 graphic_path 已经给出中心线及正式笔宽，圆与折线须使用同一支笔。
+    const boardStroke = m.usage === "board_geometry";
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
       if (m.usage === "allegro_drill_symbol" && plotDrill(pid,ensure(m.layer),m.layer,m.ox,m.oy,m.diam,m.width)) continue;
       if (
@@ -326,7 +328,7 @@ export function renderGraphicPaths(
           m.width,
           // KiCad 制造导入已将填充圆分入 area_figure。此处是 graphic_path
           // 的显式描边圆，G02 沿原半径走刀，圆光圈使用原笔宽。
-          exportProfile.vendor === "kicad" || m.usage.includes("altium"),
+          boardStroke || exportProfile.vendor === "kicad" || m.usage.includes("altium"),
         );
       }
       hasProfileStrokes ||= m.profileStroke;
@@ -346,9 +348,9 @@ export function renderGraphicPaths(
     ) {
       pushMaskStrokeSegs(m.layer, strokeSegList, strokeW, m.closed);
     } else {
-      // A declared placement stroke can be narrower than the generic plotter minimum.
+      // 层上已声明的板图、装配定位描边不能被通用绘图最小笔宽放大。
       strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts,
-        context.fromKicad || m.usage === "allegro_placement", allegroNeg(m.layer));
+        boardStroke || context.fromKicad || m.usage === "allegro_placement", allegroNeg(m.layer));
     }
     hasProfileStrokes ||= m.profileStroke;
   }

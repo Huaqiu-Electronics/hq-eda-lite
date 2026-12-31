@@ -117,6 +117,17 @@ test("铜片图签由完整的成员链决定，内置子类和任意已登记�
     assert.deepEqual(resolve(fixture([[...codes, 0x201]])), []);
     assert.deepEqual(resolve(fixture([[...codes, 0xfa01]])), []);
   }
+  // 已投影角标只关闭当前层的共享文字入口。含未登记子类的片仍保留原标志。
+  // 0x201 是未登记的 BOARD 子类，整片无法交给逐片投影。
+  // 以两面都启用角标为起点，同时验证另一面的状态不被改写。
+  // 直接检查投影后的标志，防止相同笔宽的重复文字被栅格并集掩盖。
+  for (const extra of [[],[0x201]]) {
+    const data=fixture([[0xfa01,...copper,...extra]]);
+    const board={comps:[],copperCount:2,plotNegByLayer:[false,true],filmOutlineByLayer:[false,false],
+      filmToolingByLayer:[true,true],units:new AllegroUnits(3,1000)};
+    silkFilm16(data,start,board,new Map(),read(data));
+    assert.deepEqual(board.filmToolingByLayer,[true,!!extra.length]);
+  }
   const toolingOnly = resolve(fixture([[0xfa01, ...copper]]));
   assert.equal(toolingOnly.length, 1);
   assert.deepEqual(toolingOnly[0]!.boardLayers, new Set([0xfa01]));

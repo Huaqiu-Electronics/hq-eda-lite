@@ -346,3 +346,29 @@ test("only an exact retraced connector to an enclosed opposite ring makes a mask
     assert.equal(splitMaskBridge([...outer,outer[0]!,...other,other[0]!], r => r), undefined);
   }
 });
+
+test("a two-edge ShapeBased contour keeps both the outgoing and closing arcs", () => {
+  for (const kinds of ["10", "01", "11", "00"]) {
+    const board = emptyAltiumBoard();
+    const props = new Map(Object.entries({
+      LAYER: "TOPPASTE", KIND: "0", ISSHAPEBASED: "TRUE", MAINCONTOURVERTEXCOUNT: "2",
+      VX0: "-40mil", VY0: "0mil", KIND0: kinds[0]!, CX0: "0mil", CY0: "0mil",
+      R0: "40mil", SA0: "180", EA0: "360",
+      VX1: "40mil", VY1: "0mil", KIND1: kinds[1]!, CX1: "0mil", CY1: "0mil",
+      R1: "40mil", SA1: "0", EA1: "180", ARCRESOLUTION: "0.5mil",
+    }));
+    const ok = commitAsciiRegion(props, [], board.regions, {maxMidIdx: 0, hasBottom: false});
+    assert.equal(ok, kinds !== "00");
+    if (!ok) continue;
+    const pts = board.regions[0]!.pts;
+    assert.deepEqual(pts.map(p => p.isArc), [false, kinds[0] === "1", kinds[1] === "1"]);
+    assert.equal(pts[0]!.xMm, pts[2]!.xMm);
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(board, edit);
+    const saved = new BoardEdit(edit.serialize());
+    // 只有弧覆盖的半面应有非零纵坐标，闭合边不能退化成两条重合直线。
+    const ys = saved.rows("area_figure_segment").map(s => Number(s.y1));
+    assert.equal(ys.some(y => y < 0), kinds[0] === "1");
+    assert.equal(ys.some(y => y > 0), kinds[1] === "1");
+  }
+});

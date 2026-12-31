@@ -5,6 +5,19 @@ import path from "node:path";
 import type { AltiumBoard, AltiumComp, AltiumText } from "./types.js";
 import { AltiumFontType, AltiumStrokeFont } from "./types.js";
 
+/** 普通正字框的边距作用于局部坐标。按九点对齐方式缩进，中心轴保持不变。 */
+export function insetTextFrame(t: AltiumText, margin: number): void {
+  if (t.fmt.fontType === AltiumFontType.Barcode || t.inverted || t.invertedRect || !(margin > 0)) return;
+  const dx = (t.textAlign === "left" ? margin : t.textAlign === "right" ? -margin : 0) * (t.mirrored ? -1 : 1);
+  const dy = t.textBaseline === "bottom" ? margin : t.textBaseline === "top" ? -margin : 0;
+  const a = t.angleDeg * Math.PI / 180;
+  t.xMm += dx * Math.cos(a) - dy * Math.sin(a);
+  t.yMm += dx * Math.sin(a) + dy * Math.cos(a);
+  // 折行和对齐共用同一个内框，外框不再参与后续出片。
+  t.boxWidthMm = Math.max(0, t.boxWidthMm - 2 * margin);
+  t.boxHeightMm = Math.max(0, t.boxHeightMm - 2 * margin);
+}
+
 /** 显式墨区左下角独立于缓存尺寸。调用方核实捕捉点和零边距。 */
 export function setFreeTextInkSize(text: AltiumText, widthMm: number, heightMm: number, grouped: boolean): boolean {
   // 镜像与旋转在局部文字排版后执行。特殊串在导入后还会展开，不沿用其旧墨区。
@@ -275,6 +288,12 @@ export function expandAltiumSpecialText(
   // Texts6 把特殊字符串存成 '.Layer_Name'（带单引号），不是以 '.' 开头。
   let raw = text.text.trim();
   if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).trim();
+  // 层名变量也能作为句中独立词出现。只替换完整标识符，保留标点和空白。
+  const layerToken = /(^|\s)\.layer_name(?=\s|$)/gi;
+  if (layerName.trim() && layerToken.test(text.text)) {
+    text.text = text.text.replace(layerToken, (_, space: string) => space + layerName.trim());
+    return;
+  }
   if (!raw.startsWith(".")) return;
 
   // 多枚特殊串（空白分隔）：金标按框宽折行，每枚一行（AD004 `.project_title` / `.revision`）。

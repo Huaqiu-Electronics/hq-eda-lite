@@ -9,7 +9,7 @@ import {
   mmToStore,
 } from "../layers.js";
 import { resolveNetName, TableId, WriteCtx } from "./context.js";
-import { boardSolderExpandMm, ruleExpandMm } from "./pads.js";
+import { boardSolderExpandMm, ownedRegionModes, ruleExpandMm } from "./pads.js";
 import { plotIslandRing } from "./copper.js";
 import { projectPlotSettings } from "../plot.js";
 import { maskContour } from "./maskContour.js";
@@ -226,6 +226,9 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
     const conductive = !fill.keepout && isAltiumCopperLayer(fill.altiumLayer, stackCu) &&
       !isAltiumPlaneStackLayer(fill.altiumLayer, stackCu);
     writeAreaRing(ctx, corners, layerId, `altium_fill_${i}`, {
+      // 器件内部无网的固定实铜从属该器件。板级实铜和有网填充仍有独立电气归属。
+      parent: conductive && !fill.netName && fill.compIndex != null && fill.compIndex >= 0
+        ? ctx.compNodeByIndex.get(fill.compIndex) : undefined,
       usageRaw: fill.keepout ? usage(fill.altiumLayer) : undefined,
       copperOwner: conductive ? { layer: layerId, net: resolveNetName(ctx.nets, fill.netName).name } : undefined,
       sourceShapeType: 1,
@@ -337,13 +340,7 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     if (region.polyIndex >= 0) continue;
     // PADINDEX 是正式所属关系。两种开窗分别取值，显式 None 不继承。
     const owner = region.padIndex == null ? undefined : src.pads[region.padIndex];
-    const sameLayer = owner?.altiumLayer === region.altiumLayer;
-    const padPaste = region.pasteMaskExpMode == null && sameLayer ? owner.pasteExpMm : undefined;
-    const bottom = region.altiumLayer === 32;
-    // 以孔边为基准的开窗由钻孔对象负责，盖油面不重复生成铜区开窗。
-    const padMask = region.solderMaskExpMode == null && sameLayer && !owner.solderFromHoleEdge &&
-      !owner.tentSolder && !(bottom && owner.tentSolderBot)
-      ? (bottom && owner.solderBotFromCuse ? owner.solderExpBotMm : owner.solderExpMm) : undefined;
+    const { mask: padMask, paste: padPaste } = ownedRegionModes(region, owner);
     const maskMode = region.solderMaskExpMode ?? (padMask == null ? 0 : 2);
     if (!maskMode && !region.pasteMaskExpMode && padPaste == null) continue;
     const regionMaskExp = maskMode === 2 ? region.solderMaskExpMm ?? padMask ?? 0 : maskExp;
@@ -398,9 +395,9 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     }
   }
 
-  // 外层铜 Track/Arc：SOLDERMASKEXPANSIONMODE=Rule/Manual → 阻焊笔宽 = 铜宽+2×板规。
-  // 正式字段；AD059 TOP Rule 走线/弧金标粗 C 笔。Mode=None 不开。
-  const maskW = (w: number) => Math.max(0, w + 2 * maskExp);
+  // Manual 直接使用各自的有符号单边值。零值不扩边，内缩耗尽笔宽时不开窗。
+  const maskW = (p: { widthMm: number; solderMaskExpMode?: number; solderMaskExpMm?: number }) =>
+    p.widthMm + 2 * (p.solderMaskExpMode === 2 ? p.solderMaskExpMm ?? 0 : maskExp);
   for (const seg of src.segs) {
     if (seg.keepout) continue;
     if ((seg.solderMaskExpMode ?? 0) === 0) continue;
@@ -409,14 +406,14 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       seg.layerIndex === 0 ? 1 : copper >= 2 && seg.layerIndex === copper - 1 ? 32 : 0;
     if (altiumCu === 0) continue;
     const side = sideLayers(altiumCu);
-    if (!side?.mask) continue;
+    if (!side?.mask || maskW(seg) <= 0) continue;
     writeLine(
       ctx,
       seg.x1Mm,
       seg.y1Mm,
       seg.x2Mm,
       seg.y2Mm,
-      maskW(seg.widthMm),
+      maskW(seg),
       side.mask,
     );
   }
@@ -426,7 +423,7 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     if (!(arc.radiusMm > 0) || !(arc.widthMm > 0)) continue;
     if (arc.altiumLayer !== 1 && arc.altiumLayer !== 32) continue;
     const side = sideLayers(arc.altiumLayer);
-    if (!side?.mask) continue;
+    if (!side?.mask || maskW(arc) <= 0) continue;
     const rad = (deg: number) => (deg * Math.PI) / 180;
     let x1 = arc.cxMm;
     let y1 = arc.cyMm;
@@ -457,7 +454,7 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       origin_y_mm: String(mmToStore(minY)),
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
-      line_width_mm: String(mmToStore(maskW(arc.widthMm))),
+      line_width_mm: String(mmToStore(maskW(arc))),
       is_closed: arc.fullCircle ? "1" : "",
     });
     const segId = ctx.board.nextId("graphic_path_segment", TableId.GraphicPathSegment);

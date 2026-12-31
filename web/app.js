@@ -46,6 +46,7 @@ async function readBodyBytes(res) {
     const stream = new Blob([buf]).stream().pipeThrough(ds);
     return new Uint8Array(await new Response(stream).arrayBuffer());
 }
+/** 同时接收当前的矢量标注与早期只有原文的场景。 */
 function parseNdjson(text) {
     const out = emptyScene();
     for (const line of text.split("\n")) {
@@ -108,6 +109,7 @@ function layerColor(layerId) {
     return "#b4b4b4";
 }
 function resize() {
+    // 设备缩放仅在此处应用，后续相机和鼠标坐标使用 CSS 像素。
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
@@ -121,6 +123,7 @@ function resize() {
         paint();
 }
 function fit() {
+    // 服务端边界已包含字形末端和笔宽，不能只根据文字锚点计算适应比例。
     const b = scene.bounds || { min_x: 0, min_y: 0, max_x: 1, max_y: 1 };
     const bw = Math.max(1e-3, b.max_x - b.min_x);
     const bh = Math.max(1e-3, b.max_y - b.min_y);
@@ -135,11 +138,42 @@ function fit() {
     camera.y = h / 2 + ((b.min_y + b.max_y) / 2) * camera.scale;
     paint();
 }
+// 屏幕向下为正，单点投影须与矢量路径的矩阵变换一致。
 function worldToScreen(x, y) {
     return {
         x: camera.x + x * camera.scale,
         y: camera.y - y * camera.scale,
     };
+}
+const textPaths = new WeakMap();
+function labelPaths(t) {
+    const hit = textPaths.get(t);
+    if (hit)
+        return hit;
+    const strokes = new Map();
+    const a = t.vector?.lines || [];
+    // 每组五个数依次是起点、终点与直径，相同笔宽合并为一次描边。
+    for (let i = 0; i < a.length; i += 5) {
+        const width = a[i + 4];
+        const p = strokes.get(width) || new Path2D();
+        p.moveTo(a[i], a[i + 1]);
+        p.lineTo(a[i + 2], a[i + 3]);
+        strokes.set(width, p);
+    }
+    // 每个实心岛独立使用奇偶填充，字腔透明，重叠的实心岛保留。
+    const faces = (t.vector?.faces || []).map(face => {
+        const p = new Path2D();
+        for (const ring of face) {
+            p.moveTo(...ring[0]);
+            for (let i = 1; i < ring.length; i++)
+                p.lineTo(...ring[i]);
+            p.closePath();
+        }
+        return p;
+    });
+    const paths = { strokes, faces };
+    textPaths.set(t, paths);
+    return paths;
 }
 function paint() {
     const w = canvas.clientWidth;
@@ -156,10 +190,18 @@ function paint() {
             const p = worldToScreen(pts[i][0], pts[i][1]);
             ctx.lineTo(p.x, p.y);
         }
+        // 缓存轮廓包含字腔，往返切线连接的内环按奇偶规则留空。
+        if (o.kind === "area" && pts.length >= 3) {
+            ctx.closePath();
+            ctx.fillStyle = layerColor(o.layer_id);
+            ctx.fill("evenodd");
+            continue;
+        }
         ctx.strokeStyle = layerColor(o.layer_id);
         ctx.lineWidth = o.kind === "board" ? 2 : 1;
         ctx.stroke();
     }
+    // 不同层可以有相同的区域编号，合并内孔时保留图层维度。
     const copperRegions = new Map();
     for (const c of scene.coppers || []) {
         const key = c.region_id == null ? c : `${c.layer_id}:${c.region_id}`;
@@ -231,8 +273,28 @@ function paint() {
     ctx.fillStyle = "#e7eef7";
     ctx.font = Math.max(10, 1.2 * camera.scale) + "px IBM Plex Sans, sans-serif";
     for (const t of scene.texts || []) {
-        if (!t.text)
+        // KiCad 缓存已经由图形层承载，不能再叠画系统字形。
+        if (!t.text || t.renderCache)
             continue;
+        if (t.vector) {
+            const paths = labelPaths(t);
+            // 只对矢量路径应用世界变换，随后恢复像素坐标供旧场景使用。
+            ctx.save();
+            ctx.translate(camera.x, camera.y);
+            ctx.scale(camera.scale, -camera.scale);
+            ctx.fillStyle = ctx.strokeStyle = layerColor(t.layer_id);
+            // 圆形光圈扫出的端点为半圆，笔宽随板图一同缩放。
+            ctx.lineCap = "round";
+            for (const [width, path] of paths.strokes) {
+                ctx.lineWidth = width;
+                ctx.stroke(path);
+            }
+            for (const face of paths.faces)
+                ctx.fill(face, "evenodd");
+            ctx.restore();
+            continue;
+        }
+        // 旧场景和无法解析的本机字体仍按原有方式显示文字。
         const c = worldToScreen(t.x, t.y);
         ctx.fillText(String(t.text), c.x, c.y);
     }
@@ -252,6 +314,7 @@ async function loadScene() {
     const bytes = await readBodyBytes(res);
     const text = new TextDecoder("utf-8").decode(bytes);
     scene = parseNdjson(text);
+    // 后续按索引下发的补丁必须对应这次请求的完整场景版本。
     scene.syncRevision = res.headers.get("X-PCB-Revision") ?? undefined;
     updateHud();
     fit();
@@ -268,6 +331,7 @@ function updateHud() {
         "pads " + (st.pads || scene.pads.length),
         "outlines " + (st.outlines || scene.outlines.length),
         "layers " + (scene.layers || []).length,
+        ...(st.fontFallbacks ? ["font fallbacks " + st.fontFallbacks] : []),
     ].join("\n"));
 }
 let requestReload = loadScene;
@@ -301,6 +365,7 @@ function bindInput() {
         const rect = canvas.getBoundingClientRect();
         const mx = ev.clientX - rect.left;
         const my = ev.clientY - rect.top;
+        // 保留指针下方的板坐标，避免检查小字时焦点随缩放漂移。
         const beforeX = (mx - camera.x) / camera.scale;
         const beforeY = (camera.y - my) / camera.scale;
         const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -320,6 +385,7 @@ function bindInput() {
     };
 }
 function bindSse() {
+    // 保留当前相机位置，便于在同一放大倍率下核对文字更新。
     requestReload = connectSceneEvents(sessionId, () => scene, next => {
         scene = next;
         updateHud();

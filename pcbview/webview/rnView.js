@@ -14,7 +14,7 @@ import { zLookup, layerInSchema, knownLayerIds } from './layerZ.js'
 import {
   copperTipAnchor, trackTipAnchor, TIP_MIN_SCREEN_PX,
 } from './rnTipRules.js'
-import { canvasTextAlign, canvasTextBaseline, textVisibleByView } from './textAlign.js'
+import { canvasTextAlign, canvasTextBaseline, drawLabelVector, textVisibleByView } from './textAlign.js'
 
 /** CPU bake：缩放相对漂移超过该比例才重烤（CPU 路径仍偏敏感） */
 const ZOOM_REBAKE = 0.12
@@ -1163,12 +1163,17 @@ export function createRnView() {
     if (!skipText && (opts.showText || opts.showRefDes) && scene.texts) {
       for (let ti = 0; ti < scene.texts.length; ti++) {
         const t = scene.texts[ti]
-        if (!textVisibleByView(t, opts)) continue
+        if (t.renderCache || !textVisibleByView(t, opts)) continue
         if (!layerOn(opts, t.layer_id)) continue
-        if (!hits(t.x, t.y, t.x, t.y, doc)) continue
+        if (!hits(...(t.vector?.bounds || [t.x, t.y, t.x, t.y]), doc)) continue
         const sizeMm = t.size > 0 ? t.size : 1.2
         const fontPx = sizeMm * ppm
         if (fontPx < lodMin) continue
+        const color = isSelKey(selKeys, `text:${ti}`) ? selHex(opts) : (layerColor(opts, t.layer_id) || '#cfd8e3')
+        if (t.vector) {
+          drawLabelVector(ctx, t.vector, doc.minX, doc.maxY, ppm, color)
+          continue
+        }
         const [sx, sy] = worldToBake(t.x, t.y, doc, ppm)
         ctx.save()
         ctx.translate(sx, sy)
@@ -1178,7 +1183,7 @@ export function createRnView() {
         if (t.mirrored) ctx.scale(-1, 1)
         ctx.textAlign = canvasTextAlign(t.align)
         ctx.textBaseline = canvasTextBaseline(t.baseline)
-        ctx.fillStyle = isSelKey(selKeys, `text:${ti}`) ? selHex(opts) : (layerColor(opts, t.layer_id) || '#cfd8e3')
+        ctx.fillStyle = color
         ctx.font = `${Math.max(1, fontPx)}px Arial, "IBM Plex Sans", sans-serif`
         ctx.fillText(t.text || '', 0, 0)
         ctx.restore()

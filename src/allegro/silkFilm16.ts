@@ -154,7 +154,7 @@ export function chain(data: Buffer, table: Index, root: number, first: number, n
 }
 
 /** Native16 artwork uses a film list, a per-film layer list and separate placed symbol chains. */
-export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard, "comps" | "units" | "copperCount" | "plotNegByLayer" | "filmOutlineByLayer"> & Partial<Pick<AllegroBoard, "boardSubNames" | "drawingSubNames" | "manufacturingSubNames" | "packageSubNames">>,
+export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard, "comps" | "units" | "copperCount" | "plotNegByLayer" | "filmOutlineByLayer"> & Partial<Pick<AllegroBoard, "boardSubNames" | "drawingSubNames" | "manufacturingSubNames" | "packageSubNames" | "filmToolingByLayer">>,
                            widths: Map<string, number>, copper: readonly (CopperFilm | undefined)[] = []) {
   const placed = new Set(board.comps.map(c => c.key).filter(Boolean));
   // 坐标或对象数组内也可能存在 0x2D 和相同实例键，必须同时指向已验证的 COMP。
@@ -216,6 +216,8 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
     })) continue;
     processFilms.set("etch/"+copperLayer,{ use:"etch", onBottom:false, copperLayer,
       process:true, boardLayers:new Set(formats), widthMm:board.units.rawToMm(film.width) });
+    // TOOLING_CORNERS 已由本层完整成员链读取。通用工具角标路径不能再用字块缺省宽度叠印。
+    if (formats.includes(0xfa01) && board.filmToolingByLayer) board.filmToolingByLayer[copperLayer]=false;
   }
   const etchWidths = new Map<number,number>();
   for (const film of chain(data, films, u32(data,0xac), u32(data,0xb0))) {
@@ -313,9 +315,11 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   if (selected.size || board.filmOutlineByLayer.some(Boolean)) {
     const allShapes = readFilmShapes16(data, start, board.units);
     // 板级形状存在时，机械扫描只收板级 LINE。实例 FD01 线另按铜片声明展开。
-    if (allShapes.length) for (const [copperLayer,raw] of etchWidths) {
-      if (!board.filmOutlineByLayer[copperLayer] || raw < 0) continue;
-      outlineFilms.push({use:"etch",onBottom:false,copperLayer,widthMm:board.units.rawToMm(raw)});
+    // 复合视图也能含同一层的 ETCH、PIN、VIA。只投影已选定的铜片及其本片笔宽，
+    // 不能把另一张视图片计为同层重键，或把视图片的板框带入未声明 OUTLINE 的铜片。
+    if (allShapes.length) for (const [copperLayer,film] of copper.entries()) {
+      if (!board.filmOutlineByLayer[copperLayer] || !film?.outline || film.width < 0) continue;
+      outlineFilms.push({use:"etch",onBottom:false,copperLayer,widthMm:board.units.rawToMm(film.width)});
     }
     const shapes = allShapes.filter(p => p.layerIndex === kSubDesignOut);
     for (const {use, onBottom, layerIndex, raw, codes} of selected.values()) {

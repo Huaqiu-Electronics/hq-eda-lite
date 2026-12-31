@@ -1,8 +1,11 @@
+import { applyOutlineSize } from "./asciiRegion.js";
 import { projectPlotSettings } from "./plot.js";
 /**
  * ASCII `|RECORD=` `.PcbDoc` 扫描（对齐 V5 AltiumAsciiScan.cpp + Meta）。
  */
 
+import { importStackRegions } from "./stackRegions.js";
+import { appendCopperDimension } from "./copperDimension.js";
 import { ProjectShelf } from "./projectShelf.js";
 import { collectComponentClass } from "./classScan.js";
 import { emptyText, fillAsciiText, loadAsciiFallbackFonts } from "./asciiText.js";
@@ -51,7 +54,7 @@ import {
   type AltiumNetClass,
   type AltiumRule,
 } from "./types.js";
-import { alignAltiumPadCenters, altiumOriginQuant, type PropMap } from "./util.js";
+import { alignAltiumFillCenters, alignAltiumPadCenters, altiumOriginQuant, type PropMap } from "./util.js";
 
 function inferAsciiCopper(boardProps: PropMap): number {
   let signal = 0;
@@ -156,8 +159,11 @@ function reconcileAsciiSheet(board: AltiumBoard, boardProps: PropMap): void {
   // 显式图纸完整覆盖内容时直接保留原图纸。
   if (board.sheet.valid && showSheet && sheetCoversContent) return;
   const kMarginMm = 2;
-  board.sheet.xMm = box.minX - kMarginMm;
-  board.sheet.yMm = box.minY - kMarginMm;
+  // 无外框时只补显示范围，显式 ORIGIN 包括 (0, 0) 必须保留。
+  if (!board.sheet.originAu) {
+    board.sheet.xMm = box.minX - kMarginMm;
+    board.sheet.yMm = box.minY - kMarginMm;
+  }
   board.sheet.widthMm = box.maxX - box.minX + 2 * kMarginMm;
   board.sheet.heightMm = box.maxY - box.minY + 2 * kMarginMm;
   board.sheet.valid = true;
@@ -310,6 +316,8 @@ function commitRecord(
   ctx: {
     board: AltiumBoard;
     boardProps: PropMap;
+    dimensions: PropMap[];
+    stackRegions: PropMap[];
     shelf: ProjectShelf;
     compsByIndex: AltiumComp[];
     netNames: string[];
@@ -425,7 +433,12 @@ function commitRecord(
     return;
   }
   // 区域可携带焊盘引用，不能只按层号分配归属。
+  if (t === "embedded" && props.get("OBJECTID") === "13" && props.has("DIMENSIONLAYER")) {
+    ctx.dimensions.push(props);
+    return;
+  }
   if (t === "region") {
+    if (props.get("OBJECTKIND") === "BoardRegion") ctx.stackRegions.push(props);
     if (
       commitAsciiRegion(
         props,
@@ -495,6 +508,8 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   };
 
   const ctx = {
+    dimensions: [] as PropMap[],
+    stackRegions: [] as PropMap[],
     shelf: new ProjectShelf(),
     board,
     boardProps,
@@ -511,6 +526,9 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   // 先切分记录，再对需要的字段进行字符解码。
   const mark = "|RECORD=";
   // Region / ComponentBody 等行常以裸 `RECORD=` 起头（无前导 `|`）；归一后再扫。
+  if (raw.includes("DIMENSIONLAYER=TOPOVERLAY") || raw.includes("DIMENSIONLAYER=BOTTOMOVERLAY")) {
+    board.dimensionWidths = new Map();
+  }
   const latin = raw
     .toString("latin1")
     .replace(/(^|[\r\n])RECORD=/g, "$1|RECORD=");
@@ -537,6 +555,11 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
     pos = nextRec >= 0 ? nextRec : latin.length;
     if (!asciiWantType(type)) continue;
     const props = parseAsciiProps(body);
+    // 只按显式保存序号关联标注，不能按输出图元的排列顺序查找。
+    if (board.dimensionWidths && /^(track|arc)$/i.test(type) && /^\d+$/.test(props.get("INDEXFORSAVE") ?? "")) {
+      const key = type.toLowerCase() + props.get("INDEXFORSAVE");
+      board.dimensionWidths.set(key, asciiLenMm(props.get("WIDTH") ?? ""));
+    }
     // RECORD 类型本身不在 body 中；保留原始大小写无关
     commitRecord(type, props, ctx);
   }
@@ -591,6 +614,10 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   const outline = boardOutlineFromProps(boardProps);
   if (outline) board.regions.push(outline);
 
+  importStackRegions(board, boardProps, ctx.stackRegions);
+  // 焊盘锚点及物理层序在读取全部记录后才可引用。
+  for (const row of ctx.dimensions) appendCopperDimension(board, row);
+  delete board.dimensionWidths;
   // 挂到铺铜的 KIND=0 Region 为避让后铜岛。
   {
     let attached = 0;
@@ -621,48 +648,13 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
     }
   }
 
-  // 板框尺寸：优先 cutout；原点保留 ORIGIN。
-  {
-    let haveCut = false;
-    let minX = 0;
-    let minY = 0;
-    let maxX = 0;
-    let maxY = 0;
-    // 只有切割轮廓计入板框范围，外部标注不能扩大板框。
-    for (const region of board.regions) {
-      if (!region.boardOutline || region.pts.length < 3) continue;
-      for (const pt of region.pts) {
-        if (!haveCut) {
-          minX = maxX = pt.xMm;
-          minY = maxY = pt.yMm;
-          haveCut = true;
-        } else {
-          minX = Math.min(minX, pt.xMm);
-          minY = Math.min(minY, pt.yMm);
-          maxX = Math.max(maxX, pt.xMm);
-          maxY = Math.max(maxY, pt.yMm);
-        }
-      }
-    }
-    if (haveCut && maxX - minX > 1e-6 && maxY - minY > 1e-6) {
-      // 尺寸可以来自板框，但不能覆盖已声明的绘图原点。
-      const keepOrigin =
-        boardProps.has("ORIGINX") && boardProps.has("ORIGINY");
-      if (!keepOrigin) {
-        board.sheet.xMm = minX;
-        board.sheet.yMm = minY;
-      }
-      board.sheet.widthMm = maxX - minX;
-      board.sheet.heightMm = maxY - minY;
-      board.sheet.valid = true;
-      board.notes.push(
-        keepOrigin
-          ? "板框：尺寸用 Board VX/Region；原点用 ORIGIN（Gerber）。"
-          : "板框：已用 Board VX/Region 切割轮廓校正 SHEET。",
-      );
-    } else {
-      reconcileAsciiSheet(board, boardProps);
-    }
+  // 圆弧和直线共同决定外框，不让内容包围盒参与已有原点的量化。
+  if (applyOutlineSize(board.regions, board.sheet)) {
+    board.notes.push(board.sheet.originAu
+      ? "板框：尺寸取切割轮廓，原点保留 ORIGIN。"
+      : "板框：已用切割轮廓校正 SHEET。");
+  } else {
+    reconcileAsciiSheet(board, boardProps);
   }
 
   // 完成图纸定位后，焊盘和过孔才共享最终的工程平移量。
@@ -674,6 +666,8 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
     alignAltiumPadCenters(board.pads, designOrigin);
     // 过孔各层共用同一中心，铜盘、孔与开窗同步定位。
     alignAltiumPadCenters(board.vias, designOrigin);
+    // 矩形在完成设计原点定位后再作为独立闪点投影。
+    alignAltiumFillCenters(board.fills, designOrigin);
   }
 
   const version = boardProps.get("VERSION") ?? "";

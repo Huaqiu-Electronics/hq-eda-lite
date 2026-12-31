@@ -1,0 +1,17 @@
+G04 This is an RS-274x file exported by *
+G04 @huaqiu/js-gerbv (pure JS) *
+G04 --End of header info--*
+%MOMM*%
+%FSLAX36Y36*%
+%IPPOS*%
+%INhqpcb-lite*%
+G04 --Define apertures--*
+%ADD10C,0.100000*%
+G04 --Start main section--*
+G54D10*
+G01X000000000Y000000000D02*
+G01X060000000Y000000000D01*
+G01X060000000Y-040000000D01*
+G01X000000000Y-040000000D01*
+G01X000000000Y000000000D01*
+M02*

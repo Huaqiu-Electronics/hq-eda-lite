@@ -594,13 +594,12 @@ function collectEtchTexts(
   fonts: Map<number, FontBlock>,
   copperCount: number,
   filmWidths: ReadonlyMap<string,number>,
-  boardSubToCopper?: Map<number, number>,
   defKeys?: ReadonlySet<number>,
   outlineLayers:readonly number[]=[],
 ): AllegroText[] {
   const layout = layoutOf(magic);
-  // 两个来源的正文键分别索引。板级同名子类不能覆盖 ETCH 记录。
-  const etchStrings = new Map<number, number>(), boardStrings = new Map<number, number>();
+  // 普通 ETCH 与显式 OUTLINE 分开解析。其他 BOARD 子类的出片归属由制片成员链决定。
+  const etchStrings = new Map<number, number>();
   const flagged = new Map<number,number>();
   for (let i = 0; i + kSGraphicSize <= data.length; i++) {
     if (data[i] === kTypeSGraphic && magic===0x140400 && !(i%4) &&
@@ -610,31 +609,27 @@ function collectEtchTexts(
       continue;
     }
     if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
-    const cls = data[i + 2];
-    if (cls !== kClassEtchText && !(boardSubToCopper?.size && cls === kClassBoard)) continue;
-    const records = cls === kClassEtchText ? etchStrings : boardStrings;
+    if (data[i + 2] !== kClassEtchText) continue;
     const key = u32(data, i + 4);
-    if (key && !records.has(key)) records.set(key, i);
+    if (key && !etchStrings.has(key)) etchStrings.set(key, i);
   }
   const out: AllegroText[] = [], boardLabels: AllegroText[] = [];
   const selected=filmTextLinks172(data,flagged);
-  if (!etchStrings.size && !boardStrings.size && !selected.size) return out;
+  if (!etchStrings.size && !selected.size) return out;
   // 16.x 的定义模板可以含有完整的 ETCH 字串对，唯有板头主链能证明板级归属。
   const native = (magic >>> 16) === 0x13 ? boardTextWraps(data,magic,true) : undefined;
   const seen = new Set<string>();
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
     if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
     const isEtch = data[i + 2] === kClassEtchText;
-    // 16.x 的 BOARD 字由胶片链单独解析，此处只映射其它布局。
-    const boardCopper = data[i + 2] === kClassBoard ? boardSubToCopper?.get(data[i + 3]!) : undefined;
     const outline=selected.has(i) && u32(data,i)===0xfd010030;
-    if (!isEtch && !outline && boardCopper === undefined) continue;
+    if (!isEtch && !outline) continue;
     // 17.x 包装 +12 为父键。定义侧模板文字不进入板级铜片。
     if (defKeys?.has(u32(data, i + 12))) continue;
-    const targets=outline ? outlineLayers : [isEtch ? data[i + 3]! : boardCopper!];
+    const targets=outline ? outlineLayers : [data[i + 3]!];
     // 状态位只影响正文归属。字形、字距、旋转和笔宽由原 FontDef 路径解释。
     const sgAt = isEtch && native ? native.get(i) :
-      selected.get(i) ?? (isEtch ? etchStrings : boardStrings).get(u32(data, i + layout.ptrOff));
+      selected.get(i) ?? etchStrings.get(u32(data, i + layout.ptrOff));
     if (sgAt === undefined) continue;
     // 前后空格占用字位，保留原文。
     const body = readSgText(data, sgAt, layout.textOff, true);
@@ -651,6 +646,9 @@ function collectEtchTexts(
       if (seen.has(dedupe)) continue;
       seen.add(dedupe);
       const metrics = refdesMetrics(data, i, fonts);
+      // 已选 FILM 明确指定零笔宽且字块本身无笔宽时，制片不落笔。缺少声明与零值分开。
+      const pen = filmWidths.get(`ETCH/${sub}`);
+      if (magic === 0x140400 && metrics.strokeFromZero && pen === 0) continue;
       (isEtch ? out : boardLabels).push({
         text: body,
         strokeGridMm: units.rawToMm(1),
@@ -660,7 +658,7 @@ function collectEtchTexts(
         charWidthMm: metrics.charWidthMm,
         advanceMm: metrics.advanceMm,
         // 铜片零宽文字保留未定义状态或使用明确的本层笔宽，不能由字高估算。
-        strokeMm: metrics.strokeFromZero ? (filmWidths.get(`ETCH/${sub}`) ?? 0) * units.unitToMm() : metrics.strokeMm,
+        strokeMm: metrics.strokeFromZero ? (pen ?? 0) * units.unitToMm() : metrics.strokeMm,
         strokeFromZero: metrics.strokeFromZero,
         align: metrics.align,
         mirror: metrics.mirror,
@@ -685,12 +683,7 @@ export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: Readonl
   const fonts = readFontBlocks(data, board.units, board.magic);
   const refs = collectRefdesTexts(filmWidths, data, board.units, board.magic, fonts);
   const tooling = collectToolingTexts(data, board.units, board.magic, fonts);
-  const boardSubToCopper = new Map<number, number>();
-  // 16.x 以 FILM 成员为准。同名既不能给未选中的层补字，也不能重复发布已选中的字。
-  if ((board.magic & kMagicMask) >= kMagic17) (board.boardSubNames ?? []).forEach((n, idx) => {
-    const ci = board.layerNames.findIndex((l) => l.toLowerCase() === n.toLowerCase());
-    if (n && ci >= 0) boardSubToCopper.set(idx, ci);
-  });
+  // BOARD 字只由各版本的制片链投影，子类名称与 ETCH 重名不产生制片关系。
   const etchTexts = collectEtchTexts(
     data,
     board.units,
@@ -698,7 +691,6 @@ export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: Readonl
     fonts,
     board.copperCount,
     filmWidths,
-    boardSubToCopper,
     (board.magic & kMagicMask) >= kMagic17 && (board.magic & kMagicMask) < kMagicLate17 ? board.fpDefKeys : undefined,
     board.magic===0x140400 ? board.filmOutlineByLayer?.flatMap((use,i)=>use ? [i] : []) : [],
   );

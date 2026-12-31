@@ -1,6 +1,5 @@
 import { openingKey, planeOpenings, writeOpenings, type PlaneOpening } from "../planeContact.js";
 import type { AltiumBoard, AltiumRule, AltiumVia } from "../types.js";
-import { remapUnusedMidToPhysical } from "../types.js";
 import { altiumCopperIndex, LayerType, mmToStore } from "../layers.js";
 import { TableId } from "./context.js";
 import { WriteCtx, resolveNetName } from "./context.js";
@@ -82,15 +81,27 @@ function viaSpanConductorIds(
 function resolveViaLayerSizesMm(
   via: AltiumVia,
   copper: number,
+  stack: AltiumBoard["stack"]["copper"],
   sizeMm: number,
   drillMm: number,
 ): number[] | undefined {
-  const raw = via.layerSizeMm;
-  if (!raw || raw.length === 0) return undefined;
+  const raw = via.layerSizeMm ?? [];
+  if (!raw.length && !via.unusedMidRemoved?.some(Boolean)) return undefined;
   const out: number[] = [];
   for (let i = 0; i < copper; i++) {
+    const layer = stack[i]?.altiumIndex ?? (i === copper - 1 && copper > 1 ? 32 : i + 1);
+    // 去盘是独立的制造属性，优先于所有槽径。负片开窗和钻孔各自写入。
+    if (layer >= 1 && layer <= 32 && via.unusedMidRemoved?.[layer - 1]) {
+      out.push(0);
+      continue;
+    }
     let v: number;
-    if (i === copper - 1 && copper > 1 && via.sizeBotMm != null) {
+    if (via.sizeSlotMode) {
+      // 与 Vias6 相同，三段式只共用信号内层。内电层没有 MIDLAYER 槽。
+      const slot = via.sizeSlotMode === 1 && layer > 1 ? 1 : layer - 1;
+      if (layer === 32) v = via.sizeBotMm ?? Number.NaN;
+      else v = layer >= 1 && layer <= 31 ? raw[slot] ?? Number.NaN : Number.NaN;
+    } else if (i === copper - 1 && copper > 1 && via.sizeBotMm != null) {
       v = via.sizeBotMm;
     } else if (i < raw.length) {
       v = raw[i]!;
@@ -110,17 +121,10 @@ function viaStackKey(
   via: AltiumVia,
   maskExp: number,
   fromHole: boolean,
-  stackCu: AltiumBoard["stack"]["copper"],
   from: number,
   to: number,
   layerSizes: number[] | undefined,
 ): string {
-  // 正式 Via REMOVEDPADS → `_um`（禁板级 `_ru1`）；位序按物理铜序（Mid 重排）。
-  const umBits = remapUnusedMidToPhysical(via.unusedMidRemoved, stackCu);
-  const um =
-    umBits && umBits.some(Boolean)
-      ? `_um${umBits.map((v) => (v ? 1 : 0)).join("")}`
-      : "";
   // 跨层写入键，避免盲埋与通孔复用同一 padstack。
   const span = `_L${from}-${to}`;
   // 按存储单位（nm）区分孔径、外径和分层焊盘，避免不同尺寸共享首个栈。
@@ -128,7 +132,7 @@ function viaStackKey(
     layerSizes && layerSizes.length > 0
       ? `_ls${layerSizes.map((d) => d.toFixed(6)).join("x")}`
       : "";
-  return `ad_via_${via.sizeMm.toFixed(6)}_d${via.drillMm.toFixed(6)}_m${maskExp.toFixed(6)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${span}${um}${ls}`;
+  return `ad_via_${via.sizeMm.toFixed(6)}_d${via.drillMm.toFixed(6)}_m${maskExp.toFixed(6)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${span}${ls}`;
 }
 
 function ensureViaPadstack(
@@ -179,6 +183,8 @@ function ensureViaPadstack(
       layerSizes && cidx >= 0 && cidx < layerSizes.length
         ? layerSizes[cidx]!
         : sizeMm;
+    // 只写实际存在的正片铜环。显式零槽径已在上游转换成孔径。
+    if (layerDia <= 0) continue;
     const dia = mmToStore(layerDia);
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     ctx.edit.table("pad_geometry").add({
@@ -244,15 +250,7 @@ function ensureViaPadstack(
 export function writeVias(ctx: WriteCtx, src: AltiumBoard, gridNm = 0): void {
   const boardFirst = LayerType.Conductor1;
   const boardLast = boardFirst + ctx.copper - 1;
-  // Pads6+Vias6 偶发同坐标同孔径双写（AD024 安装孔）：via 全层 top 径会盖掉
-  // 铺铜开窗+mid 盘，In* XOR≈5.1mm；金标仅 ComponentPad mid。
-  const thruPadKeys = new Set<string>();
-  for (const pad of src.pads) {
-    if (!pad.thruHole || !(pad.drillMm > 0.05)) continue;
-    thruPadKeys.add(
-      `${pad.xMm.toFixed(4)},${pad.yMm.toFixed(4)},${pad.drillMm.toFixed(4)}`,
-    );
-  }
+  // Pad 和 Via 为独立源对象，即使同心同孔也要按各自层栈转换。
   const boardExp = hasScopeAllEnabledRule(src.rules, "SOLDERMASKEXPANSION")
     ? boardSolderExpandMm(src) : undefined;
   for (const source of src.vias) {
@@ -275,27 +273,24 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard, gridNm = 0): void {
       : !!viaRule?.solderFromHole;
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
-    const padDupKey = `${via.xMm.toFixed(4)},${via.yMm.toFixed(4)},${via.drillMm.toFixed(4)}`;
-    if (thruPadKeys.has(padDupKey)) continue;
     const { from, to } = viaSpanConductorIds(via, ctx.copper, src.stack.copper);
     const touchesTop = from === boardFirst;
     const touchesBot = to === boardLast;
-    // SOLDERMASKFROMHOLE（AD052）：基径=孔径；否则=外径。负外扩→开窗≤0 不写（AD011 全盖油）。
-    // AD034：via 规则 −0.3429 本应盖油，但仅顶盖油（tentTop&&!tentBot）底面金标仍按板规开窗 C0.6024。
+    // 规则或手动值已在上方确定。某面盖油只关闭本面，不能让另一面重新继承板规。
     const maskBase = fromHole ? drillMm : sizeMm;
     const viaMaskDia = Math.max(0, maskBase + 2 * maskExp);
-    const boardMaskDia = boardExp == null ? 0 : Math.max(0, maskBase + 2 * boardExp);
     let maskTopDia = via.tentTop ? 0 : viaMaskDia;
     let maskBotDia = via.tentBot ? 0 : viaMaskDia;
-    if (viaMaskDia <= 1e-9 && boardMaskDia > 1e-9) {
-      if (!via.tentTop && via.tentBot) maskTopDia = boardMaskDia;
-      if (via.tentTop && !via.tentBot) maskBotDia = boardMaskDia;
+    // 底面独立外扩与顶面共享直径基准。负值可完全关闭底面，不再继承其他开窗。
+    if (via.solderExpBotMm != null && !via.tentBot) {
+      maskBotDia = Math.max(0, maskBase + 2 * via.solderExpBotMm);
     }
     if (!touchesTop) maskTopDia = 0;
     if (!touchesBot) maskBotDia = 0;
     const layerSizes = resolveViaLayerSizesMm(
       via,
       ctx.copper,
+      src.stack.copper,
       sizeMm,
       drillMm,
     );
@@ -305,11 +300,10 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard, gridNm = 0): void {
       via,
       maskExp,
       fromHole,
-      src.stack.copper,
       from,
       to,
       layerSizes,
-    );
+    ) + (via.solderExpBotMm == null ? "" : "_sb" + mmToStore(maskBotDia));
     const stackId = ensureViaPadstack(
       ctx,
       key,

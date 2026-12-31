@@ -30,6 +30,9 @@ export type GerbvTextOptions = {
   /** Allegro 负片：笔画按 LPC 清除，不画 knockout 框。 */
   clear?: boolean;
   knockoutMargin?: number;
+  /** 正式条码及子标签的局部尺寸。空条列表示只显示可读文字。 */
+  barcode?: { width: number; height: number; inner: number; fixed: boolean; code39: boolean; runs: string;
+    left: number; bottom: number; reversed: boolean };
   mirrorX?: boolean;
   /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */
   roundGlyphXKi?: boolean;

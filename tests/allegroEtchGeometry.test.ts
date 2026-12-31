@@ -4,7 +4,8 @@ import type { AllegroBoard } from "../src/allegro/types.js";
 import { etchCircle, etchRectangle, readPours } from "../src/allegro/polyScan.js";
 import { AllegroUnits } from "../src/allegro/units.js";
 import { mmToStore } from "../src/allegro/layers.js";
-import { walkSegRing, type SegNode } from "../src/allegro/scanRing.js";
+import { makeArcLayout, makeSegLayout, type BoardBox } from "../src/allegro/scanLayout.js";
+import { indexSegNodes, indexArcNodes, walkSegRing, type SegNode } from "../src/allegro/scanRing.js";
 
 test("native arc centers retain half-DBU ties on both axes", () => {
   // 1.25 个原始单位为 317.5 nm。先把比例约成浮点数会得到 317.499…。
@@ -131,4 +132,35 @@ test("单弧实铜外环独立挂孔，封装定义、断链和跨父键的单�
   assert.equal(scan([]).length,0);
   put(520,111); put(524,112);
   assert.equal(scan([]).length,0);
+});
+
+test("17.2 载荷低字节不能抢占同父同键的弧段，状态位和反向半圆仍可闭合",()=>{
+  const data=Buffer.alloc(1024), parent=81;
+  const set=(at:number,...values:number[])=>values.forEach((v,i)=>data.writeUInt32LE(v>>>0,at+4*i));
+  set(0,0x140400);
+  // 低字节像直段或圆弧，键和父键都相同，但完整类型或记录对齐不成立。
+  for (const [pos,tag] of [[80,0x46117],[192,0x800001],[289,0x15]] as const)
+    set(pos,tag,11,21,parent,0,0,0,10,20,30,40);
+  set(416,0x40000201,11,12,parent,0,0,0,10,20,30,20);
+  for(const [i,value] of [20,20,10].entries()){
+    const tmp=Buffer.alloc(8);
+    tmp.writeDoubleLE(value);
+    set(460+i*8,tmp.readUInt32LE(4),tmp.readUInt32LE(0));
+  }
+  set(544,0x215,12,parent,parent,0,0,0,30,20,10,20);
+  const box={} as BoardBox, exempt=new Set([parent]), units=new AllegroUnits(1,100);
+  const nodes=indexSegNodes(data,box,makeSegLayout(false),exempt);
+  assert.equal(nodes.has(11),false);
+  indexArcNodes(data,box,makeArcLayout(false),units,exempt,nodes);
+  const ring=walkSegRing(11,parent,nodes,units,true);
+  assert.deepEqual(ring?.xs,[10,30,10]);
+  assert.equal(ring?.arcs[1]?.clockwise,true);
+  // 位 30 单独或和状态位组合均不改变直线端点。其他高位与错误父键不放行。
+  for (const tag of [0x40000015,0x40000215,0x80000015,0x40000415]) {
+    set(544,tag);
+    const mixed=indexSegNodes(data,box,makeSegLayout(false),exempt);
+    indexArcNodes(data,box,makeArcLayout(false),units,exempt,mixed);
+    assert.deepEqual(walkSegRing(11,parent,mixed,units,true)?.xs,
+      tag===0x40000015 || tag===0x40000215 ? [10,30,10] : undefined);
+  }
 });

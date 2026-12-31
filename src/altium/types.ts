@@ -34,9 +34,11 @@ export interface AltiumSeg {
   /**
    * `SOLDERMASKEXPANSIONMODE`：0=None 1=Rule 2=Manual。
    * ASCII 直接读；二进制来自 ExtendedPrimitive `PRIMITIVEOBJECTID=Track` TYPE=Mask。
-   * Rule/Manual 时外层铜走线按 width+2×板规开阻焊窗（AD059）。
+   * 规则和手动模式分别读取板级与图元的单边外扩。
    */
   solderMaskExpMode?: number;
+  /** 手动阻焊单边外扩，毫米，零值表示原笔宽。 */
+  solderMaskExpMm?: number;
 }
 
 export interface AltiumLine {
@@ -73,7 +75,7 @@ export interface AltiumVia {
    */
   unusedMidRemoved?: boolean[];
   /**
-   * 各铜层盘径（mm），下标 = 物理铜序（0=Top…）。
+   * 各铜层盘径（mm）。已展开时按物理铜序，带 sizeSlotMode 时按 AD 层号。
    * ASCII `TOPLAYERSIZE`/`MIDLAYER{n}SIZE`/`BOTTOMLAYERSIZE`。
    * Vias6：`body[74]`=`PADMODE`（0=SIMPLE 各层 `DIAMETER`；1=TOP_MIDDLE_BOTTOM
    * 槽 0/1/31；2=FULL_STACK 槽=`altiumIndex−1`，Bottom=31）。
@@ -81,6 +83,8 @@ export interface AltiumVia {
    * 缺省（SIMPLE / 无分层字段）→ 各层均 `sizeMm`。
    */
   layerSizeMm?: number[];
+  /** 尚未按实际层叠展开的 PADMODE。1 共用中间槽，2 按逻辑层独立取槽。 */
+  sizeSlotMode?: 1 | 2;
   /** ASCII `BOTTOMLAYERSIZE`；write 时并入 `layerSizeMm[last]`。 */
   sizeBotMm?: number;
   /**
@@ -90,6 +94,8 @@ export interface AltiumVia {
    * `solderFromRule=false` 时 write 用此值（可 0）；未置 / Rule 仍走板规/`IsVia`。
    */
   solderExpMm?: number;
+  /** CUSE 为真时从 CSB 读取的底面单边外扩。零是显式值。 */
+  solderExpBotMm?: number;
   /** false = Manual（跟 `solderExpMm`）；true/缺省 = 跟规则。 */
   solderFromRule?: boolean;
   /** Vias6 body[258] / ASCII SOLDERMASKEXPANSIONFROMHOLEEDGE：手动外扩基径=孔径（AD042）。 */
@@ -115,6 +121,8 @@ export interface AltiumPad {
    */
   sizeMidXByLayer?: number[];
   sizeMidYByLayer?: number[];
+  /** 单外环内层焊盘，键为物理槽位。每条边只在所属焊盘栈中写一次。 */
+  innerContours?: Map<number, { source: number; points: AltiumPt[] }>;
   sizeBotXMm: number;
   sizeBotYMm: number;
   drillMm: number;
@@ -164,15 +172,8 @@ export interface AltiumPad {
    * 导出 `PadIsPlated` 平面规则与 drill_type=2（NonPlated）同源。
    */
   plated: boolean;
-  /**
-   * Pads6 body[1] bit 0x20：阻焊盖油（顶+底都不开窗，AD002 SJ0805）。
-   * 同层 Fill 仍画开窗；锡膏不受影响。
-   */
-  tentSolder: boolean;
-  /**
-   * Pads6 body[1] bit 0x40 / ASCII `TENTINGBOTTOM`：仅底阻焊盖油（AD008 5 盘）。
-   * 顶阻焊仍开窗。
-   */
+  /** Pads6 body[1] 的 0x20 和 0x40 分别控制顶面和底面阻焊。锡膏不受影响。 */
+  tentSolderTop: boolean;
   tentSolderBot: boolean;
   isCircle: boolean;
   /** Pads6 ROUND 且宽高不等 → 胶囊/obround（金标常 %ADD…O,%） */
@@ -274,6 +275,8 @@ export interface AltiumArc {
    * ASCII 直读；二进制 ExtendedPrimitive `PRIMITIVEOBJECTID=Arc` TYPE=Mask。
    */
   solderMaskExpMode?: number;
+  /** 手动阻焊单边外扩，毫米，零值表示原笔宽。 */
+  solderMaskExpMm?: number;
 }
 
 export interface AltiumTextFmt {
@@ -314,6 +317,8 @@ export interface AltiumText {
   mirrored: boolean;
   inverted: boolean;
   invertedRect: boolean;
+  /** 允许按可用宽度重新分行的反白段落。固定矩形内的换行符仍由字符串承载。 */
+  wrapInvertedText?: boolean;
   /** 反白自由字的独立框角。xMm/yMm 保留实际字形基线。 */
   boxOrigin?: { xMm: number; yMm: number };
   /** 无框文字在显式左下或中心锚点上的局部墨区尺寸。与字号、折行框分别存储。 */
@@ -433,6 +438,8 @@ export interface AltiumPoly {
 }
 
 export interface AltiumFill {
+  /** 轴对齐矩形的整 AU 中心，仅在定位图纸原点前使用。 */
+  centerAu?: { x: number; y: number };
   x1Mm: number;
   y1Mm: number;
   x2Mm: number;
@@ -634,6 +641,8 @@ export interface AltiumBoard {
   regions: AltiumRegion[];
   fills: AltiumFill[];
   dims: AltiumDim[];
+  /** 标注引用的原始序号在跨层展开前确定，解析完成后释放。 */
+  dimensionWidths?: Map<string, number>;
   bodies: AltiumBody[];
   models: AltiumModel[];
   embeddedFonts: AltiumEmbeddedFont[];

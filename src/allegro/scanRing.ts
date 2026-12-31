@@ -76,9 +76,13 @@ export function indexSegNodes(
   exempt: Set<number>,
 ): SegMap {
   const map: SegMap = new Map();
-  for (let i = 0; i + kSegSize <= data.length; i++) {
+  // 17.2 的直段、弧段共用父键域，只把完整的对齐记录放入候选表。
+  const native172 = data.length >= 4 && u32(data,0) === 0x140400;
+  for (let i = 0; i + kSegSize <= data.length; i += native172 ? 4 : 1) {
     const type = data[i]!;
     if (type !== kTypeSegH && type !== kTypeSegD && type !== kTypeSegV) continue;
+    // 17.2 的直段也能携带位 30。仅弧段用该位表示旋向，直段仍按后继和共享端点行走。
+    if (native172 && (u32(data,i) & ~0x40000200) !== type) continue;
     const field = i + 4;
     const key = u32(data, field);
     if (key === 0 || key > kKeyMax) continue;
@@ -120,9 +124,12 @@ export function indexArcNodes(
   exempt: Set<number>,
   map: SegMap,
 ): void {
-  for (let i = 0; i + kArcSize <= data.length; i++) {
+  const native172 = data.length >= 4 && u32(data,0) === 0x140400;
+  for (let i = 0; i + kArcSize <= data.length; i += native172 ? 4 : 1) {
     // 泪滴铜形的圆弧可带标志 2，与 17.2 TRACK 段同一口径。
     if (data[i] !== kTypeArc || (data[i + 1] !== 0 && data[i + 1] !== 2)) continue;
+    // 除方向位和对象状态位外，其余位均属于记录类型。
+    if (native172 && (u32(data,i) & ~0x40000200) !== kTypeArc) continue;
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax) continue;
     const parent = u32(data, i + 12);

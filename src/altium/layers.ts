@@ -76,6 +76,8 @@ export function isAltiumCopperLayer(
   altiumLayer: number,
   stackCopper?: readonly AltiumCuSlot[] | null,
 ): boolean {
+  // 有完整 NEXT 链时只接受实际启用的物理层，包括负片层。
+  if (stackCopper && stackCopper.length >= 2) return stackCopper.some(cu => cu.altiumIndex === altiumLayer);
   if (altiumCopperIndex(altiumLayer, 32, stackCopper) >= 0) return true;
   if (altiumLayer >= 39 && altiumLayer <= 54) return true;
   return false;
