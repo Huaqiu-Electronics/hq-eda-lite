@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BoardEdit } from "../board/boardEdit";
+import { sectionChunks } from "../board/sections";
 import { expandHatching } from "./hatching";
 import { normalizePlotText } from "./plotText";
 import { restoreLegacyZoneContacts } from "./legacyZoneContacts";
@@ -103,12 +104,23 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
   // 制造文件与 V5 共用正式铜段列。编辑工程仍使用自身的铺铜服务表。
   const edit = new BoardEdit(purpose === "gerber" ? manufacturingSections(skeleton) : skeleton);
   const stats = pushKicadToBoard(board, edit, purpose);
-  const data = edit.serialize();
+  // 超大板正式表可能超出 V8 单字符串上限，逐块写入同一临时文件。
+  const sections = edit.toSections();
 
   fs.mkdirSync(path.dirname(hqpcbxPath), { recursive: true });
   const tmp = hqpcbxPath + "." + randomUUID() + ".tmp";
   try {
-    fs.writeFileSync(tmp, data, { encoding: "utf8", flag: "wx" });
+    const fd = fs.openSync(tmp, "wx");
+    try {
+      let first = true;
+      for (const text of sectionChunks(sections)) {
+        if (!first) fs.writeFileSync(fd, sections.newline, "utf8");
+        fs.writeFileSync(fd, text, "utf8");
+        first = false;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, hqpcbxPath);
   } finally {
     try { fs.rmSync(tmp, { force: true }); } catch {}

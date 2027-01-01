@@ -86,7 +86,8 @@ test("同层连续 CLEAR 只闪一次，两个独立无孔岛只在各自时序�
     // 两个原孔独立保存在各自 BASE 和 ACTUAL 下，只有同一批次的清除指令合并。
     assert.equal(rows.copper_pour_contour!.filter(c=>c.contour_type==="2").length,4);
     assert.equal(calls.length,5);
-    assert.deepEqual(calls[late?2:4],[2,1,2,true]);
+    // 无孔岛与同网整圆 VOID 相交，两种胶片顺序都在合并后的 CLEAR 之后各画一次。
+    assert.deepEqual(calls[2],[2,1,2,true]);
   }
   const {board}=fixture();
   board.pours[1]!.holes=[voidCircle(2,1,1.001,0)];
@@ -152,4 +153,23 @@ test("非严格包含、热桥、非原生弧、负片或仅 BASE 孔均不建�
     change(board.pours[0]!,board.pours[1]!,board);
     assert.deepEqual([...resolvePourOrder(board)],[0,0]);
   }
+});
+
+test("同网无孔岛与另一铜区整圆 VOID 相交时清孔后再曝光",()=>{
+  const {board}=fixture();
+  const [outer,island]=board.pours;
+  outer!.holes=[voidCircle(2,1,1.5,0)];
+  outer!.pts=etchCircle({next:7,parent:7,fileOff:0,isArc:true,exactRadius:true,
+    sx:7000,sy:1000,ex:7000,ey:1000,centerX:2000,centerY:1000,radiusMm:5,width:0,clockwise:false},7,board.units)!;
+  island!.holes=[];
+  island!.pts=[
+    {xMm:2,yMm:1,isArc:false,cxMm:0,cyMm:0,radiusMm:0,clockwise:false,widthMm:0},
+    {xMm:4,yMm:1,isArc:false,cxMm:0,cyMm:0,radiusMm:0,clockwise:false,widthMm:0},
+    {xMm:4,yMm:3,isArc:false,cxMm:0,cyMm:0,radiusMm:0,clockwise:false,widthMm:0},
+    {xMm:2,yMm:3,isArc:false,cxMm:0,cyMm:0,radiusMm:0,clockwise:false,widthMm:0},
+    {xMm:2,yMm:1,isArc:false,cxMm:0,cyMm:0,radiusMm:0,clockwise:false,widthMm:0},
+  ];
+  assert.deepEqual([...resolvePourOrder(board)],[0,1]);
+  island!.netName="G";
+  assert.deepEqual([...resolvePourOrder(board)],[0,0]);
 });

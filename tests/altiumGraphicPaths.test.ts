@@ -179,6 +179,40 @@ test("overlay tracks and arcs quantize the aperture once in source AU", async ()
   }
 });
 
+test("Altium linear dimensions write the measure line and centered value", () => {
+  const src = emptyAltiumBoard();
+  src.dims.push({
+    kind: 1,
+    altiumLayer: 72,
+    ref0XMm: 10,
+    ref0YMm: 20,
+    ref1XMm: 40,
+    ref1YMm: 20,
+    textXMm: 25,
+    textYMm: 22,
+    heightMm: 1.524,
+    lineWidthMm: 0.254,
+    prefix: "",
+    suffix: "",
+    label: "30.00",
+  });
+  const board = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, board);
+  const path = board.rows("graphic_path").find((row) => row.usage_raw === "altium_dim");
+  assert.ok(path);
+  assert.equal(path.layer_id, "7009");
+  const seg = board.rows("graphic_path_segment").find((row) => row.graphic_path_id === path.id);
+  assert.ok(seg);
+  assert.equal(Number(seg.x1_mm), 10_000_000);
+  assert.equal(Number(seg.x2_mm), 40_000_000);
+  const label = board.rows("graphic_label").find((row) => row.text === "30.00");
+  assert.ok(label);
+  assert.equal(label.layer_id, "7009");
+  assert.equal(label.text_align, "center");
+  assert.equal(label.text_baseline, "middle");
+  assert.equal(label.origin_type, "center");
+});
+
 test("explicit zero stroke width is stored and plotted as a zero aperture", async () => {
   const { commitAsciiTrack, flushAsciiTracks } = await import("../src/altium/asciiPrim.js");
   const tracks: Parameters<typeof flushAsciiTracks>[0] = [];

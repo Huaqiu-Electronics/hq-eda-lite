@@ -1,4 +1,4 @@
-import { isLayout25, listShift } from "./layout25.js";
+import { isLayout15, isLayout25, isNative16Family, listShift } from "./layout25.js";
 /** Decode ordered copper artwork directly from the board's FILM list. */
 import { i32, u32 } from "./buf.js";
 import type { AllegroBoard } from "./types.js";
@@ -50,7 +50,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
   const choices: CopperFilm[][] = layers.map(() => []);
   const layout = u32(data,0) & 0xffffff00;
   const header = listShift(layout);
-  const offset = [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 :
+  const offset = isLayout15(layout) || [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 :
     [0x131500,0x140400].includes(layout) || isLayout25(layout) ? 24 : 0;
   if (!offset || data.length < header + 0xb4 || start < 0) return layers.map(() => undefined);
   // +0x190 是设计选项字。仅在已核实的头布局和原生 ETCH 层序下解释动态开关。
@@ -97,7 +97,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
         layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
     // 独立铜片上除本层导体和 OUTLINE 以外的成员，按胶片声明整组发布。
     // Native16 同层 ANTI ETCH 成员同样出片，极性随该铜片。
-    const skipAnti = (c: number) => (layout >>> 16) !== 0x13 && (c & 255) === 0x14 && (c >>> 8) === layer;
+    const skipAnti = (c: number) => !isNative16Family(layout) && (c & 255) === 0x14 && (c >>> 8) === layer;
     const extras = codes.filter(c => {
       const kind = c & 255;
       if (kind === 6 || kind === 12 || kind === 18) return false;
@@ -112,7 +112,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     // +45 控制其他选项，不能把 +44 整个字当作布尔值。
     const suppress=pos+48<=data.length && entries.every(m=>m<pos || m>=pos+48) && data[pos+46]===0;
     // 0x39 +56 是负片外扩量。成员占用组尾、截断和负值都不能解释为距离。
-    const margin = (layout >>> 16) === 0x13 && (u32(data,at) & 0x10000) &&
+    const margin = isNative16Family(layout) && (u32(data,at) & 0x10000) &&
       pos+60 <= data.length && entries.every(m=>m<pos || m>=pos+60) ? i32(data,pos+56) : -1;
     choices[layer]!.push({
       ...(margin >= 0 ? { rectOversize: margin } : {}),

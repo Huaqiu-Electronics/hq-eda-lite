@@ -254,6 +254,13 @@ test("free inverted TrueType retains the source baseline and its separate lower-
     assert.deepEqual([t.xMm, t.yMm, t.heightMm, t.boxOrigin!.xMm, t.boxOrigin!.yMm,
       t.boxWidthMm, t.boxHeightMm].map(au), [50001, 260002, 400003, 0, 200006, 1000004, 600005]);
   }
+  body.writeInt32LE(50001, 244);
+  body.writeInt32LE(260002, 248);
+  body.writeInt32LE(200000, 111);
+  const coincident: AltiumText[] = [];
+  parseAltiumTexts(data, new Map([[0, "g"]]), coincident, null);
+  assert.equal(coincident[0]!.boxOrigin, undefined);
+  assert.equal(Math.round(coincident[0]!.fmt.strokeWidthMm * 10000 / 0.0254), 200000);
 });
 
 test("explicit zero stroke height stays distinct from an absent ASCII height", () => {
@@ -441,6 +448,68 @@ test("free upright AD text uses natural ink at the anchor after reopening", () =
     // 粗体不能套用普通字面的度量约束，保持既有的墨区约束。
     assert.notEqual(silk(mirror, 8, 2, true), silk(mirror, 0, 2, true));
   }
+});
+
+test("a lone carriage return is stored as a line break", () => {
+  const ascii = emptyText();
+  fillAsciiText(new Map(Object.entries({
+    LAYER: "TOPOVERLAY", TEXT: "\rStatus", X: "100mil", Y: "200mil", HEIGHT: "78.7402mil",
+    FONT: "DEFAULT", USETTFONTS: "TRUE", FONTNAME: "Arial",
+  })), ascii);
+  assert.equal(ascii.text, "\nStatus");
+  const data = Buffer.alloc(257);
+  data[0] = 5;
+  data.writeUInt32LE(252, 1);
+  data[5] = 33;
+  data.writeInt32LE(1000000, 18);
+  data.writeInt32LE(2000000, 22);
+  data.writeInt32LE(400000, 26);
+  const texts: AltiumText[] = [];
+  parseAltiumTexts(data, new Map([[0, "\rStatus"]]), texts, null);
+  assert.equal(texts[0]?.text, "\nStatus");
+});
+
+test("a whitespace inverted TrueType rectangle is kept and stroke inverted labels stay positive", () => {
+  const data = Buffer.alloc(257);
+  data[0] = 5;
+  data.writeUInt32LE(252, 1);
+  const body = data.subarray(5);
+  body[0] = 33;
+  body.writeInt32LE(90400002, 13);
+  body.writeInt32LE(23020000, 17);
+  body.writeInt32LE(1574803, 21);
+  body.writeDoubleLE(90, 27);
+  body[110] = 1;
+  body[123] = 1;
+  body.writeInt32LE(4435236, 124);
+  body.writeInt32LE(893754, 128);
+  body[132] = 5;
+  body[160] = 1;
+  body[230] = 1;
+  const blank: AltiumText[] = [];
+  parseAltiumTexts(data, new Map([[0, "      "]]), blank, null);
+  assert.equal(blank.length, 1);
+  assert.equal(blank[0]!.invertedRect, true);
+  const strokeBody = Buffer.from(data);
+  strokeBody[5 + 160] = 0;
+  const stroke: AltiumText[] = [];
+  parseAltiumTexts(strokeBody, new Map([[0, "      "]]), stroke, null);
+  assert.equal(stroke.length, 0);
+  const ascii = emptyText();
+  assert.ok(fillAsciiText(new Map(Object.entries({
+    LAYER: "TOPOVERLAY", TEXT: "      ", WIDESTRING: "32,32,32,32,32,32",
+    HEIGHT: "157.4803mil", TEXTKIND: "1", USETTFONTS: "TRUE", INVERTED: "TRUE",
+    USEINVERTEDRECTANGLE: "TRUE", MULTILINE: "TRUE", INVRECTWIDTH: "443.5236mil",
+    INVRECTHEIGHT: "89.3754mil", TTFINVERTEDTEXTJUSTIFY: "5", X: "9040mil", Y: "2302mil",
+    ROTATION: "90", FONTNAME: "Consolas",
+  })), ascii).ok);
+  assert.equal(ascii.invertedRect, true);
+  const strokeAscii = emptyText();
+  assert.equal(fillAsciiText(new Map(Object.entries({
+    LAYER: "TOPOVERLAY", TEXT: "      ", HEIGHT: "40mil", TEXTKIND: "0", USETTFONTS: "FALSE",
+    INVERTED: "TRUE", USEINVERTEDRECTANGLE: "TRUE", MULTILINE: "TRUE",
+    INVRECTWIDTH: "443.5236mil", INVRECTHEIGHT: "89.3754mil",
+  })), strokeAscii).ok, false);
 });
 
 test("both readers inset a mirrored bottom-centre stroke frame along its rotated normal", () => {

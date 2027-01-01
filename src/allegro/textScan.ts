@@ -1,6 +1,7 @@
 /** Allegro 0x30/0x31 board text + REFDES labels (V5 AllegroDimText / collectRefTexts). */
 
 import { i32, u32 } from "./buf.js";
+import { isNative16Family } from "./layout25.js";
 
 function u16(data: Buffer, off: number): number {
   if (off < 0 || off + 2 > data.length) return 0;
@@ -350,10 +351,10 @@ function collectRefdesTexts(
     const sub = data[i + 3]!;
     let kind: { use: NonNullable<AllegroText["use"]>; onBottom: boolean } | null = null;
     if (cls === kClassRefdes || cls === kClassPackage) {
-      if ((magic >>> 16) === 0x13 && cls === kClassPackage &&
+      if (isNative16Family(magic) && cls === kClassPackage &&
           (sub === kSubPkgSilkT || sub === kSubPkgSilkB)) continue;
       // Native16 位号只接受放置实例的文字链，不能用正文内容猜测模板。
-      if ((magic >>> 16) === 0x13 && cls === kClassRefdes && (sub === kSubRefAssyT || sub === kSubRefAssyB)) continue;
+      if (isNative16Family(magic) && cls === kClassRefdes && (sub === kSubRefAssyT || sub === kSubRefAssyB)) continue;
       kind = refdesUse(sub);
       if (
         kind &&
@@ -366,7 +367,7 @@ function collectRefdesTexts(
     } else if (cls === kClassBoard) {
       // BOARD GEOMETRY/SILKSCREEN_*（样板 03「RX_CH1」）；FAB_NOTES 等仍走 dim 暂缓。
       // Native16 板级丝印仅由头部 0x90 链发布，不能再从负载线性搜索补入。
-      if ((magic >>> 16) === 0x13 && (sub === kSubSilkTop || sub === kSubSilkBot)) continue;
+      if (isNative16Family(magic) && (sub === kSubSilkTop || sub === kSubSilkBot)) continue;
       const bu = boardTextUse(cls, sub, magic);
       if (bu.use === "silk") kind = bu;
     }
@@ -617,7 +618,7 @@ function collectEtchTexts(
   const selected=filmTextLinks172(data,flagged);
   if (!etchStrings.size && !selected.size) return out;
   // 16.x 的定义模板可以含有完整的 ETCH 字串对，唯有板头主链能证明板级归属。
-  const native = (magic >>> 16) === 0x13 ? boardTextWraps(data,magic,true) : undefined;
+  const native = isNative16Family(magic) ? boardTextWraps(data,magic,true) : undefined;
   const seen = new Set<string>();
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
     if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;

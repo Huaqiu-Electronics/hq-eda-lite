@@ -21,23 +21,37 @@ export type PackageFig = {
   rotation: number;
 };
 
-function maxAbs(segs: PackageSeg[]): number {
-  let m = 0;
+function endpointBBox(segs: PackageSeg[]) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
   for (const s of segs) {
-    m = Math.max(m, Math.abs(s.x1), Math.abs(s.y1), Math.abs(s.x2), Math.abs(s.y2));
-    if (s.cx != null) m = Math.max(m, Math.abs(s.cx));
-    if (s.cy != null) m = Math.max(m, Math.abs(s.cy));
+    minX = Math.min(minX, s.x1, s.x2);
+    minY = Math.min(minY, s.y1, s.y2);
+    maxX = Math.max(maxX, s.x1, s.x2);
+    maxY = Math.max(maxY, s.y1, s.y2);
   }
-  return m;
+  return { minX, minY, maxX, maxY };
 }
 
-/** 局部轮廓的跨度接近面宽高，且整体靠近 0；世界坐标轮廓则贴近 origin。 */
+/**
+ * 局部坐标判定：端点包围盒落在原点附近，且 origin 不在该包围盒起点上。
+ * 大图形的局部中心可能比 0 更靠近 origin（AD0593），圆弧鼓出时也不能卡存储宽高（AD0857）。
+ */
 export function packageSegsAreLocal(fig: PackageFig, segs: PackageSeg[]): boolean {
   if (fig.figure_type !== 5 || !segs.length) return false;
-  const span = Math.max(Math.abs(fig.width), Math.abs(fig.height), 1);
-  const origin = Math.hypot(fig.ox, fig.oy);
-  const extent = maxAbs(segs);
-  return extent <= span * 1.5 + 2_000_000 && origin > extent + 1_000_000;
+  const b = endpointBBox(segs);
+  const span = Math.max(b.maxX - b.minX, b.maxY - b.minY, Math.abs(fig.width), Math.abs(fig.height), 1);
+  const slack = span + 2_000_000;
+  const nearZero =
+    b.minX >= -slack &&
+    b.minY >= -slack &&
+    b.maxX <= slack &&
+    b.maxY <= slack;
+  if (!nearZero) return false;
+  const originNearMin = Math.hypot(b.minX - fig.ox, b.minY - fig.oy) <= 2_000_000;
+  return !originNearMin;
 }
 
 function mapPoint(x: number, y: number, fig: PackageFig): { x: number; y: number } {

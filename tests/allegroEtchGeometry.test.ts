@@ -194,4 +194,11 @@ test("17.2 相同父键和段键的无效三元组不能遮住 VOID 整圆", () 
     assert.equal(hits?.[0]?.radiusMm,0.01);
     data.fill(0,336);
   }
+  // 三元组可读且半径为正，但两端点不在该圆上时，后到的真弧仍须替换它。
+  arc(112,50,1e-12);
+  arc(336,50,10);
+  const recovered=scan();
+  assert.equal(recovered?.length,1);
+  assert.equal(recovered?.[0]?.fileOff,336);
+  assert.equal(recovered?.[0]?.exactRadius,true);
 });

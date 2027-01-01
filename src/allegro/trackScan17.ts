@@ -1,4 +1,4 @@
-import { isLayout25 } from "./layout25.js";
+import { isLayout25, isNative16Family } from "./layout25.js";
 /**
  * 17.x ETCH tracks (ScanTracks.cpp): byte scan TRACK/LINE + SEGMENT chain.
  */
@@ -105,7 +105,7 @@ export function incident172(data: Buffer, owner: number, at: number,
                            headOff = 32) {
   const seen = new Set<number>();
   // 16.x 的 TRACK / CONTACT 使用旧端点布局，25.1 仅后移 CONTACT。
-  const legacy = (u32(data,0) >>> 16) === 0x13;
+  const legacy = isNative16Family(u32(data,0));
   const trackOffset = legacy ? 28 : 36;
   const contactOffset = legacy ? 24 : isLayout25(u32(data,0)) ? 32 : 28;
   if (at + headOff + 4 > data.length) return seen;

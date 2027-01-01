@@ -1,6 +1,7 @@
 import { groupKeys } from "./baseLinks16.js";
 import { chain as definitionChain } from "./silkFilm16.js";
 import { i32, u32 } from "./buf.js";
+import { isNative16Family } from "./layout25.js";
 import type { AllegroText } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
@@ -38,7 +39,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
                                   view?: import("./silkFilm16.js").OutlineFilm16,
                                   compKeys?: ReadonlyMap<number,number>): AllegroText[] {
   const instances = new Map<number, number>();
-  if (data.length < 0x94 || start < 0 || (u32(data, 0) >>> 16) !== 0x13) return [];
+  if (data.length < 0x94 || start < 0 || !isNative16Family(u32(data, 0))) return [];
   const links = new Map<number, number>(), strings = new Map<number, number>();
   const pinTexts = view && (films.has(0xf101) || films.has(0xf001));
   const pins = new Map<number,number>();

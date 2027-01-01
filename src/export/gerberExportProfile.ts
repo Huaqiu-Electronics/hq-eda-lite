@@ -405,6 +405,15 @@ export function detectGerberExportVendor(proj: ProjectTables): GerberExportVendo
     .rows("padstack_def")
     .some((r) => String(r.padstack_name || "").toLowerCase().startsWith("allegro_"));
   if (isAllegroPad) return "allegro";
+  // V5 铺铜 origin 写成 import: normalized DTO，但板框/丝印仍带 allegro_ / ALLEGRO_ 标记。
+  const isAllegroFigure = proj
+    .rows("area_figure")
+    .some((r) => String(r.figure_name || "").toLowerCase().startsWith("allegro_"));
+  if (isAllegroFigure) return "allegro";
+  const isAllegroUsage = proj
+    .rows("graphic_path")
+    .some((r) => String(r.usage_raw || "").toUpperCase().startsWith("ALLEGRO_"));
+  if (isAllegroUsage) return "allegro";
   return DEFAULT_GERBER_EXPORT_VENDOR;
 }
 

@@ -1,6 +1,6 @@
 /** Dimensions6 (mirrors AltiumDimScan.cpp). */
 
-import { appendCopperDimension } from "./copperDimension.js";
+import { appendCenterDimension, appendCopperDimension } from "./copperDimension.js";
 import type { AltiumBoard, AltiumDim } from "./types.js";
 import { altiumLayerFromName } from "./primScan.js";
 import { parseLenMm, parseProps, rd32 } from "./util.js";
@@ -24,6 +24,10 @@ export function parseAltiumDims(data: Buffer, dims: AltiumDim[], notes: string[]
       skipped++;
       continue;
     }
+    // 铜片标注投影到实体线和普通文字，不能再同时写一条参考点连线。
+    if (board && appendCopperDimension(board, props)) continue;
+    // 中心标注只有一个参考点，必须在线性标注的双端点检查之前转换。
+    if (board && appendCenterDimension(board, props)) continue;
     const kind = Number.parseInt(props.get("DIMENSIONKIND") ?? "1", 10);
     if (kind !== 1 && kind !== 9) {
       skipped++;
@@ -37,9 +41,6 @@ export function parseAltiumDims(data: Buffer, dims: AltiumDim[], notes: string[]
     let altiumLayer = altiumLayerFromName(props.get("LAYER") ?? "");
     if (altiumLayer <= 0) altiumLayer = altiumLayerFromName(props.get("LAYER_V7") ?? "");
     if (altiumLayer <= 0) altiumLayer = 72;
-
-    // 铜片标注投影到实体线和普通文字，不能再同时写一条参考点连线。
-    if (board && appendCopperDimension(board, props)) continue;
     const dim: AltiumDim = {
       kind,
       altiumLayer,

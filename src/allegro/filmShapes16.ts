@@ -1,4 +1,5 @@
 import { u32, i32 } from "./buf.js";
+import { isNative16Family } from "./layout25.js";
 import { readRing16 } from "./ring16.js";
 import { kSubOutline, kSubDesignOut } from "./scanLimits.js";
 import { emptyPt, type AllegroPoly } from "./types.js";
@@ -44,7 +45,7 @@ export function rectangle(data: Buffer, at: number, units: AllegroUnits, drawing
 
 /** 独立保留每个板级胶片轮廓。机械板框选取、负片暗底及 ACTUAL 材料均不在此生成。 */
 export function readFilmShapes16(data: Buffer, start: number, units: AllegroUnits): AllegroPoly[] {
-  if (start < 0 || u32(data, 0) >>> 16 !== 0x13) return [];
+  if (start < 0 || !isNative16Family(u32(data, 0))) return [];
   const shapes = outlines(data, start);
   const parents = new Set(shapes.filter(at => data[at] === 0x28).map(at => u32(data, at + 4)));
   const edges = new Map<number, number>();
@@ -71,7 +72,7 @@ export function readFilmShapes16(data: Buffer, start: number, units: AllegroUnit
  */
 export function placedBoardRects16(data: Buffer, units: AllegroUnits) {
   const defs = new Map<number, number>(), placed = new Map<number, number>(), rects = new Map<number, number>();
-  if (data.length < 40 || (u32(data, 0) >>> 16) !== 0x13) return [];
+  if (data.length < 40 || !isNative16Family(u32(data, 0))) return [];
   for (let i = 0; i + 40 <= data.length; i += 4) {
     const h = u32(data, i);
     if (h !== 0x2002b && h !== 0x2d && h !== 0xfd010024) continue;

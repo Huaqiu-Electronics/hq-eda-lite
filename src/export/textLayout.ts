@@ -228,7 +228,7 @@ function measureLabel(row: Row, props: Record<string, unknown> | null, clear: bo
     fontFamily: String(row.font_family || ""),
     preferStroke: !isAltiumLabel || fontTypeRaw === "stroke",
   });
-  const multiline = /\r?\n/.test(text);
+  const multiline = /\r\n|\r|\n/.test(text);
   const boxWidthMm = boxWForAlign;
   const boxHeightMm = mm(cellNum(row, "box_height_mm"));
   const hasTextBox = boxWidthMm > 0 || boxHeightMm > 0;
@@ -286,7 +286,10 @@ function measureLabel(row: Row, props: Record<string, unknown> | null, clear: bo
   }
   // 基线锚定的反白字使用独立框角。历史九点对齐文字仍围绕原来的锚点排版。
   if (isAltiumLabel && wantTtf && textOpts.invertedRect && baseline === "baseline") {
-    textOpts.boxOrigin = { x: mm(cellNum(row, "box_left_mm")), y: mm(cellNum(row, "box_bottom_mm")) };
+    const left = row.box_left_mm, bottom = row.box_bottom_mm;
+    if (left !== "" && left != null && bottom !== "" && bottom != null) {
+      textOpts.boxOrigin = { x: mm(cellNum(row, "box_left_mm")), y: mm(cellNum(row, "box_bottom_mm")) };
+    }
     if (!multiline && !cellInt(row, "is_mult_line") && strokeOrigin) textOpts.altiumStrokeOriginAu = strokeOrigin;
   }
   // 反白描边向外扩半个笔宽。零宽是显式无边距，不能用普通文字缺省笔宽。
@@ -387,7 +390,7 @@ export function createTextLayout(
 
     // 正字框的行高与内距由 .Fnt 度量确定，旧式笔画填距只适用于反白。
     if (altiumStroke && hasTextBox && multiline && cellInt(row, "is_designator") === 0 && textOpts.inverted) {
-      const nLines = text.replace(/(?:\r?\n)+$/, "").split(/\r?\n/).length;
+      const nLines = text.replace(/(?:\r\n|\r|\n)+$/, "").split(/\r\n|\r|\n/).length;
       if (boxHeightMm < 2 * nLines * heightMm - 1e-6 &&
           strokeMm >= 0.25 - 1e-6 && boxHeightMm >= 2.5 * heightMm - 1e-6) {
         textOpts.strokeBoxPad = true;

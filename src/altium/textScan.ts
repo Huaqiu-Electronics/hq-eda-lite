@@ -4,7 +4,7 @@ import { AltiumFontType, AltiumStrokeFont, type AltiumSmartUnion, type AltiumTex
 import { altiumPlotMmFromAu, auToMm, auToMmRaw, parseLenMm, parseProps, rd16, rd32, rdI32, utf16leString, type PropMap } from "./util.js";
 import {
   applyAltiumTextAnchor,
-  applyAltiumTextJustAlignOnly, applyAutoKnockout, insetTextFrame, setFreeTextInkSize,
+  applyAltiumTextJustAlignOnly, applyAutoKnockout, insetTextFrame, keepAltiumImportedText, setFreeTextInkSize,
   normalizeAltiumFontFamily,
   strokeLocalInsetDeltaMm,
 } from "./textUtil.js";
@@ -404,7 +404,8 @@ export function parseAltiumTexts(
         }
       }
     }
-    text.text = text.text.replace(/\r\n/g, "\n");
+    // 源文本的 CR、LF 和 CRLF 都是换行。单独的 CR 不能当成缺字方框。
+    text.text = text.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     // 自由文字的落笔点与字号在字形变换之前保留源 AU 精度。
     const free = !isFrame && !text.inverted && !text.invertedRect;
     const freeTtf = free && text.fmt.fontType === AltiumFontType.TrueType;
@@ -452,7 +453,11 @@ export function parseAltiumTexts(
         const raw = (offset: number) => auToMmRaw(rdI32(body, offset));
         text.xMm = raw(13);
         text.yMm = raw(17);
-        text.boxOrigin = { xMm: raw(244), yMm: raw(248) };
+        // 捕捉点与基线重合时，它不是框角。框角由基线、单边距和字形下伸量确定。
+        if (Math.abs(raw(244) - text.xMm) > 1e-9 || Math.abs(raw(248) - text.yMm) > 1e-9) {
+          text.boxOrigin = { xMm: raw(244), yMm: raw(248) };
+        }
+        if (rdI32(body, 111) >= 0) text.fmt.strokeWidthMm = auToMm(rdI32(body, 111));
         if (rdI32(body, 21) > 0) text.heightMm = raw(21);
         if (rdI32(body, 124) > 0 && rdI32(body, 128) > 0) {
           text.boxWidthMm = raw(124);
@@ -509,7 +514,7 @@ export function parseAltiumTexts(
       text.yMm = storedYMm;
     }
     applyAltiumLayerStackTableTextSwX(text, flags1, stackUnions);
-    if (text.text.trim()) texts.push(text);
+    if (keepAltiumImportedText(text)) texts.push(text);
   }
   if (bad > 0 && notes) notes.push(`Texts6 有 ${bad} 处记录跳过。`);
 }

@@ -96,3 +96,25 @@ export function appendCopperDimension(board: AltiumBoard, row: PropMap): boolean
   }
   return true;
 }
+
+/** 中心标注：以 X1/Y1 为圆心，按 HEIGHT 全长和 ANGLE 画出互相垂直的两臂。 */
+export function appendCenterDimension(board: AltiumBoard, row: PropMap): boolean {
+  const val = (key: string) => row.get(key)?.trim() ?? "";
+  if (val("DIMENSIONKIND") !== "7") return false;
+  const layer = altiumLayerFromName(val("DIMENSIONLAYER") || val("LAYER"));
+  if (layer <= 0) return false;
+  const mm = (k: string) => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:mil|mm)$/i.test(val(k)) ?
+    Number.parseFloat(val(k)) * (/mil$/i.test(val(k)) ? 0.0254 : 1) : NaN;
+  const cx = mm("X1"), cy = mm("Y1"), height = mm("HEIGHT"), width = mm("LINEWIDTH");
+  const angle = Number(val("ANGLE"));
+  if (![cx, cy, height, width, angle].every(Number.isFinite) || !(height > 0) || !(width > 0)) return false;
+  // 十字两臂共用源 HEIGHT 的一半。ANGLE 把水平臂转到源声明的方向。
+  const half = height / 2, rad = angle * Math.PI / 180;
+  const hx = half * Math.cos(rad), hy = half * Math.sin(rad);
+  const arms: AltiumLine[] = [
+    { x1Mm: cx - hx, y1Mm: cy - hy, x2Mm: cx + hx, y2Mm: cy + hy, widthMm: width, altiumLayer: layer, keepout: false },
+    { x1Mm: cx + hy, y1Mm: cy - hx, x2Mm: cx - hy, y2Mm: cy + hx, widthMm: width, altiumLayer: layer, keepout: false },
+  ];
+  board.lines.push(...arms);
+  return true;
+}

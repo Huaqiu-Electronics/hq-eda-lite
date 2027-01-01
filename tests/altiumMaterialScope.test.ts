@@ -10,7 +10,7 @@ import { parseAsciiProps } from "../src/altium/asciiPrim";
 import { bindPolygonNets, expandMultiGraphics, polygonOwner } from "../src/altium/multiLayer";
 import { excludedPlanes, importStackRegions } from "../src/altium/stackRegions";
 import { expandAltiumSpecialText } from "../src/altium/textUtil";
-import { appendCopperDimension } from "../src/altium/copperDimension";
+import { appendCenterDimension, appendCopperDimension } from "../src/altium/copperDimension";
 import { diameterPair } from "../src/export/gerbvTraces";
 import type { AltiumCfb } from "../src/altium/cfb";
 
@@ -161,6 +161,25 @@ test("linear dimensions commit both witness lines, both arrows and one label ato
   // 无法解释的单位也不能覆盖已导入的正确标注。
   assert.equal(appendCopperDimension(silk, new Map(ref).set("TEXTDIMENSIONUNIT", "unknown")), false);
   assert.equal(silk.lines.length, 8);
+  const center = board();
+  const mark = new Map(Object.entries({
+    DIMENSIONKIND:"7", DIMENSIONLAYER:"TOPOVERLAY", X1:"1052.2441mil", Y1:"944.6063mil",
+    HEIGHT:"393.7008mil", LINEWIDTH:"10mil", ANGLE:"4.50000000000000E+0001",
+  }));
+  // 缺全长或线宽时不能画出半个十字。线性标注入口也不能吞掉中心标注。
+  assert.equal(appendCenterDimension(center, new Map(mark).set("HEIGHT","")), false);
+  assert.equal(appendCopperDimension(center, mark), false);
+  assert.equal(center.lines.length, 0);
+  assert.ok(appendCenterDimension(center, mark));
+  assert.equal(center.lines.length, 2);
+  assert.ok(center.lines.every(line => line.altiumLayer === 33 && line.widthMm === 0.254));
+  const arm = 393.7008 * 0.0254 / 2;
+  const diag = arm / Math.SQRT2;
+  const cx = 1052.2441 * 0.0254, cy = 944.6063 * 0.0254;
+  assert.ok(Math.abs(center.lines[0]!.x1Mm - (cx - diag)) < 1e-9);
+  assert.ok(Math.abs(center.lines[0]!.y2Mm - (cy + diag)) < 1e-9);
+  assert.ok(Math.abs(Math.hypot(center.lines[0]!.x2Mm - center.lines[0]!.x1Mm,
+    center.lines[0]!.y2Mm - center.lines[0]!.y1Mm) - 2 * arm) < 1e-9);
   const multi = board();
   // 叠层不连续时按物理信号层复制，不能在层号的空档里生成尺寸线。
   row.set("DIMENSIONLAYER","MULTILAYER").set("REFERENCE0OBJECTSTRING","BoardOutline")

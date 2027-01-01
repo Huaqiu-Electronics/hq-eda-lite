@@ -118,6 +118,13 @@ function collectExempt(data: Buffer): Set<number> {
     const key = u32(data, i + 4);
     if (key) keys.add(key);
   }
+  // BOUNDARY SHAPE 段链 parent 是形状键，板框候选不能被放置软盒截断。
+  for (let i = 0; i + kShapeSize <= data.length; i++) {
+    if (data[i] !== kTypeShape || data[i + 2] !== kClassBoundary) continue;
+    if ((i & 3) || (data[i + 1] !== 0 && data[i + 1] !== 2)) continue;
+    const key = u32(data, i + 4);
+    if (key) keys.add(key);
+  }
   return keys;
 }
 
@@ -355,6 +362,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   const etch: PourCand[] = [];
   let official = blankOutline();
   let boardPick = blankOutline();
+  let anyPick = blankOutline();
   let rejectedOpen = 0;
 
   const overlap = (minX: number, maxX: number, minY: number, maxY: number) => {
@@ -369,12 +377,17 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   for (let i = 0; i + kShapeSize <= data.length; i++) {
     if (data[i] !== kTypeShape) continue;
     const layerClass = data[i + 2]!;
-    // 普通和带 0x02 标志的 ETCH SHAPE 均按字对齐。
-    if (layerClass === kClassEtch && ((i & 3) || (data[i + 1] !== 0 && data[i + 1] !== 2))) continue;
-    if (layerClass !== kClassEtch && layerClass !== kClassBoard) continue;
+    // 普通和带 0x02 标志的 ETCH/BOUNDARY SHAPE 均按字对齐。
+    if ((layerClass === kClassEtch || layerClass === kClassBoundary) &&
+        ((i & 3) || (data[i + 1] !== 0 && data[i + 1] !== 2))) continue;
+    const subclass = data[i + 3]!;
+    const outlineSubclass = subclass === kSubOutline || subclass === kSubDesignOut;
+    // BOUNDARY 不作铜皮，但无官方 BOARD 板框时可作为机械外框（AL0043）。
+    // AL0411 的 DESIGN_OUTLINE 落在 class 0x0e，仍是闭合板框，不能因 class 丢掉。
+    if (layerClass !== kClassEtch && layerClass !== kClassBoard && layerClass !== kClassBoundary
+        && !(layerClass === 0x0e && outlineSubclass && data[i + 1] === 0 && (i & 3) === 0)) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax) continue;
-    const subclass = data[i + 3]!;
     const first = u32(data, i + shapeFirstOff);
     // 对齐 V5 readRing：先试混合段图（byKeyArc），失败再试纯直线（byKey）。
     // 不可在 arcs 缺首段时直接 reject——板框/ETCH 真环可能只在 lines 图可闭合
@@ -436,8 +449,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     const spanX = maxX - minX;
     const spanY = maxY - minY;
     const area = spanX * spanY;
-    const officialOutline =
-      layerClass === kClassBoard && (subclass === kSubOutline || subclass === kSubDesignOut);
+    const officialOutline = layerClass === kClassBoard && outlineSubclass;
     if (officialOutline && ring.xs.length >= 3 && area > official.score) {
       official = {
         score: area,
@@ -459,6 +471,22 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     const score = overlap(minX, maxX, minY, maxY);
     if (spanOk && score > 0 && score * 4 >= placeArea && layerClass === kClassBoard && score > boardPick.score) {
       boardPick = {
+        score,
+        poly: {
+          layerIndex: subclass,
+          netName: "",
+          holes: [],
+          pts: makePolyPts(ring.xs, ring.ys, ring.arcs, units, false),
+        },
+        minX,
+        maxX,
+        minY,
+        maxY,
+      };
+    }
+    // 非 ETCH 备用板框：BOUNDARY 等闭合环在无官方/BOARD 外框时启用。
+    if (spanOk && score > 0 && score * 4 >= placeArea && score > anyPick.score) {
+      anyPick = {
         score,
         poly: {
           layerIndex: subclass,
@@ -537,7 +565,9 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     }
   }
   // 板框与实际铜形分别发布，板框范围不裁切已验证的源岛。
-  const outline = official.poly && official.poly.pts.length >= 3 ? official : boardPick;
+  const outline = official.poly && official.poly.pts.length >= 3
+    ? official
+    : (boardPick.poly && boardPick.poly.pts.length >= 3 ? boardPick : anyPick);
   const keptPolys = etch.map(cand => cand.poly);
   // Do not AABB-clip ETCH tracks to outline: V5 keeps all segs; clipping
   // dropped board-28 BOTTOM ~half of D01 vs gold (2627→1452).

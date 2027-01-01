@@ -19,7 +19,7 @@ export function readStringTable(data: Buffer): {
   if (countAt + 4 > data.length) return fail();
   const count = u32(data, countAt);
   if (
-    magic < 0x00130000 ||
+    magic < 0x00120000 ||
     magic > 0x00160100 ||
     count > Math.floor((data.length - pos) / 8)
   ) {

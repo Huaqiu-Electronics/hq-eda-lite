@@ -41,6 +41,34 @@ export function etchLayerTypeFromFlags(flags: number): "signal" | "plane" {
   return flags & 0x8000 ? "signal" : "plane";
 }
 
+/** 15.x class tables use `00 a8 NN 00` plus 32-byte inline names, not the 16.x `0x2A` key. */
+function readEtchLayerEntries15(data: Buffer): EtchLayerEntry[] {
+  const hits: EtchLayerEntry[][] = [];
+  for (let at = 0x1200; at + 4 + 2 * 36 <= data.length; at += 4) {
+    if (data[at] !== 0 || data[at + 1] !== 0xa8 || data[at + 3] !== 0) continue;
+    const count = data[at + 2]!;
+    if (count < 2 || count > 64 || at + 4 + count * 36 > data.length) continue;
+    const parsed: EtchLayerEntry[] = [];
+    const seen = new Set<string>();
+    let valid = true;
+    for (let i = 0; i < count; i++) {
+      const off = at + 4 + i * 36;
+      const name = data.subarray(off, off + 32).toString("latin1").replace(/\0[\s\S]*$/, "").trim();
+      if (!name || seen.has(name)) {
+        valid = false;
+        break;
+      }
+      seen.add(name);
+      const flags = u32(data, off + 32);
+      parsed.push({ name, flags, layerType: etchLayerTypeFromFlags(flags) });
+    }
+    if (!valid || parsed[0]?.name !== "TOP" || parsed[parsed.length - 1]?.name !== "BOTTOM") continue;
+    hits.push(parsed);
+  }
+  if (hits.length !== 1) throw new Error("ETCH 显式层列表缺失");
+  return hits[0]!;
+}
+
 /** Full ETCH table with per-layer flags; empty when magic unsupported. */
 export function readEtchLayerEntries(
   data: Buffer,
@@ -49,6 +77,7 @@ export function readEtchLayerEntries(
 ): EtchLayerEntry[] {
   if (data.length < 4) throw new Error("Allegro 头部截断");
   const magic = u32(data, 0) & 0xffffff00;
+  if (magic >= 0x00120000 && magic < 0x00130000) return readEtchLayerEntries15(data);
   // 16.0/16.2/16.3 keep 32-byte inline names; 16.5/16.6 share the 12-byte keyed layout.
   const inlineNames = magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00;
   const v166 = magic === 0x00131500 || magic === 0x00131000;

@@ -46,8 +46,12 @@ export function addSeg(map: SegMap, key: number, node: SegNode): void {
     list = [];
     map.set(key, list);
   }
-  for (const existing of list) {
-    if (existing.parent === node.parent) return;
+  for (let i = 0; i < list.length; i++) {
+    const existing = list[i]!;
+    if (existing.parent !== node.parent) continue;
+    // 同父同键先到的非精确弧不能挡住后面通过端点校验的真弧。
+    if (!existing.exactRadius && node.exactRadius) list[i] = node;
+    return;
   }
   list.push(node);
 }

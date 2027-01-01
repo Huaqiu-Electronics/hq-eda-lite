@@ -1,4 +1,4 @@
-import { isLayout25, listShift } from "./layout25.js";
+import { isLayout25, isNative16Family, listShift } from "./layout25.js";
 import type { OutlineFilm16 } from "./silkFilm16.js";
 import { i32, readArcTriple, u32 } from "./buf.js";
 import { emptyPt, type AllegroBoard, type AllegroGfx } from "./types.js";
@@ -14,7 +14,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units"> & P
   // 17.2 inserts two words before instance lists and one before LINE/edge payloads.
   const header = listShift(u32(data,0));
   const v17 = (u32(data,0) >>> 16) === 0x14 || isLayout25(u32(data,0));
-  if (v17 ? !view : (u32(data,0) >>> 16) !== 0x13) return [];
+  if (v17 ? !view : !isNative16Family(u32(data,0))) return [];
   const shift = v17 ? 4 : 0;
   if (data.length < header + 0x64) return [];
   const root = u32(data, header + 0x5c);

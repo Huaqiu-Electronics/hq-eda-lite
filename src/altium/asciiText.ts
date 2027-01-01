@@ -5,7 +5,7 @@ import path from "node:path";
 import { asciiBool, asciiLenAu, asciiLenMm } from "./asciiFields.js";
 import { altiumLayerFromName } from "./layers.js";
 import { applyAltiumTextAnchor, applyAltiumTextJustAlignOnly, applyAutoKnockout, insetTextFrame, setFreeTextInkSize, strokeLocalInsetDeltaMm,
-  normalizeAltiumFontFamily } from "./textUtil.js";
+  normalizeAltiumFontFamily, keepAltiumImportedText } from "./textUtil.js";
 import { AltiumFontType, AltiumStrokeFont, type AltiumBoard, type AltiumEmbeddedFont,
   type AltiumText } from "./types.js";
 import { altiumPlotMmFromAu, auToMmRaw, type PropMap } from "./util.js";
@@ -235,7 +235,8 @@ export function fillAsciiText(
   // 优先 WIDESTRING：TEXT 常为 UTF-8 被按 latin1 读入（AD001「Testing – Neil」→ mojibake）。
   const wideBody = fromWideCsv(props.get("WIDESTRING") ?? "");
   let body = wideBody || props.get("TEXT") || "";
-  body = body.replace(/\r\n/g, "\n");
+  // 源文本的 CR、LF 和 CRLF 都是换行。单独的 CR 不能当成缺字方框。
+  body = body.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   text.text = body;
 
   const comp = (props.get("COMPONENT") ?? "").trim();
@@ -342,13 +343,18 @@ export function fillAsciiText(
   if (!isFrame && !jcMoved && text.invertedRect && justCode === 5 &&
       text.fmt.fontType === AltiumFontType.TrueType && border?.trim() && asciiLenMm(border) >= 0) {
     applyAutoKnockout(text, asciiLenMm(border));
-  } else if (hasJc && !isFrame && text.invertedRect && justCode === 3 &&
+  } else if (!isFrame && text.invertedRect && justCode === 3 &&
       text.fmt.fontType === AltiumFontType.TrueType) {
     // 与 Texts6 保持相同的整数源精度。缺尺寸时保留按两角计算的框。
     const raw = (key: string) => auToMmRaw(lengthAu(key));
     text.xMm = raw("X");
     text.yMm = raw("Y");
-    text.boxOrigin = { xMm: raw("JUSTIFICATIONCENETERX"), yMm: raw("JUSTIFICATIONCENETERY") };
+    // 捕捉点缺省或与基线重合时，框角留给基线、边距和字形下伸量。
+    if (hasJc && (Math.abs(raw("JUSTIFICATIONCENETERX") - text.xMm) > 1e-9 ||
+        Math.abs(raw("JUSTIFICATIONCENETERY") - text.yMm) > 1e-9)) {
+      text.boxOrigin = { xMm: raw("JUSTIFICATIONCENETERX"), yMm: raw("JUSTIFICATIONCENETERY") };
+    }
+    if (border?.trim() && asciiLenMm(border) >= 0) text.fmt.strokeWidthMm = asciiLenMm(border);
     if (lengthAu("HEIGHT") > 0) text.heightMm = raw("HEIGHT");
     if (lengthAu("INVRECTWIDTH") > 0 && lengthAu("INVRECTHEIGHT") > 0) {
       text.boxWidthMm = raw("INVRECTWIDTH");
@@ -378,5 +384,5 @@ export function fillAsciiText(
     text.xMm = storedXMm;
     text.yMm = storedYMm;
   }
-  return { ok: !!text.text.trim(), layerName: layer };
+  return { ok: keepAltiumImportedText(text), layerName: layer };
 }

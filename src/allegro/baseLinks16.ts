@@ -1,4 +1,4 @@
-import { isLayout25 } from "./layout25.js";
+import { isLayout25, isNative16Family } from "./layout25.js";
 import { parallelOffset172 } from "./parallelOffset172.js";
 import { u32 } from "./buf.js";
 import { readBoundaryRing } from "./ring16.js";
@@ -134,7 +134,7 @@ function permanentHoles(data: Buffer, units: AllegroBoard["units"], base: number
 
 /** Keep each resolved ETCH island independent. Only an intact BOUNDARY group can supply its BASE. */
 export function linkBases16(data: Buffer, start: number, board: CopperBoard) {
-  if (data.length >= 4 && u32(data, 0) >>> 16 === 0x13) linkBoundaries(data, start, board, 0);
+  if (data.length >= 4 && isNative16Family(u32(data, 0))) linkBoundaries(data, start, board, 0);
 }
 
 /** 只接受已核实的 17.2 布局。17.4 的数组起点不同。 */

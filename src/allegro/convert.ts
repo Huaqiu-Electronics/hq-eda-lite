@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BoardEdit } from "../board/boardEdit.js";
+import { sectionChunks } from "../board/sections.js";
 import { buildEmptyHqpcbx } from "../kicad/skeleton.js";
 import type { ImportStats } from "../kicad/types.js";
 import { applyAllegroColorsToEdit, buildAllegroLayerColors } from "./colors.js";
@@ -45,11 +46,23 @@ export function convertAllegroBrdToHqpcbx(options: ConvertAllegroOpts): ImportSt
     board.notes.push("allegro colors: palette missing; kept skeleton defaults");
   }
   const stats = pushAllegroToBoard(board, edit);
-  const data = edit.serialize();
+  // 超大板（AR0477 52MB brd → 740MB 文本）超出 V8 单字符串上限，逐块写入。
+  const sections = edit.toSections();
+
   fs.mkdirSync(path.dirname(hqpcbxPath), { recursive: true });
   const tmp = hqpcbxPath + "." + randomUUID() + ".tmp";
   try {
-    fs.writeFileSync(tmp, data, { encoding: "utf8", flag: "wx" });
+    const fd = fs.openSync(tmp, "wx");
+    try {
+      let first = true;
+      for (const text of sectionChunks(sections)) {
+        if (!first) fs.writeFileSync(fd, sections.newline, "utf8");
+        fs.writeFileSync(fd, text, "utf8");
+        first = false;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, hqpcbxPath);
   } finally {
     try {

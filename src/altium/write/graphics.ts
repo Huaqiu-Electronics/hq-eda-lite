@@ -295,14 +295,90 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       // 可折行框即使只有一行也保留排版能力，固定框的硬换行在正文中。
       is_mult_line: (text.invertedRect ? text.wrapInvertedText : text.text.includes("\n")) ? "1" : "0",
       // 角点为板坐标，不能用笔宽推导，零值也是有效的框角。
-      box_left_mm: String(mmToStore(text.boxOrigin?.xMm ?? 0)),
-      box_bottom_mm: String(mmToStore(text.boxOrigin?.yMm ?? 0)),
+      box_left_mm: text.boxOrigin ? String(mmToStore(text.boxOrigin.xMm)) : "",
+      box_bottom_mm: text.boxOrigin ? String(mmToStore(text.boxOrigin.yMm)) : "",
       box_width_mm: String(mmToStore(Math.max(0, text.boxWidthMm || 0))),
       box_height_mm: String(mmToStore(Math.max(0, text.boxHeightMm || 0))),
       // Mark Altium so Gerber export can avoid KiCad Newstroke/pen clamp.
       properties_json: JSON.stringify({ source: "altium" }),
     });
     ctx.board.addNode(labelId, parent ?? "0");
+    ctx.stats.labelWritten++;
+  }
+
+  // Dimensions6 的线性标注要同时留下测量线和数值。Lite 先前只解析 board.dims，
+  // 全层显示因此缺 User Layer 上的尺寸，画布也比 V5 小（AD0175）。
+  for (const dim of src.dims) {
+    const layerId = mapAltiumLayerId(dim.altiumLayer, copper, stackCu);
+    if (layerId == null) continue;
+    const minX = Math.min(dim.ref0XMm, dim.ref1XMm);
+    const minY = Math.min(dim.ref0YMm, dim.ref1YMm);
+    const maxX = Math.max(dim.ref0XMm, dim.ref1XMm);
+    const maxY = Math.max(dim.ref0YMm, dim.ref1YMm);
+    const pathId = ctx.board.nextId("graphic_path", TableId.GraphicPath);
+    ctx.board.table("graphic_path").add({
+      id: pathId,
+      layer_id: String(layerId),
+      source_shape_type: String(SOURCE_LINE),
+      usage_raw: "altium_dim",
+      origin_x_mm: String(mmToStore(dim.ref0XMm)),
+      origin_y_mm: String(mmToStore(dim.ref0YMm)),
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+      line_width_mm: String(mmToStore(dim.lineWidthMm > 0 ? dim.lineWidthMm : 0.25)),
+      is_closed: "",
+    });
+    const segId = ctx.board.nextId("graphic_path_segment", TableId.GraphicPathSegment);
+    ctx.board.table("graphic_path_segment").add({
+      id: segId,
+      graphic_path_id: pathId,
+      seq_no: "0",
+      segment_type: "1",
+      x1_mm: String(mmToStore(dim.ref0XMm)),
+      y1_mm: String(mmToStore(dim.ref0YMm)),
+      x2_mm: String(mmToStore(dim.ref1XMm)),
+      y2_mm: String(mmToStore(dim.ref1YMm)),
+    });
+    ctx.board.addNode(pathId);
+    ctx.stats.lineWritten++;
+
+    const labelText = dim.label.trim() || "dim";
+    const labelId = ctx.board.nextId("graphic_label", TableId.GraphicLabel);
+    const fsz = mmToStore(dim.heightMm > 0 ? dim.heightMm : 1);
+    ctx.board.table("graphic_label").add({
+      id: labelId,
+      layer_id: String(layerId),
+      text: labelText,
+      origin_x_mm: String(mmToStore(dim.textXMm)),
+      origin_y_mm: String(mmToStore(dim.textYMm)),
+      font_size_mm: String(fsz),
+      text_width_mm: "",
+      text_height_mm: String(fsz),
+      rotation_deg: "0",
+      is_mirrored: "0",
+      font_family: "Arial",
+      font_type: "",
+      stroke_font: "",
+      font_id: "0",
+      stroke_width_mm: "0",
+      is_use_ttfonts: "0",
+      text_align: "center",
+      text_baseline: "middle",
+      origin_type: "center",
+      is_designator: "0",
+      is_comment: "0",
+      is_bold: "0",
+      is_italic: "0",
+      is_inverted: "0",
+      is_inverted_rect: "0",
+      is_mult_line: "0",
+      box_left_mm: "0",
+      box_bottom_mm: "0",
+      box_width_mm: "0",
+      box_height_mm: "0",
+      properties_json: "",
+    });
+    ctx.board.addNode(labelId);
     ctx.stats.labelWritten++;
   }
 }

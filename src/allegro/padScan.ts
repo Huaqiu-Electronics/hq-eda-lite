@@ -128,7 +128,8 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
    */
   function padTableLayout(): { base: number; copperStart: number } {
     const magic = index.word(0) & 0xffffff00;
-    if (magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00) {
+    if (magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00 ||
+        (magic >= 0x00120000 && magic < 0x00130000)) {
       return { base: 0x70, copperStart: 11 };
     }
     return { base: 0x74, copperStart: 12 };

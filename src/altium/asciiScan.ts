@@ -5,7 +5,7 @@ import { projectPlotSettings } from "./plot.js";
  */
 
 import { importStackRegions } from "./stackRegions.js";
-import { appendCopperDimension } from "./copperDimension.js";
+import { appendCenterDimension, appendCopperDimension } from "./copperDimension.js";
 import { ProjectShelf } from "./projectShelf.js";
 import { collectComponentClass } from "./classScan.js";
 import { emptyText, fillAsciiText, loadAsciiFallbackFonts } from "./asciiText.js";
@@ -616,7 +616,10 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
 
   importStackRegions(board, boardProps, ctx.stackRegions);
   // 焊盘锚点及物理层序在读取全部记录后才可引用。
-  for (const row of ctx.dimensions) appendCopperDimension(board, row);
+  for (const row of ctx.dimensions) {
+    if (appendCopperDimension(board, row)) continue;
+    appendCenterDimension(board, row);
+  }
   delete board.dimensionWidths;
   // 挂到铺铜的 KIND=0 Region 为避让后铜岛。
   {

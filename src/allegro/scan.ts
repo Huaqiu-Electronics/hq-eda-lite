@@ -1,6 +1,7 @@
 import { resolveInternalPads172 } from "./internalPads172.js";
 import { normalizeNestedFaces } from "./nestedFaces.js";
-import { isLayout25 } from "./layout25.js";
+import { isLayout15, isLayout25 } from "./layout25.js";
+import { loadAllegro15 } from "./scan15.js";
 import { readDrillSymbols16 } from "./drillSymbols16.js";
 import { linkBases16, linkBases172 } from "./baseLinks16.js";
 import { resolveThermalPins, resolveTopSolderPad } from "./thermalConnection.js";
@@ -76,7 +77,7 @@ export function isAllegroBrdFile(filePath: string): boolean {
   if (data.length < kSniffOff + 3) return false;
   const magic = u32(data, 0);
   const masked = maskedMagic(magic);
-  if (masked < 0x00130000 || masked > 0x00160100) return false;
+  if (masked < 0x00120000 || masked > 0x00160100) return false;
   if (u32(data, kDbKindOff) !== kDbKindBoard) return false;
   const sniff = sniffOffset(magic);
   if (data.length < sniff + 3) return false;
@@ -171,16 +172,19 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     texts: [],
     notes,
   };
-  // Native16: 16.0–16.6 (`0x130200`…`0x1315xx`); 17.2 artwork `0x140400`–`0x140700`.
+  // Native16: 16.0–16.6; 15.x has its own object layout; 17.2 artwork `0x140400`–`0x140700`.
+  const layout15 = isLayout15(masked);
   const native16 = masked >= 0x00130000 && masked < 0x00140000;
   const explicitPins = (masked >= 0x00140400 && masked <= 0x00140700) || isLayout25(masked);
-  if (!native16 && !explicitPins) {
+  if (!layout15 && !native16 && !explicitPins) {
     throw new AllegroImportError(
-      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Native16、17.2 0x140400–0x140700 或 25.1 0x160100）`,
+      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Allegro 15、Native16、17.2 0x140400–0x140700 或 25.1 0x160100）`,
     );
   }
   let nativeIndex: NativeIndex | undefined;
-  if (native16) {
+  if (layout15) {
+    loadAllegro15(data, objectStart, names, board);
+  } else if (native16) {
     // Retain the source film boundary independently of the mechanical board outline.
     if (masked >= 0x00130200)
       board.photoplotOutline = readPhotoplotOutline(data, units, objectStart, negativeRectOversize(films));
@@ -218,6 +222,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     board.vias = readVias(null, board, null, data);
     readPours(board, data);
   }
+  if (layout15) return board;
   // Graphics and text share the completed layer map from either source layout.
   const film = native16 ? silkFilm16(data, objectStart, board, widths, films) : undefined;
   board.gfx = readGfx(board, data, widths, film?.silkFaces);

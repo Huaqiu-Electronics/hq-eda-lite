@@ -5,6 +5,12 @@ import path from "node:path";
 import type { AltiumBoard, AltiumComp, AltiumText } from "./types.js";
 import { AltiumFontType, AltiumStrokeFont } from "./types.js";
 
+/** 空白正字不产生墨迹。TrueType 反白矩形即使只有空格，样例仍画出该矩形。 */
+export function keepAltiumImportedText(text: AltiumText): boolean {
+  if (text.text.trim()) return true;
+  return text.invertedRect && text.boxWidthMm > 0 && text.boxHeightMm > 0;
+}
+
 /** 普通正字框的边距作用于局部坐标。按九点对齐方式缩进，中心轴保持不变。 */
 export function insetTextFrame(t: AltiumText, margin: number): void {
   if (t.fmt.fontType === AltiumFontType.Barcode || t.inverted || t.invertedRect || !(margin > 0)) return;

@@ -7,6 +7,7 @@ import { placedBoardRects16 } from "./filmShapes16.js";
  */
 
 import { i32, readArcTriple, u32 } from "./buf.js";
+import { isNative16Family } from "./layout25.js";
 import { makeSegLayout } from "./scanLayout.js";
 import {
   emptyPt,
@@ -638,7 +639,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer, widths: ReadonlyMap<
       const layerClass = data[i + 2]!;
       const subclass = data[i + 3]!;
       // Native16 的板级和放置丝印 LINE 统一由 silkLines16 验证归属和有向段。
-      if (board.segLayout16 && (u32(data,0) >>> 16) === 0x13 && figType === kTypeLine &&
+      if (board.segLayout16 && isNative16Family(u32(data,0)) && figType === kTypeLine &&
           ((layerClass === kClassBoard && (subclass === kSubSilkTop || subclass === kSubSilkBot)) ||
            (layerClass === kClassPackage && (subclass === kSubPkgSilkT || subclass === kSubPkgSilkB)))) continue;
       const kind = classify(layerClass, subclass, figType, board.copperCount);

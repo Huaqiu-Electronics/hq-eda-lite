@@ -1,5 +1,6 @@
 import type { CopperFilm } from "./copperFilm.js";
 import { i32, u32 } from "./buf.js";
+import { isLayout15, isNative16Family } from "./layout25.js";
 import { readFilmShapes16 } from "./filmShapes16.js";
 import { kSubDesignOut } from "./scanLimits.js";
 import type { AllegroBoard, AllegroGfx } from "./types.js";
@@ -169,9 +170,9 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   const drawingFilms = new Map<number, OutlineFilm16>();
   const layout0 = data.length >= 4 ? u32(data,0) & 0xffffff00 : 0;
   // 16.0/16.2/16.3/16.4 胶片名内联 20 字节，笔宽在 +36。16.3 若仍读 +24 会得到 0。
-  const inline = layout0 === 0x130200 || layout0 === 0x130400 || layout0 === 0x130c00 || layout0 === 0x131000;
+  const inline = isLayout15(layout0) || layout0 === 0x130200 || layout0 === 0x130400 || layout0 === 0x130c00 || layout0 === 0x131000;
   const widthOffset = inline ? 36 : 24;
-  if (data.length < 0xb4 || start < 0 || (u32(data,0) >>> 16) !== 0x13) return { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms };
+  if (data.length < 0xb4 || start < 0 || !isNative16Family(u32(data,0))) return { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms };
   const defs: Index = new Map(), inst: Index = new Map(), films: Index = new Map();
   const groups: Index = new Map(), layers: Index = new Map();
   for (let i = start; i + 16 <= data.length; i += 4) {
@@ -195,7 +196,7 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   const selected = new Map<string, Target & { raw: number; codes: Set<number> }>();
   // 原生铜片内嵌名称占 20 字节。只对已核验的记录布局读取零宽文字的笔宽。
   const layout = u32(data,0) & 0xffffff00;
-  const penOffset = [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
+  const penOffset = isLayout15(layout) || [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
   // 铜片和图签共用同一份选择结果及原始笔宽，不能从被排除的同层候选借用成员。
   for (const [copperLayer,film] of copper.entries()) {
     const formats = film?.drawingFormats;
