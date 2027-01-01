@@ -145,6 +145,8 @@ export interface AllegroPad {
   sourcePinKey: number;
   sourceDefKey: number;
   sourceInstKey: number;
+  /** 经放置闭链和 0x23 端点链双重核对的绝对脚位，原板格。仅用于核对局部变换后的板格位置。 */
+  instanceCenterRaw?: readonly [number,number];
   boardLevel: boolean;
   copperSideResolved?: boolean;
   isMechanical: boolean;

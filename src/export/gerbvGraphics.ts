@@ -1,4 +1,5 @@
 import { LayerType } from "../kicad/layers";
+import { packageSegsToWorld } from "../board/packageLocal";
 import { cellInt, cellNum } from "../../orm";
 import { isUnplacedOwned } from "../board/objectViews";
 import {
@@ -362,7 +363,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
       const outers: SegInput[][] = [];
       const holes: SegInput[][] = [];
       for (const c of list) {
-        const segs = c.segs.slice().sort((a, b) => a.seq - b.seq);
+        const segs = packageSegsToWorld(fig, c.segs.slice().sort((a, b) => a.seq - b.seq));
         if (!segs.length) continue;
         if (isHoleContour(c.type)) holes.push(segs);
         else outers.push(segs);

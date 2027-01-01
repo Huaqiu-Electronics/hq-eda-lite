@@ -1,7 +1,7 @@
 /** 16.x 负片热连接、16.6 修订 3 与 17.2 正片的分层普通盘。只使用放置属性和源端点链，不从铜面包络推算连接。 */
-import { u32 } from "./buf.js";
+import { i32, u32 } from "./buf.js";
 import { incident172 } from "./trackScan17.js";
-import type { AllegroBoard } from "./types.js";
+import type { AllegroBoard, AllegroPad } from "./types.js";
 
 type Index = Map<number, number>;
 
@@ -10,20 +10,37 @@ function add(index: Index, key: number, at: number) {
   if (key) index.set(key, index.has(key) ? -1 : at);
 }
 
-/** 17.2 放置 +48 所属的 SYMBOL 实例链。只有链完整回到放置且脚键唯一才能解释空外框。 */
-function emptyPinExtents(data:Buffer, owner:number, head:number, symbols:Index, members:Index) {
-  const empty=new Set<number>(), visited=new Set<number>();
+/** 16.6 修订 3 放置 +40、17.2 放置 +48 所属的 SYMBOL 实例链。只有链完整回到放置且脚键唯一才能解释实例字段。 */
+function validPinMembers(data:Buffer, owner:number, head:number, parentOffset:number, symbols:Index, members:Index) {
+  const visited=new Set<number>();
   for (let key=head; key!==owner;) {
     const at=symbols.get(key) ?? -1;
-    if (at<0 || visited.has(key) || u32(data,at+28)!==owner) return;
+    if (at<0 || visited.has(key) || u32(data,at+parentOffset)!==owner) return;
     visited.add(key);
-    const pin=u32(data,at+36);
+    const pin=u32(data,at+parentOffset+8);
     if (!pin || members.get(pin)!==at) return;
-    // 这是实例的四个有符号边界字。定义中的同型模板没有实例外框，不能独立参与。
-    if (!u32(data,at+68) && !u32(data,at+72) && !u32(data,at+76) && !u32(data,at+80)) empty.add(pin);
-    key=u32(data,at+24);
+    key=u32(data,at+parentOffset-4);
   }
-  if (visited.size===members.size && empty.size) return empty;
+  return visited.size===members.size;
+}
+
+/** 0x23 的两端各自保存实例键、后继和板坐标。全链必须唯一回指本实例并给出同一位置。 */
+function pinEndpoint(data:Buffer, at:number, links:Index, legacy:boolean): AllegroPad["instanceCenterRaw"] {
+  const symbol=u32(data,at+4), visited=new Set<number>();
+  let result:AllegroPad["instanceCenterRaw"];
+  for (let key=u32(data,at+(legacy ? 40 : 44));key;) {
+    const j=links.get(key)??-1;
+    if (j<0 || visited.has(key)) return;
+    visited.add(key);
+    const a=u32(data,j+20)===symbol, b=u32(data,j+28)===symbol;
+    if (a===b) return;
+    const side=a?0:8;
+    const x=i32(data,j+36+side), y=i32(data,j+40+side);
+    if (result && (result[0]!==x || result[1]!==y)) return;
+    result=[x,y];
+    key=u32(data,j+24+side);
+  }
+  return result;
 }
 
 export function resolveInternalPads172(data: Buffer, start: number, board: AllegroBoard, layers: Set<number>) {
@@ -38,10 +55,12 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
         !board.plotNegByLayer?.[i] && !layers.has(i)) direct.add(i);
   }
   const surface=magic===0x140400 && board.pads.some(p=>!p.drillMm && p.layerGeometries.some(l=>l.singleCopperSlot));
+  const rotated=new Set(magic===0x140400 || magic===0x131503 ? board.comps.filter(c=>c.angleDeg%90).map(c=>c.key) : []);
+  const inspectInstances=surface || rotated.size>0;
   const extentOnly=!classic && !layers.size && !direct.size;
   if (classic ? !direct.size && !board.plotNegByLayer?.some(Boolean) :
-      (extentOnly && !surface) || (magic !== 0x131503 && magic !== 0x140400)) return;
-  const symbols:Index=new Map(), emptyByOwner=new Map<number,Set<number>>();
+      (extentOnly && !inspectInstances) || (magic !== 0x131503 && magic !== 0x140400)) return;
+  const symbols:Index=new Map(), links:Index=new Map(), instanceOwners=new Set<number>();
   const pinDefs: Index = new Map(), stacks: Index = new Map(), branches: Index = new Map(), protectedVias = new Set<number>();
   const legacy = magic !== 0x140400;
   const incoming = new Map<number,number>(), shapes: Index = new Map();
@@ -53,7 +72,9 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     const tag = u32(data,at), type = tag & 0xffffff, key = u32(data,at+4);
     // 反查两个端点，区分真实空链与丢头、断尾。自环只计一条记录。
     const edgeType = type & 0xfffdff;
-    // 只核对表贴实例时无需建立走线、过孔或属性索引。
+    // 此端点只提供坐标，不参与电气连通判定。
+    if (rotated.size && tag===0x01010023 && at+52<=data.length) add(links,key,at);
+    // 只核对实例时无需建立走线、过孔或属性索引。
     if (extentOnly && edgeType!==0x0c0032 && (tag&255)!==0x2d) continue;
     if ((classic || direct.size) && (edgeType === 0x060005 || edgeType === 0x060009) &&
         at+(classic ? 48 : 56) <= data.length) {
@@ -76,7 +97,7 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     else if ((tag & 65535) === 0x30 || ((tag & 65535) === 3 && (legacy || (at+24 <= data.length && !u32(data,at+20)))))
       add(properties,key,at);
     else if ((type === 0x0c0032 || type === 0x0c0232) && at+(classic ? 76 : 84) <= data.length) {
-      if (surface) add(symbols,key,at);
+      if (inspectInstances) add(symbols,key,at);
       const owner = u32(data,at+pinOwner);
       if (!pins.has(owner)) pins.set(owner,new Map());
       add(pins.get(owner)!,u32(data,at+pinOwner+8),at);
@@ -93,10 +114,8 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     const parent = legacy ? comp.componentKey : comp.definitionKey;
     if (at === undefined || at < 0 || !parent || u32(data,at+12) !== parent) continue;
     const members=pins.get(comp.key);
-    if (surface && members) {
-      const empty=emptyPinExtents(data,comp.key,u32(data,at+48),symbols,members);
-      if (empty) emptyByOwner.set(comp.key,empty);
-    }
+    if ((surface || rotated.has(comp.key)) && members &&
+        validPinMembers(data,comp.key,u32(data,at+(legacy?40:48)),pinOwner,symbols,members)) instanceOwners.add(comp.key);
     if (extentOnly) continue;
     let key = u32(data,at+(legacy ? 44 : 52));
     const empty = !key;
@@ -116,9 +135,14 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     verified.add(comp.key);
     if (keep) retained.add(comp.key);
   }
-  // 已放置单槽表贴脚没有实例面积时保留脚号、网络、定义和工艺槽，普通盘不从定义补出。
-  if (emptyByOwner.size) for (const pin of board.pads) {
-    if (pin.drillMm || pin.boardLevel || !emptyByOwner.get(pin.sourceInstKey)?.has(pin.sourcePinKey)) continue;
+  // 同一模板的不同放置不能共享实例位置或空外框。
+  if (instanceOwners.size) for (const pin of board.pads) {
+    if (pin.boardLevel || !instanceOwners.has(pin.sourceInstKey)) continue;
+    const at=pins.get(pin.sourceInstKey)?.get(pin.sourcePinKey) ?? -1;
+    if (at<0) continue;
+    if (rotated.has(pin.sourceInstKey)) pin.instanceCenterRaw=pinEndpoint(data,at,links,legacy);
+    // 四个边界字只用于已验证的 17.2 单槽表贴空外框，不从范围推测盘心。
+    if (legacy || pin.drillMm || u32(data,at+68) || u32(data,at+72) || u32(data,at+76) || u32(data,at+80)) continue;
     pin.layerGeometries=pin.layerGeometries.map(l=>
       l.singleCopperSlot && l.layerIndex>=0 ? {...l,suppressRegular:true} : l);
   }

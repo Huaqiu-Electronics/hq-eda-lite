@@ -62,3 +62,15 @@ export function arcCenterDbu(units: AllegroUnits, startMm: number, centerMm: num
   const stored = Math.round(normal / 25.4);
   return stored === word ? normal : stored < word ? Math.ceil(centerMm * 1e6) : Math.floor(centerMm * 1e6);
 }
+
+/** 0x23 两轴均与放置投影所在板格一致才采用该实例的整数坐标。局部定义保持原值。 */
+export function placedPinDbu(units: AllegroUnits, world: {x:number,y:number}, onGrid:boolean,
+                             point?: readonly [number,number]) {
+  if (!onGrid && point) {
+    // 对有符号板坐标使用与原生 llround 相同的半格进位。
+    const raw=(mm:number)=>Math.sign(mm)*units.mmToRaw(Math.abs(mm));
+    if (raw(world.x)===point[0] && raw(world.y)===point[1])
+      return {x:positionDbu(units,units.rawToMm(point[0]),true), y:positionDbu(units,units.rawToMm(point[1]),true)};
+  }
+  return {x:positionDbu(units,world.x,onGrid), y:positionDbu(units,world.y,onGrid)};
+}

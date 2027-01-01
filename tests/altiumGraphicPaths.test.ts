@@ -146,14 +146,14 @@ test("overlay open arcs store independent XY and IJ across zero degrees", async 
 test("overlay tracks and arcs quantize the aperture once in source AU", async () => {
   const { commitAsciiArc, commitAsciiTrack } = await import("../src/altium/asciiPrim.js");
   const { parseAltiumArcs } = await import("../src/altium/primScan.js");
-  // 两侧的近格值要分别保留。铜线、禁布和缺省笔宽不走丝印光圈换算。
+  // 两侧的近格值要分别保留。铜线、禁布和零线宽不走丝印光圈换算。
   for (const [layer, number, keepout, width, expected] of [
     ["TOPOVERLAY", 33, false, 59100, 0.15011],
     ["BOTTOMOVERLAY", 34, false, 59800, 0.15189],
     ["TOPOVERLAY", 33, false, 6538, 0.01661],
     ["TOP", 1, false, 59100, 0.1501],
     ["BOTTOMOVERLAY", 34, true, 59800, 0.1519],
-    ["TOPOVERLAY", 33, false, 0, 0.15],
+    ["TOPOVERLAY", 33, false, 0, 0],
   ] as const) {
     const props = new Map([["LAYER", layer], ["WIDTH", (width / 10000) + "mil"],
       ["KEEPOUT", keepout ? "TRUE" : "FALSE"], ["RADIUS", "10mil"], ["ENDANGLE", "90"]]);
@@ -176,5 +176,33 @@ test("overlay tracks and arcs quantize the aperture once in source AU", async ()
     parseAltiumArcs(record, [], src.arcs, null);
     assert.deepEqual(src.arcs.map(arc => arc.widthMm), [expected, expected]);
     assert.deepEqual(src.arcs.map(arc => arc.radiusMm), [0.254, 0.254]);
+  }
+});
+
+test("explicit zero stroke width is stored and plotted as a zero aperture", async () => {
+  const { commitAsciiTrack, flushAsciiTracks } = await import("../src/altium/asciiPrim.js");
+  const tracks: Parameters<typeof flushAsciiTracks>[0] = [];
+  const src = emptyAltiumBoard();
+  assert.ok(commitAsciiTrack(new Map([
+    ["LAYER", "TOPOVERLAY"], ["X1", "0mil"], ["Y1", "0mil"],
+    ["X2", "1000mil"], ["Y2", "0mil"], ["WIDTH", "0mil"],
+  ]), [], tracks, { maxMidIdx: 0, hasBottom: false }));
+  assert.equal(tracks[0]!.widthMm, 0);
+  flushAsciiTracks(tracks, 2, src.segs, src.lines, null, null);
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const stroke = saved.rows("graphic_path").find(row => row.usage_raw === "altium")!;
+  assert.equal(Number(stroke.line_width_mm), 0);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-zero-width-"));
+  try {
+    const file = path.join(dir, "zero.hqpcbx");
+    fs.writeFileSync(file, saved.serialize());
+    const silk = projectToGerberFiles(loadProject(file), { vendor: "altium" })
+      .files.find(f => f.name === "SilkTop.GTO")?.data.toString() ?? "";
+    assert.match(silk, /%ADD\d+C,0(?:\.0+)?\*%/);
+    assert.match(silk, /D01\*/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

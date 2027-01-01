@@ -457,6 +457,26 @@ test("同极性的连续重复区域只着色一次，保留相邻尖角和清�
   assert.deepEqual(await draw(tip + "%LPC*%X30000Y10000D03*%LPD*%" + tip), [...single, ...single]);
 });
 
+test("Allegro 清除后再画整圆，环与铜面之间保留 26.5 µm 间隙", async t => {
+  // 与 V5 seam 共用 AL0322 的尺寸。清除半径 1.6281 mm，圆环外半径 1.5 + 0.2032 / 2 mm。
+  const input = path.join(temp(t), "ring.art");
+  fs.writeFileSync(input, "%FSLAX45Y45*MOMM*%%ADD10R,4X4*%%ADD11C,.2032*%G75*D10*X0Y0D03*" +
+    "%LPC*%G36*X162810Y0D02*G03I-162810J0D01*G37*%LPD*%D11*X150000Y0D02*G03I-150000J0D01*M02*");
+  const { html } = await packGerberHtml(input);
+  const { layers } = JSON.parse(html.toString().match(/id="data">(.+?)<\/script>/)![1]);
+  const svg = previewSvg(layers[0]);
+  assert.match(svg, /<mask /);
+  const raster = spawnSync("rsvg-convert", ["-w", "1600"], { input: svg });
+  if ((raster.error as NodeJS.ErrnoException)?.code === "ENOENT") return t.skip("未安装 rsvg-convert");
+  assert.equal(raster.status, 0, raster.stderr.toString());
+  const png = PNG.sync.read(raster.stdout);
+  // 400 px/mm，沿四个半径依次检查孔内、圆环、窄缝和外侧铜面。
+  for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+    const alpha = (r: number) => png.data[((800 + dy * r) * png.width + 800 + dx * r) * 4 + 3];
+    assert.deepEqual([540, 600, 646, 680].map(alpha), [0, 255, 0, 255]);
+  }
+});
+
 test("光圈宏只在自身范围内清除，重复闪光保留已有焊盘和再次曝光", async t => {
   // 与 V5 macroMask 使用同一组指令，第二次闪光的透明开窗覆盖一个已有圆焊盘。
   const input = path.join(temp(t), "oval.gp1");

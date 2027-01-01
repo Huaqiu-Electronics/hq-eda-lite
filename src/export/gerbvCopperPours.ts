@@ -5,7 +5,7 @@ import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import { cellInt } from "../../orm";
 import { pinGeometry } from "../board/pinGeometry";
 import {
-  allegroCircleHole, allegroClearObround, canFlashHole, isOutlineOffset, emitPlaneHoleFlash, planeFlashFromHole, type PourFlash,
+  allegroPourOrder, allegroCircleHole, allegroClearObround, canFlashHole, isOutlineOffset, emitPlaneHoleFlash, planeFlashFromHole, type PourFlash,
 } from "./gerbvPourApertures";
 import { chainSegments, type SegInput } from "./geomSample";
 import { pourLpcOptsFromProfile } from "./gerberExportProfile";
@@ -182,10 +182,12 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     outers: SegInput[][];
     holes: SegInput[][];
   };
+  const pourOrder = new Map<string, number>();
   const pourNetById = new Map<string, string>();
   for (const row of proj.rows("copper_pour")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
+    if (exportProfile.vendor === "allegro") pourOrder.set(id, allegroPourOrder(row.properties_json));
     pourNetById.set(id, String(row.net_id ?? "").trim());
   }
   // 层叠作用于出片，不能破坏原设计的内层盘或按填充面积猜测连通。
@@ -700,7 +702,8 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       ...pourLpcOptsFromProfile(exportProfile),
       sample: sampleOpts,
     };
-    if (exportProfile.vendor === "allegro" && !holes.length && etchAfterPadsLayerIds.has(lid)) {
+    if (exportProfile.vendor === "allegro" && !holes.length &&
+        (etchAfterPadsLayerIds.has(lid) || (pourOrder.get(item.pourId) ?? 0) > 0)) {
       lateIslands.push(item);
     } else {
       fillRegionWithHoleSegs(img, outers[0], polyHoles, false, 0.1, false, cadenceLpc);
@@ -761,6 +764,8 @@ export function renderGerbvCopperPours(context: GerbvSession) {
   }
   if (lateIslands.length) {
     const islandLpc = { ...pourLpcOptsFromProfile(exportProfile), sample: sampleOpts };
+    // 同序保留原来的遍历次序，不从几何或网络推测岛孔归属。
+    lateIslands.sort((a,b) => (pourOrder.get(a.pourId) ?? 0) - (pourOrder.get(b.pourId) ?? 0));
     for (const p of lateIslands) {
       const img = ensure(p.lid);
       for (const outer of p.outers) {

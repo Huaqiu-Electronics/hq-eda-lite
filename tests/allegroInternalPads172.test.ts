@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resolveInternalPads172 } from "../src/allegro/internalPads172";
 import { readPadGeom17 } from "../src/allegro/padGeom17";
+import { placedPinDbu } from "../src/allegro/write/position";
 import { AllegroUnits } from "../src/allegro/units";
 import { copperFilms } from "../src/allegro/copperFilm";
 import { readTracks17, scanTrackKeys17, scanSegments17 } from "../src/allegro/trackScan17";
@@ -267,7 +268,7 @@ function native166() {
   words(828,22,0);
   board.viaSuppressByLayer.fill(false);
   const suppressed=(i:number)=>board.pads[i]!.layerGeometries.filter(l=>l.suppressRegular).map(l=>l.layerIndex);
-  return {board,run,words,suppressed};
+  return {board,run,words,suppressed,data};
 }
 
 test("16.6 修订 3 按实例属性和反向端点选普通槽，底面映射只做一次",()=>{
@@ -508,4 +509,55 @@ test("17.2 盲孔按起层和局部槽数投影，热槽和工艺槽保持各自
   assert.deepEqual(read()!.layers.map(g=>g.layerIndex),[-1]);
   set(0,0x1c);set(44,2);
   assert.deepEqual(read()!.layers.map(g=>g.layerIndex),[0,1,-1]);
+});
+
+// 同脚定义的两个放置只允许从自己的 0x23 链取坐标，不能用外框估盘心。
+test("17.2 非正交放置沿端点两侧取板格位置，拒绝断链、重键、缺成员和坐标冲突",()=>{
+  for (const [offset,value] of [[0,0],[524,21],[528,12],[536,0],[544,0],[420,22],[424,99],
+                                [428,21],[528,0],[1032,61],[1048,79]] as const) {
+    const {board,words,data}=fixture();
+    board.viaSuppressByLayer.fill(false);
+    board.comps[0]!.angleDeg=210;
+    board.comps[1]!.angleDeg=90;
+    words(148,21);
+    words(248,22);
+    words(524,11);
+    words(624,12);
+    words(544,61);
+    words(568,(-82)>>>0,10,40,110);
+    // 第一条取 A 端，第二条取 B 端。另一端与当前放置无关。
+    words(400,0x1010023,61,0,0,256,21,62,99,0,(-20)>>>0,80,30,70);
+    words(1000,0x1010023,62,0,0,256,98,0,21,0,50,70,(-20)>>>0,80);
+    if (offset) words(offset,value);
+    resolveInternalPads172(data,100,board,new Set());
+    assert.deepEqual(board.pads[0]!.instanceCenterRaw,offset?undefined:[-20,80]);
+    assert.equal(board.pads[1]!.instanceCenterRaw,undefined);
+    if (!offset) {
+      const again=fixture();
+      again.data.set(data);
+      again.board.comps[0]!.angleDeg=210;
+      again.words(1200,0x1010023,61);
+      resolveInternalPads172(again.data,100,again.board,new Set());
+      assert.equal(again.board.pads[0]!.instanceCenterRaw,undefined);
+    }
+  }
+});
+
+test("16.6 修订 3 使用放置和实例各自的 +40，变换一轴不符时两轴均保留",()=>{
+  const {board,data,words}=native166();
+  words(140,21);
+  words(520,11);
+  words(540,61);
+  words(1000,0x1010023,61,0,0,256,98,0,21,0,50,70,(-20)>>>0,80);
+  board.comps[0]!.angleDeg=30;
+  resolveInternalPads172(data,100,board,new Set());
+  const center=board.pads[0]!.instanceCenterRaw;
+  assert.deepEqual(center,[-20,80]);
+  const units=new AllegroUnits(1,10);
+  const world={x:units.rawToMm(-19.8),y:units.rawToMm(79.8)};
+  assert.deepEqual(placedPinDbu(units,world,false,center),{x:-50800,y:203200});
+  const normal={x:-50292,y:202692};
+  assert.deepEqual(placedPinDbu(units,world,false,[-21,80]),normal);
+  assert.deepEqual(placedPinDbu(units,world,false,[-20,79]),normal);
+  assert.deepEqual(placedPinDbu(units,world,false),normal);
 });

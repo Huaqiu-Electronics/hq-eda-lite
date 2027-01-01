@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { unionContactRings } from "../src/allegro/contactRings";
+import { resolvePourOrder } from "../src/allegro/pourOrder";
 import { etchCircle } from "../src/allegro/polyScan";
 import { voidCircle } from "../src/allegro/ring16";
 import { AllegroUnits } from "../src/allegro/units";
@@ -112,4 +113,43 @@ test("同一接点的无孔圆仍按两个实例绘制",()=>{
   const {calls}=artwork(board,true);
   assert.equal(calls.length,2);
   assert.deepEqual(calls[0],calls[1]);
+});
+
+// 同层另一铜区的孔内还有独立实心岛。它既不要求同网，也不需要先经过 CONTACT 合并。
+function nested() {
+  const {board}=fixture();
+  const [outer,island]=board.pours;
+  outer!.holes=[voidCircle(2,1,4,0)];
+  outer!.pts=etchCircle({next:7,parent:7,fileOff:0,isArc:true,exactRadius:true,
+    sx:7000,sy:1000,ex:7000,ey:1000,centerX:2000,centerY:1000,radiusMm:5,width:0,clockwise:false},7,board.units)!;
+  island!.netName="";
+  island!.holes=[];
+  return board;
+}
+
+test("同心实心岛按导入次序在清孔之后曝光一次，原始记录顺序和整层时序不影响结果",()=>{
+  for (const late of [true,false]) for (const reverse of [true,false]) {
+    const board=nested();
+    if (reverse) board.pours.reverse();
+    const {calls,rows}=artwork(board,late);
+    assert.deepEqual(rows.copper_pour!.map(p=>JSON.parse(p.properties_json!).pour_order),reverse?[1,0]:[0,1]);
+    assert.equal(calls.length,3);
+    assert.deepEqual(calls[1],[2,1,8,true]);
+    assert.deepEqual(calls[2],[{t:"L",x:5,y:1},{t:"A",x:5,y:1,cx:2,cy:1,cw:false}]);
+  }
+});
+
+test("非严格包含、热桥、非原生弧、负片或仅 BASE 孔均不建立次序",()=>{
+  for (const change of [
+    (o,i)=>i.layerIndex=1, (o,i,b)=>b.plotNegByLayer[0]=true,
+    o=>o.holes=[voidCircle(2,1,3,0)], o=>o.holes=[voidCircle(2,1,2.999,0)],
+    o=>o.holes=[voidCircle(2.001,1,4,0)], o=>o.holes=[voidCircle(2,1,4,0.001)],
+    o=>o.holes[0]![2]!.isArc=false, o=>o.holes[0]![3]!.xMm+=0.001,
+    o=>{o.sourceHoles=o.holes;o.holes=[];}, (o,i)=>i.pts[2]!.singleCircle=false,
+    (o,i)=>i.holes=[voidCircle(2,1,1,0)],
+  ] as Array<(outer:AllegroPoly,island:AllegroPoly,board:AllegroBoard)=>unknown>) {
+    const board=nested();
+    change(board.pours[0]!,board.pours[1]!,board);
+    assert.deepEqual([...resolvePourOrder(board)],[0,0]);
+  }
 });

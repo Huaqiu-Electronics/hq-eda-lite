@@ -51,7 +51,7 @@ for (const mode of ["lite", "v5"]) {
 
 for (const mode of ["lite", "v5"]) {
   const cli = process.env.HQPCB_CLI;
-  test(`KiCad ${mode} 曲线中点在正负半纳米处对称取整`, {
+    test(`KiCad ${mode} 曲线顶点镜像对称取整且弦高在容差内`, {
     skip: mode === "v5" && !cli,
   }, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-curve-"));
@@ -68,10 +68,44 @@ for (const mode of ["lite", "v5"]) {
     if (mode === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
     else execFileSync(cli!, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
     const lines = loadProject(hqpcbxPath).rows("graphic_path_segment");
-    // B(1/2) = (0.5, ±0.7734375) mm。两段共享端点，不能产生 1 nm 裂缝。
-    for (const end of [1, 2]) {
-      const midpoints = lines.filter(r => Number(r[`x${end}_mm`]) === 500000);
-      assert.deepEqual(midpoints.map(r => Number(r[`y${end}_mm`])).sort(), [-773438, 773438]);
+    // KiCad BEZIER_POLY 抛物线逼近按弦高 10 nm 自适应取点，不再固定在 t=0.5 分割。
+    // 两条镜像曲线的顶点必须镜像对称取整，共享端点精确，不能产生 1 nm 裂缝。
+    const top: Array<[number, number]> = [];
+    const bottom: Array<[number, number]> = [];
+    for (const r of lines) {
+      for (const end of [1, 2]) {
+        const x = Number(r[`x${end}_mm`]);
+        const y = Number(r[`y${end}_mm`]);
+        if (y > 0) top.push([x, y]);
+        else if (y < 0) bottom.push([x, y]);
+        else assert.ok(x === 0 || x === 1000000, `共享端点偏移到 ${x}`);
+      }
     }
+    assert.equal(top.length, bottom.length);
+    assert.ok(top.length > 100, `顶点数 ${top.length}`);
+    const order = (a: [number, number], b: [number, number]) => a[0] - b[0] || a[1] - b[1];
+    assert.deepEqual(top.map(([x, y]) => [x, -y] as [number, number]).sort(order), [...bottom].sort(order));
+    // 折线贴着原曲线，弦高不超过 KiCad GetPoly 的 10 nm 容差（含取整余量）。
+    const chain = [[0, 0] as [number, number], ...top.sort(order), [1000000, 0] as [number, number]];
+    const bez = (t: number) => {
+      const u = 1 - t;
+      return { x: 3 * t * t * u + t * t * t, y: 3 * t * u * u * 1.0625 + 3 * t * t * u };
+    };
+    let worst = 0;
+    for (let i = 0; i <= 4000; i++) {
+      const q = bez(i / 4000);
+      let best = Infinity;
+      for (let j = 1; j < chain.length; j++) {
+        const x0 = (chain[j - 1]![0] - q.x) * 1e-6, y0 = (chain[j - 1]![1] - q.y) * 1e-6;
+        const x1 = (chain[j]![0] - q.x) * 1e-6, y1 = (chain[j]![1] - q.y) * 1e-6;
+        const dot = -x0 * (x1 - x0) - y0 * (y1 - y0);
+        const len2 = (x1 - x0) ** 2 + (y1 - y0) ** 2;
+        if (len2 === 0) continue;
+        const t = Math.min(1, Math.max(0, dot / len2));
+        best = Math.min(best, Math.hypot(x0 + t * (x1 - x0), y0 + t * (y1 - y0)));
+      }
+      worst = Math.max(worst, best);
+    }
+    assert.ok(worst <= 0.000011, `弦高 ${worst * 1e6} nm 超过容差`);
   });
 }

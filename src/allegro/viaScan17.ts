@@ -44,6 +44,7 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
 
   const vias: AllegroVia[] = [];
   let definitionVias = 0;
+  let unresolvedPads = 0;
   // 17.2 对象按四字节存放，不能从相邻两个键的中间拼出过孔。
   const step = board.magic === 0x140400 ? 4 : 1;
   for (let i = 0; i + kViaSize <= data.length; i += step) {
@@ -66,6 +67,12 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
     const y = i32(data, i + viaLay.yOff);
     if (key === 0 || key > kKeyMax || pad === 0 || pad > kKeyMax) continue;
     if (!inBoard(x, y, box)) continue;
+    // 16.6 已要求 VIA 指向真实 0x1c。17.2 若栈键无法回指，不能用默认 0.45/0.2 造盘。
+    const padOff = resolvePadstackOffset(data, pad, key, padOffByKey, padRefByKey);
+    if (padOff === undefined) {
+      unresolvedPads++;
+      continue;
+    }
 
     const via: AllegroVia = {
       sourceKey: key,
@@ -80,19 +87,16 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
       layerToIndex: -1,
       layerGeometries: [],
     };
-    const padOff = resolvePadstackOffset(data, pad, key, padOffByKey, padRefByKey);
-    if (padOff !== undefined) {
-      if (strings) via.stackName = (strings.names.get(u32(data, padOff + 12)) ?? "").trim();
-      const geom = readPadGeom17(data, padOff, board.units, board.copperCount, figures, thermals);
-      if (geom) {
-        via.sizeMm = Math.max(geom.xMm, geom.yMm);
-        if (geom.drillMm > 0.01) via.drillMm = geom.drillMm;
-        for (const layer of geom.layers) {
-          via.layerGeometries.push(layer);
-          if (layer.layerIndex < 0) continue;
-          if (via.layerFromIndex < 0) via.layerFromIndex = layer.layerIndex;
-          via.layerToIndex = layer.layerIndex;
-        }
+    if (strings) via.stackName = (strings.names.get(u32(data, padOff + 12)) ?? "").trim();
+    const geom = readPadGeom17(data, padOff, board.units, board.copperCount, figures, thermals);
+    if (geom) {
+      via.sizeMm = Math.max(geom.xMm, geom.yMm);
+      if (geom.drillMm > 0.01) via.drillMm = geom.drillMm;
+      for (const layer of geom.layers) {
+        via.layerGeometries.push(layer);
+        if (layer.layerIndex < 0) continue;
+        if (via.layerFromIndex < 0) via.layerFromIndex = layer.layerIndex;
+        via.layerToIndex = layer.layerIndex;
       }
     }
     const linkOffs = [kTrackBranchOff, 24, 28, 32, 20, 16];
@@ -106,6 +110,6 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
     }
     vias.push(via);
   }
-  board.notes.push(`vias17: explicit placed=${vias.length} definition_only=${definitionVias}`);
+  board.notes.push(`vias17: explicit placed=${vias.length} definition_only=${definitionVias} unresolved_pad=${unresolvedPads}`);
   return vias;
 }

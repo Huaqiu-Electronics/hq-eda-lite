@@ -1,5 +1,5 @@
 import { u32 } from "./buf.js";
-import { voidCirclePoint } from "./ring16.js";
+import { nativeDisk, wholeVoid } from "./pourOrder.js";
 import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
 
 /** 仅接受单条零宽外圆与同心原生整孔。已裁剪或关联 BOUNDARY 的岛不参与。 */
@@ -7,18 +7,8 @@ function annulus(p: AllegroPoly) {
   if (!p.sourceKey || p.sourceBaseKey || p.sourceOuter || p.sourceHoles ||
       !p.netName || p.pts.length!==5 || p.holes.length!==1 || p.holes[0]!.length!==4) return false;
   const a=p.pts[4]!, h=p.holes[0]![0]!;
-  if (!(a.radiusMm>h.radiusMm && h.radiusMm>0) || h.cxMm!==a.cxMm || h.cyMm!==a.cyMm ||
-      p.pts[0]!.xMm!==a.xMm || p.pts[0]!.yMm!==a.yMm) return false;
-  for (let i=0;i<4;i++) {
-    const edge=p.pts[i+1]!;
-    if (!edge.singleCircle || !edge.isArc || edge.widthMm!==0 || edge.clockwise!==a.clockwise ||
-        edge.cxMm!==a.cxMm || edge.cyMm!==a.cyMm || edge.radiusMm!==a.radiusMm) return false;
-    // 三段弧必须仍是扫描器生成的完整 VOID，不接受热桥、弦及局部圆弧。
-    const pt=p.holes[0]![i]!, xy=voidCirclePoint(h.cxMm,h.cyMm,h.radiusMm,i);
-    if (!pt.isArc || pt.clockwise || pt.widthMm!==0 || pt.cxMm!==h.cxMm || pt.cyMm!==h.cyMm ||
-        pt.radiusMm!==h.radiusMm || pt.xMm!==xy.xMm || pt.yMm!==xy.yMm) return false;
-  }
-  return true;
+  return a.radiusMm>h.radiusMm && h.cxMm===a.cxMm && h.cyMm===a.cyMm &&
+    nativeDisk(p.pts) && wholeVoid(p.holes[0]!);
 }
 
 /** 与实填并集相同，外环从最低点顺时针走。仅重排 ACTUAL，BASE 保留原始接缝。 */

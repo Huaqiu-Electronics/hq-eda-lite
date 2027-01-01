@@ -36,7 +36,7 @@ export function writeLine(
     origin_y_mm: String(mmToStore(minY)),
     width_mm: String(mmToStore(maxX - minX)),
     height_mm: String(mmToStore(maxY - minY)),
-    line_width_mm: String(mmToStore(widthMm > 0 ? widthMm : 0.15)),
+    line_width_mm: String(mmToStore(widthMm > 0 ? widthMm : 0)),
     is_closed: "",
   });
   const segId = ctx.board.nextId("graphic_path_segment", TableId.GraphicPathSegment);
@@ -158,7 +158,7 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       origin_y_mm: String(mmToStore(minY)),
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
-      line_width_mm: String(mmToStore(arc.widthMm > 0 ? arc.widthMm : 0.15)),
+      line_width_mm: String(mmToStore(arc.widthMm > 0 ? arc.widthMm : 0)),
     });
     const segId = ctx.board.nextId("graphic_path_segment", TableId.GraphicPathSegment);
     ctx.board.table("graphic_path_segment").add({

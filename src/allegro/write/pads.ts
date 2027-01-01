@@ -3,7 +3,7 @@
  * Copper and oversized mask FIG_SHAPE rings retain native line/arc records in pad_geometry_contour_segment.
  */
 
-import { padContourDbu, positionDbu } from "./position.js";
+import { padContourDbu, placedPinDbu, positionDbu } from "./position.js";
 import { LEGACY_OUTLINE_MAX, writePadGeometryContour } from "../../board/padContour.js";
 import { LayerType } from "../../kicad/layers.js";
 import { mmToStore } from "../layers.js";
@@ -268,7 +268,12 @@ function applyShape(source: AllegroPadLayer): {
     };
   }
   const circle = Math.abs(source.sizeXMm - source.sizeYMm) < 1e-4;
-  if (source.figType === 2 || (source.figType === 3 && circle) || (source.figType === 0 && circle)) {
+  // 正多边形保留对边距与外接圆直径。两轴必须来自同一个等轴槽。
+  if (source.figType === 3 && source.sizeXMm > 0 && source.sizeXMm === source.sizeYMm) {
+    return { geometryType: 5, shapeClass: "octagon", width, height, corner: 0, custom: false,
+      diameter: mmToStore(source.sizeXMm / Math.cos(Math.PI / 8)) };
+  }
+  if (source.figType === 2 || (source.figType === 0 && circle)) {
     return {
       geometryType: 2,
       shapeClass: "circle",
@@ -600,6 +605,9 @@ export function writePads(ctx: WriteCtx): void {
       // Quarter turns preserve integer source coordinates even when sin/cos leave a float residual.
       const onGrid = place.angleDeg % 90 === 0;
       const world = mapLocal(pad.xMm, pad.yMm, place.xMm, place.yMm, place.angleDeg, mirror);
+      // 同定义的其它放置不能借用当前实例位置。
+      const center=placedPinDbu(ctx.src.units,world,onGrid,
+        place.key===pad.sourceInstKey ? pad.instanceCenterRaw : undefined);
       const thru = pad.drillMm > 0;
       const net = resolveNetName(ctx.nets, pad.netName);
       const pinId = ctx.edit.nextId("component_pin", TableId.ComponentPin);
@@ -609,8 +617,8 @@ export function writePads(ctx: WriteCtx): void {
         id: pinId,
         symbol_pin_def_id: pinDefIds[i]!,
         net_id: String(net.id || 0),
-        abs_x_mm: String(positionDbu(ctx.src.units, world.x, onGrid)),
-        abs_y_mm: String(positionDbu(ctx.src.units, world.y, onGrid)),
+        abs_x_mm: String(center.x),
+        abs_y_mm: String(center.y),
         layer_from_id: String(thru ? top : layer),
         layer_to_id: String(thru ? bot : layer),
         is_mechanical: pad.isMechanical ? "1" : "0",
@@ -699,6 +707,7 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
           : "",
       geometry_type: String(shape.geometryType),
       shape_class: shape.shapeClass,
+      ...(shape.shapeClass === "octagon" ? { polygon_side_count: "8" } : {}),
       width_mm: String(shape.width),
       height_mm: String(shape.height),
       diameter_mm: String(shape.diameter),

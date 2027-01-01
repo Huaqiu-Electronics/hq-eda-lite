@@ -11,21 +11,27 @@ function escapeTitle(title: string) {
   return title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-// 按图像视口宽度切换细线显示。只处理纯线图，曝光、镂空和导出的几何数据保持原样。
+// 按图像视口宽度切换细线显示。仅纯线图和钻孔图例的描边参与，曝光与镂空保持原样。
 export function previewSvg(layer: Film) {
   const svg = layer.svg;
-  if (layer.drill || layer.negative || /<(?:defs|mask|use|circle|rect|polygon)\b/.test(svg)) return svg;
+  if (layer.drill || layer.negative || /<mask\b/.test(svg)) return svg;
+  if (!layer.drillLegend && /<(?:defs|use|circle|rect|polygon)\b/.test(svg)) return svg;
   const widths = new Set<string>();
   for (const path of svg.matchAll(/<path\b[^>]*>/g)) {
-    if (!path[0].includes('fill="none"')) return svg;
+    // 图例中的光圈宏与填充符号无需加粗，也不能让它们关闭整张图的细线显示。
+    if (!path[0].includes('fill="none"')) {
+      if (layer.drillLegend) continue;
+      return svg;
+    }
     const width = path[0].match(/\bstroke-width="([\d.eE+-]+)"/)?.[1];
     if (width && Number.isFinite(Number(width)) && Number(width) > 0) widths.add(width);
   }
   if (!widths.size) return svg;
   // SVG 坐标以千分之一文件单位表示。原笔宽达到一像素后自动恢复正常缩放。
   const span = 1000 * layer.w / (layer.unit === "in" ? 25.4 : 1);
+  const stroke = layer.drillLegend ? '[fill="none"]' : "";
   const rules = Array.from(widths, w =>
-    `@media (max-width:${span / Number(w)}px){path[stroke-width="${w}"]{vector-effect:non-scaling-stroke;stroke-width:1px}}`);
+    `@media (max-width:${span / Number(w)}px){path[stroke-width="${w}"]${stroke}{vector-effect:non-scaling-stroke;stroke-width:1px}}`);
   return svg.replace("</svg>", `<style>${rules.join("")}</style></svg>`);
 }
 

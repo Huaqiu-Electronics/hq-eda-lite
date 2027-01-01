@@ -258,8 +258,9 @@ export function readPadGeom17(
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     };
     // type=6 is FIG_RECTANGLE (AllegroPadShape); type=12→11 oblong（同 padScan/Native16）。
-    if (slot.figType === 3) {
-      layer.figType = Math.abs(layer.sizeXMm - layer.sizeYMm) < 1e-4 ? 2 : 5;
+    // 类型 3 以原生对边距定义正八边形，不按近似等轴转为圆。
+    if (slot.figType === 3 && slot.w !== slot.h) {
+      layer.figType = 5;
     } else if (slot.figType === kFigOblong12) {
       layer.figType = kFigOblong2;
     }

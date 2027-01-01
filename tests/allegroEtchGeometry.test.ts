@@ -164,3 +164,34 @@ test("17.2 载荷低字节不能抢占同父同键的弧段，状态位和反向
       tag===0x40000015 || tag===0x40000215 ? [10,30,10] : undefined);
   }
 });
+
+test("17.2 相同父键和段键的无效三元组不能遮住 VOID 整圆", () => {
+  const data = Buffer.alloc(576);
+  const parent = 73, key = 88, units = new AllegroUnits(3, 1000);
+  data.writeUInt32LE(0x140400);
+  const arc = (at: number, x: number, radius: number) => {
+    // 两条记录都满足字对齐、类型和链回指，旧浮点槽位置也可读出非零数。
+    [0x40000001,key,parent,parent,32,0,0,60,40,60,40].forEach((n,i)=>data.writeUInt32LE(n,at+4*i));
+    for (const [j,v] of [x,40,radius].entries()) {
+      const raw = Buffer.alloc(8);
+      raw.writeDoubleLE(v);
+      data.writeUInt32LE(raw.readUInt32LE(4),at+44+8*j);
+      data.writeUInt32LE(raw.readUInt32LE(0),at+48+8*j);
+    }
+  };
+  const scan = () => {
+    const nodes = new Map<number, SegNode[]>();
+    indexArcNodes(data, {} as BoardBox, makeArcLayout(false), units, new Set([parent]), nodes);
+    return nodes.get(key);
+  };
+  for (const [x,r] of [[50,0],[50,-10],[Infinity,10],[50,NaN]] as const) {
+    arc(112,x,r);
+    assert.equal(scan(),undefined);
+    arc(336,50,10);
+    const hits=scan();
+    assert.equal(hits?.length,1);
+    assert.equal(hits?.[0]?.fileOff,336);
+    assert.equal(hits?.[0]?.radiusMm,0.01);
+    data.fill(0,336);
+  }
+});

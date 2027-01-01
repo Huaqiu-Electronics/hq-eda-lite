@@ -17,6 +17,8 @@ interface Bounds {
 interface FilmInfo extends Bounds {
   name: string;
   drill: boolean;
+  /** Allegro 钻孔图例的文字与表格可在缩小时按一像素显示。 */
+  drillLegend?: boolean;
   color: string;
   unit: "mm" | "in";
   format: string;
@@ -39,6 +41,17 @@ export interface GerberDocument {
 type Drawing = { svg: string } | { defs: string; artwork: string };
 type PlotResult = Omit<FilmInfo, "name" | "color"> & Drawing | { error: string };
 type PlottedFilm = FilmInfo & Drawing;
+
+// NCLEGEND 与孔位符号同片时仍是说明图。若声明了铜层等制造数据，按实际笔宽绘制。
+function isDrillLegend(data: Buffer) {
+  const header = data.toString("latin1", 0, 8192).split("%", 1)[0];
+  let legend = false;
+  for (const [, layer] of header.matchAll(/^G0?4[ \t]+Layer:[ \t]*([^*\r\n]+)\*/gim)) {
+    if (!/^(?:MANUFACTURING|BOARD GEOMETRY|DRAWING FORMAT)\//i.test(layer)) return false;
+    if (/^MANUFACTURING\/(?:NCLEGEND|NCDRILL_LEGEND)(?:-|$)/i.test(layer.trim())) legend = true;
+  }
+  return legend;
+}
 
 /** IPNEG 反转整个图像平面。用整组图层的共同包围盒限定预览，显隐切换不会改变曝光范围。 */
 function exposureBounds(films: PlottedFilm[]): Bounds {
@@ -109,6 +122,8 @@ export async function plotGerber(set: FilmSet): Promise<GerberDocument> {
       bytes += "svg" in result ? Buffer.byteLength(result.svg)
         : Buffer.byteLength(result.defs) + Buffer.byteLength(result.artwork);
       if (bytes > 192 * 1024 * 1024) throw Error("Gerber 预览数据过大，请减少图层");
+      // 仅标记正片。保留原始 SVG，避免预览笔宽进入几何导出或清除蒙版。
+      if ("svg" in result && !result.drill && isDrillLegend(data)) result.drillLegend = true;
       films.push({ name: file.name, color, ...result });
     }
   } finally {

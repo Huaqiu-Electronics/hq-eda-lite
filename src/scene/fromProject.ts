@@ -4,6 +4,7 @@
 import zlib from "zlib";
 import { boardToCloud, cloudToNdjson } from "./cloud";
 import { appendLabels } from "./sceneLabels";
+import { packageSegsToWorld } from "../board/packageLocal";
 import { cellInt, cellNum, decodeBlobCell, type ProjectTables } from "../../orm";
 import { selectActualCopper } from "../board/copper/storedGeometry";
 import { conductorLayers } from "../board/layerSpan";
@@ -308,6 +309,7 @@ function projectToBoardItems(proj) {
       width: cellNum(row, "width_mm"),
       height: cellNum(row, "height_mm"),
       diameter: cellNum(row, "diameter_mm"),
+      rotation: Number(row.rotation_deg || 0) || 0,
       is_filled: cellInt(row, "is_filled") !== 0,
     });
   }
@@ -349,7 +351,8 @@ function projectToBoardItems(proj) {
     const meta = areaFigs.get(figId);
     if (!meta) continue;
     if (meta.geometry_type === 2 && meta.diameter > 0) continue;
-    const rawSegs = (segsByContour.get(cid) || []).slice().sort((a, b) => a.seq - b.seq);
+    const sorted: any[] = (segsByContour.get(cid) || []).slice().sort((a, b) => a.seq - b.seq);
+    const rawSegs = packageSegsToWorld(meta, sorted);
     if (!rawSegs.length) continue;
     const lid = areaLayer(meta);
     const kind = areaKind(meta.figure_type, lid, meta.name);

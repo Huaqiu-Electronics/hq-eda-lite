@@ -640,7 +640,8 @@ export function parseAltiumArcs(
     const net = rd16(b, 3);
     arc.startDeg = b.readDoubleLE(25);
     arc.endDeg = b.readDoubleLE(33);
-    if (arc.widthMm <= 0) arc.widthMm = 0.15;
+    // 源 WIDTH=0 对应样例 Gerber 的零孔径，不能改写成缺省笔宽。
+    if (arc.widthMm < 0) arc.widthMm = 0;
     // 整圆 = 起终角重合（逆时针跨度 ≡ 0 mod 360，含 0→360）。
     // 勿用 |end-start|≥359：359.74→0.256 是 0.5° 短弧（AD016 D_P 圆角）；
     // 2.121→1.909 是 359.79° 开弧（GND 圆环留缺口），也不是整圆。

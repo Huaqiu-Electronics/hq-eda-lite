@@ -93,7 +93,8 @@ export function renderGraphicPaths(
     }
     pathMeta.set(id, {
       layer,
-      width: defaultGraphicStrokeMm(layer, rawW),
+      // Altium 正式表里的零线宽就是零孔径，不能套用缺省笔宽。
+      width: usage.includes("altium") ? Math.max(0, rawW) : defaultGraphicStrokeMm(layer, rawW),
       shape,
       ox,
       oy,
@@ -350,7 +351,8 @@ export function renderGraphicPaths(
     } else {
       // 层上已声明的板图、装配定位描边不能被通用绘图最小笔宽放大。
       strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts,
-        boardStroke || context.fromKicad || m.usage === "allegro_placement", allegroNeg(m.layer));
+        boardStroke || context.fromKicad || m.usage === "allegro_placement" || m.usage.includes("altium"),
+        allegroNeg(m.layer));
     }
     hasProfileStrokes ||= m.profileStroke;
   }

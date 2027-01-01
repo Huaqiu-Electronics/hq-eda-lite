@@ -4,6 +4,16 @@ import type { GerbvImage } from "./gerbvNative";
 import type { GerbvSession } from "./gerbvSession";
 import { axisAlignedRectMmFromSegs } from "./gerbvShapeGeometry";
 
+/** 只执行导入写入的正式次序。旧工程属性缺失或损坏时保持原批次。 */
+export function allegroPourOrder(value: unknown): number {
+  if (!value) return 0;
+  try {
+    const props=JSON.parse(String(value));
+    return props?.version===1 && Number.isSafeInteger(props.pour_order) && props.pour_order>0
+      ? props.pour_order : 0;
+  } catch { return 0; }
+}
+
 /** Hole coordinates and dimensions are in mm after projection from the DBU segment table. */
 export type PourFlash = {
   x: number;

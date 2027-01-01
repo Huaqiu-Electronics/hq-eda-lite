@@ -159,6 +159,8 @@ export function indexArcNodes(
     // 校验完成前不将圆心或弦长量化为目标工程的整数 DBU。
     const legacy = f32(data, i + arcLay.legacyOff);
     const native = readArcTriple(data, i + arcLay.legacyOff);
+    // 17.2 的三元组必须完整且半径为正。无效载荷不能先占同父同键的 ARC。
+    if (native172 && !native) continue;
     const chord = Math.hypot(ex - sx, ey - sy);
     if (
       native &&

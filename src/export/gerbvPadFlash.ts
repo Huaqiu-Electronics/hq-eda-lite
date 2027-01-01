@@ -343,6 +343,13 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
       return;
     }
+    // 等轴正八边形的局部首顶点在 22.5°。关于局部 Y 轴镜像后顶点集合不变。
+    if (exportProfile.vendor === "allegro" && p.shape === "octagon" && p.w > 0 && p.w === p.h) {
+      if (!img.addFlashRegularPolygon) throw new Error("js-gerbv 缺少正多边形光圈支持");
+      const diameter = dbuMm(p.w) / Math.cos(Math.PI / 8);
+      img.addFlashRegularPolygon(dbuMm(p.x), dbuMm(p.y), diameter, 8, (normAngle + 22.5) % 45, clear);
+      return;
+    }
     // 八边形的四条斜边为 45°，两个轴使用同一切角长度，旋转前在局部坐标构造。
     if (p.shape === "octagon" || p.shape === "octagonal") {
       const hw = dbuMm(p.w) / 2;

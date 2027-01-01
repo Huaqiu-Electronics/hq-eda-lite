@@ -137,3 +137,34 @@ test("Allegro 阻焊两面保留原始闭合弧，超出 AM4 容量时可直接�
     assert.ok(lines.every(edge => edge.st === 1));
   }
 });
+
+test("等轴 3 号槽以正式正八边形保留对边距，旋转后用外接圆直径闪盘", () => {
+  const rows: Record<string, string>[] = [];
+  const edit = {
+    nextId: () => String(rows.length + 1),
+    addNode() {},
+    table(name: string) {
+      assert.equal(name, "pad_geometry");
+      return { add: (row: Record<string, string>) => rows.push(row) };
+    },
+  };
+  const write = padGeometryWriter({ edit } as unknown as WriteCtx, "77", 0, 1);
+  for (const [figType, h] of [[3, 2], [2, 2], [3, 2.00001]] as const) {
+    write(0, "Begin", { layerIndex: 0, sizeXMm: 2, sizeYMm: h, figType, sourceFigType: figType, outline: [] });
+  }
+  // 同尺寸圆形和近等轴的非正多边形均不共享这个光圈。
+  assert.deepEqual(rows.map(v => v.shape_class), ["octagon", "circle", "rect"]);
+  const g = rows[0]!;
+  assert.deepEqual([g.geometry_type,g.polygon_side_count,g.width_mm,g.height_mm,g.diameter_mm],
+    ["5","8","2000000","2000000","2164784"]);
+  const context = { exportProfile: { vendor: "allegro" } } as GerbvSession;
+  const flash = createGerbvPadFlash(context, 0, 0, () => assert.fail("unexpected opening"));
+  const calls: unknown[][] = [];
+  const img = { addFlashRegularPolygon(...args: unknown[]) { calls.push(args); } } as unknown as GerbvImage;
+  for (const mirrored of [false, true]) {
+    const pad = { x: -3e6, y: 8e6, w: 2e6, h: 2e6, shape: g.shape_class, angle: 105,
+      layer: 0, mirrored } as PinPadGeom;
+    flash(img, pad, mirrored, undefined, false);
+  }
+  assert.deepEqual(calls, [false,true].map(clear=>[-3,8,2/Math.cos(Math.PI/8),8,37.5,clear]));
+});

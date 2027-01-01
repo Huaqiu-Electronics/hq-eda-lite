@@ -3,6 +3,7 @@ import { arcCenterDbu } from "./position.js";
 import { LayerType } from "../../kicad/layers.js";
 import { V5_LAYER_TYPE } from "../../board/v5Layers.js";
 import { copperLayerId, mmToStore } from "../layers.js";
+import { resolvePourOrder } from "../pourOrder.js";
 import type { AllegroPt } from "../types.js";
 import { TableId, resolveNetName, type WriteCtx } from "./context.js";
 
@@ -10,9 +11,9 @@ const kDupMm = 1e-4;
 
 // Allegro 的实铜和孔直接写入 ACTUAL 轮廓，基础属性不携带任何填充配方。
 // 编辑源与出片结果使用独立的几何版本，避免再套宿主的成面规则。
-const pourProperties = JSON.stringify({
+const pourProperties = (order: number) => JSON.stringify({
   version: 1, schema: "pcb.copper.base.v1", source_kind: 2, fill_mode: 1,
-  update_mode: 0, priority: 0, pour_order: 0, rule_keys: "",
+  update_mode: 0, priority: 0, pour_order: order, rule_keys: "",
 });
 
 /** Peel a duplicate close point and keep the arc that arrives back at the start. */
@@ -171,6 +172,7 @@ function addGeom(
 
 export function writePours(ctx: WriteCtx): void {
   const { src: board, edit, copper, nets, stats } = ctx;
+  const orders = resolvePourOrder(board);
   let pourWritten = 0;
 
   for (let i = 0; i < board.pours.length; i++) {
@@ -199,7 +201,7 @@ export function writePours(ctx: WriteCtx): void {
       figure_name: `al_pour_${pourWritten}`,
       geometry_type: "4",
       layer_id: String(layerId),
-      properties_json: pourProperties,
+      properties_json: pourProperties(orders[i]!),
       net_id: net.id > 0 ? String(net.id) : "",
       min_x: String(mmToStore(minX)),
       min_y: String(mmToStore(minY)),

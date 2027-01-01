@@ -192,7 +192,8 @@ function parseTracks(
     const overlay = (layer === 33 || layer === 34) && b[2] !== 2;
     const copper = nativeGrid && layer >= 1 && layer <= 32 && b[2] !== 2;
     let widthMm = (overlay ? altiumPlotMmFromAu : copper ? auToMmRaw : auToMm)(rdI32(b, 29));
-    if (widthMm <= 0) widthMm = 0.15;
+    // 源 WIDTH=0 对应样例 Gerber 的零孔径，不能改写成缺省笔宽。
+    if (widthMm < 0) widthMm = 0;
     const mask = maskByStreamIdx?.get(streamIdx);
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
     // 上下丝印与铜走线共用相对设计原点的绘图网格。

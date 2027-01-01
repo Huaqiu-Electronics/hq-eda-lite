@@ -145,7 +145,8 @@ export function commitAsciiTrack(
   const width = props.get("WIDTH") ?? "";
   const copper = nativeGrid && layer <= 32 && !keepout;
   let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : (copper ? asciiLenMmFlash : asciiLenMm)(width);
-  if (widthMm <= 0) widthMm = 0.15;
+  // 源 WIDTH=0 对应样例 Gerber 的零孔径，不能改写成缺省笔宽。
+  if (widthMm < 0) widthMm = 0;
   const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None").trim().toLowerCase();
   const solderMaskExpMode =
     maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
@@ -669,7 +670,8 @@ export function commitAsciiArc(
   const width = props.get("WIDTH") ?? "";
   const copper = nativeGrid && layer <= 32 && !keepout;
   let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : (copper ? asciiLenMmFlash : asciiLenMm)(width);
-  if (widthMm <= 0) widthMm = 0.15;
+  // 源 WIDTH=0 对应样例 Gerber 的零孔径，不能改写成缺省笔宽。
+  if (widthMm < 0) widthMm = 0;
   const coord = overlay ? asciiCoordMmFlash : asciiCoordMm;
   const radiusMm = (overlay ? asciiLenMmFlash : asciiLenMm)(props.get("RADIUS") ?? "");
   if (radiusMm <= 0) return false;

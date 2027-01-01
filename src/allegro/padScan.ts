@@ -184,9 +184,8 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       layer.sizeYMm > 0
     ) {
       if (type === 12) layer.figType = 11;
-      else if (type === 3) {
-        layer.figType = Math.abs(layer.sizeXMm - layer.sizeYMm) < 1e-4 ? 2 : 5;
-      }
+      // 等轴类型 3 是正八边形，铜盘和工艺开窗保留共同的类型。
+      else if (type === 3 && layer.sizeXMm !== layer.sizeYMm) layer.figType = 5;
       // 金标对偏置圆/长圆/矩形仍闪原生光圈；偏移写入 pad_geometry，不烘焙轮廓。
       layer.offsetXMm = dx;
       layer.offsetYMm = dy;
@@ -244,9 +243,7 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       return null;
     }
     if (type === 12) layer.figType = 11;
-    else if (type === 3) {
-      layer.figType = Math.abs(sizeXMm - sizeYMm) < 1e-4 ? 2 : 5;
-    }
+    else if (type === 3 && sizeXMm !== sizeYMm) layer.figType = 5;
     // 工艺槽局部偏移与铜槽同一规则：写入 offset，金标仍闪原生光圈。
     layer.offsetXMm = dx;
     layer.offsetYMm = dy;
