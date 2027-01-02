@@ -12,6 +12,28 @@ async function drill(text: string) {
   return doc.layers[0];
 }
 
+test("停车坐标和后续程序不参与宽度检测、重复孔展开或绘制", async () => {
+  const start = "METRIC,LZ\nT1C0.6\n%\nT1\nX010Y005\n";
+  const one = await drill(start);
+  for (const end of ["M30X0Y0", "  M00 Y-12345678 ; park", "M30 ; end"]) {
+    const layer = await drill(start + end + "\r\n;FILE_FORMAT=2:4\nR10000X1.0\n");
+    assert.equal(layer.svg, one.svg);
+    assert.deepEqual(layer.notes, one.notes);
+  }
+  // 默认格式的图案指令 M02 与相似前缀均不能提前截断。
+  const two = await drill(start + ";M30\nM300\nM02\nM09X0Y0\nM06Y12345678\nX015\n");
+  assert.equal(two.svg, (await drill(start + "X015\n")).svg);
+});
+
+test("FMAT,1 在槽后用 G81 回钻，M00 暂停后从原坐标继续，M02 结束", async () => {
+  const start = "METRIC\nT1C0.6\nM95\nT1\nG00X1.0Y2.0\nM15\nG01X5.0Y2.0\nM16\n";
+  const hits = "G91\nX5.0Y3.0\nX5.0\n";
+  const old = await drill("FMAT,1\n" + start + "M00X0Y0\nM01Y4.0\nG81\n" + hits + "M02X0Y0\nX1.0\n");
+  const current = await drill("FMAT,2\n" + start + "G05\n" + hits);
+  assert.equal(old.svg, current.svg);
+  assert.deepEqual([old.x, old.y, old.w, old.h].map(v => Math.round(v * 10)), [7, 17, 146, 36]);
+});
+
 test("KiCad keep zeros 保留完整位数，首孔以零开头或结尾均无需猜测", async () => {
   for (const gap of [" ", ""]) {
     const head = `;${gap}FORMAT={2:5/ absolute / metric / keep zeros}\nMETRIC\nT1C0.600\n%\nG90\nT1\n`;

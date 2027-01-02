@@ -341,6 +341,12 @@ export function altiumMinPolygonArea(props: PropMap, enabled = isTrue(props.get(
   return Number.isSafeInteger(area) && area > 0 ? area : undefined;
 }
 
+/** 斜向和正交网格由实际线弧成像，未铺丝印不能直接使用设计外框填充。 */
+export function hatchedOverlay(props: PropMap, layer: number): boolean {
+  if ((layer !== 33 && layer !== 34) || props.get("POURINDEX")?.trim() !== "-1") return false;
+  return /^(45|90)degree$/i.test(props.get("HATCHSTYLE")?.trim() ?? "");
+}
+
 /** 未铺且已失效的阻焊边界仍占据原记录下标，实际区域稍后由该下标关联。 */
 export function invalidMaskBase(props: PropMap, layer: number): boolean {
   return (layer === 37 || layer === 38) && props.get("POURINDEX")?.trim() === "-1" &&
@@ -365,6 +371,7 @@ export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly
   if (layer <= 0) return false;
   poly.altiumLayer = layer;
   poly.invalidMaskBase = invalidMaskBase(props, layer);
+  poly.hatchedOverlay = hatchedOverlay(props, layer);
   poly.name = decodePackedName(props.get("NAME") ?? "").trim();
   const netRaw = (props.get("NET") ?? "").trim();
   if (netRaw && netRaw.toLowerCase() !== "none") {
@@ -477,6 +484,11 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     if (body.length >= 90) {
       pad.pasteExpMm = auToMm(rdI32(body, 86));
       pad.pasteFromRule = body[101] !== 2;
+      // Pads6 手动模式下，字节 185 的位 3、4 分别是通孔顶、底锡膏许可。
+      if (!pad.pasteFromRule && body.length > 185) {
+        pad.thPasteTop = !!(body[185]! & 0x08);
+        pad.thPasteBot = !!(body[185]! & 0x10);
+      }
     }
     if (body.length >= 94) {
       pad.solderExpMm = auToMm(rdI32(body, 90));
@@ -644,6 +656,9 @@ export function parseAltiumArcs(
       fullCircle: false,
       solderMaskExpMode: maskByStreamIdx?.get(streamIdx)?.mode ?? 0,
       solderMaskExpMm: maskByStreamIdx?.get(streamIdx)?.maskMm ?? 0,
+      // 同一流下标同时携带两种制造声明，不能由阻焊模式决定钢网。
+      pasteMaskExpMode: maskByStreamIdx?.get(streamIdx)?.pasteMode ?? 0,
+      pasteMaskExpMm: maskByStreamIdx?.get(streamIdx)?.pasteMm ?? 0,
     };
     const net = rd16(b, 3);
     arc.startDeg = b.readDoubleLE(25);

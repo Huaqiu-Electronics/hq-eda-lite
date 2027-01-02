@@ -41,6 +41,9 @@ export interface AltiumSeg {
   solderMaskExpMode?: number;
   /** 手动阻焊单边外扩，毫米，零值表示原笔宽。 */
   solderMaskExpMm?: number;
+  /** 独立锡膏开窗模式及手动单边外扩，毫米。 */
+  pasteMaskExpMode?: number;
+  pasteMaskExpMm?: number;
 }
 
 export interface AltiumLine {
@@ -167,6 +170,9 @@ export interface AltiumPad {
   /** 锡膏外扩（mm）。语义同 `solderExpMm` / `pasteFromRule`。 */
   pasteExpMm: number;
   pasteFromRule: boolean;
+  /** 通孔钢网按面授权。缺省不生成开窗，阻焊盖油状态独立。 */
+  thPasteTop?: boolean;
+  thPasteBot?: boolean;
   altiumLayer: number;
   compIndex: number;
   netName: string;
@@ -281,6 +287,9 @@ export interface AltiumArc {
   solderMaskExpMode?: number;
   /** 手动阻焊单边外扩，毫米，零值表示原笔宽。 */
   solderMaskExpMm?: number;
+  /** 独立锡膏开窗模式及手动单边外扩，毫米。 */
+  pasteMaskExpMode?: number;
+  pasteMaskExpMm?: number;
 }
 
 export interface AltiumTextFmt {
@@ -427,6 +436,8 @@ export interface AltiumRegion {
 export interface AltiumPoly {
   /** 失效的未铺阻焊边界不能代替实际填充岛。独立线弧保留在各自的记录中。 */
   invalidMaskBase?: boolean;
+  /** 未铺的丝印网格保留设计边界和岛索引，不能将外环绘制成实心。 */
+  hatchedOverlay?: boolean;
   /** AD 铺铜次序，独立于 Region 引用的 Polygon 记录下标。 */
   pourIndex?: number;
   /** 仅在 Polygon 启用 REMOVENECKS 且阈值有效时提供。 */
@@ -565,6 +576,9 @@ export interface AltiumRule {
   solderFromHole?: boolean;
   /** 锡膏按铜盘面积调整的百分比，可为负。 */
   pastePercent?: number;
+  /** 通孔钢网按面授权。缺省不生成开窗，阻焊盖油状态独立。 */
+  thPasteTop?: boolean;
+  thPasteBot?: boolean;
   /** PlaneConnect `PAD.PLANECONNECTSTYLE`（All 规则分流）；空则回退 style。 */
   stylePad?: string;
   /** PlaneConnect `VIA.PLANECONNECTSTYLE`；空则回退 style。 */

@@ -2,7 +2,7 @@
 
 import { isLayout142 } from "./layout25.js";
 import { i32, u32 } from "./buf.js";
-import { emptyPt, type AllegroBoard, type AllegroGfx, type AllegroPad, type AllegroPoly, type AllegroPt, type AllegroSeg, type AllegroVia } from "./types.js";
+import { emptyPt, type AllegroBoard, type AllegroGfx, type AllegroPad, type AllegroPadLayer, type AllegroPoly, type AllegroPt, type AllegroSeg, type AllegroVia } from "./types.js";
 
 type Rec = { type: number; at: number };
 
@@ -88,8 +88,32 @@ function chainPoints(
   return pts;
 }
 
+/** 15.5 和 15.6 的工艺层槽每项 28 字节，层号是栈的局部面。 */
+function processLayout15(magic: number): boolean {
+  const family = magic & 0xffffff00;
+  return family === 0x120a00 || family === 0x120f00;
+}
+
+function processSlots(data: Buffer, at: number, board: AllegroBoard): AllegroPadLayer[] {
+  const slots: AllegroPadLayer[] = [];
+  if (!processLayout15(board.magic)) return slots;
+  // 这四个槽都位于已校验的外层铜槽之前。跳过中间的钻孔、避让等槽。
+  for (const [offset, layerIndex] of [[112, -1], [224, -2], [252, -3], [280, -4]] as const) {
+    const pos = at + offset;
+    const sourceFigType = i32(data, pos);
+    const sizeXMm = rawMm(board, i32(data, pos + 4));
+    const sizeYMm = rawMm(board, i32(data, pos + 8));
+    // 仅接收有完整尺寸的居中标准图元。自定义轮廓不能用包围盒代替。
+    if (![2, 5, 6, 11, 12].includes(sourceFigType) || i32(data, pos + 12) || i32(data, pos + 16)) continue;
+    if (!(sizeXMm > 0 && sizeXMm < 50 && sizeYMm > 0 && sizeYMm < 50)) continue;
+    slots.push({ layerIndex, sizeXMm, sizeYMm, sourceFigType,
+      figType: sourceFigType === 12 ? 11 : sourceFigType, outline: [] });
+  }
+  return slots;
+}
+
 function readPadstacks(data: Buffer, start: number, names: Map<number, string>, board: AllegroBoard) {
-  const stacks = new Map<number, { name: string; drillMm: number; sizeXMm: number; sizeYMm: number; figType: number }>();
+  const stacks = new Map<number, { name: string; drillMm: number; sizeXMm: number; sizeYMm: number; figType: number; tech: AllegroPadLayer[] }>();
   const inline = isLayout142(board.magic);
   // 14.2 的栈名在记录内。每个层槽 28 字节，外层铜位于阻焊和钢网之后。
   const copper = inline ? 0x19c : 0x1a4;
@@ -106,7 +130,7 @@ function readPadstacks(data: Buffer, start: number, names: Map<number, string>, 
     stacks.set(key, {
       name: inline ? data.toString("latin1", at + 12, at + 32).split("\0")[0]! : names.get(u32(data, at + 12)) ?? "",
       drillMm: rawMm(board, u32(data, at + (inline ? 0x20 : 0x10))),
-      sizeXMm: w, sizeYMm: h, figType: shape,
+      sizeXMm: w, sizeYMm: h, figType: shape, tech: processSlots(data, at, board),
     });
   }
   return stacks;
@@ -204,9 +228,13 @@ export function loadAllegro15(
           sizeYMm: sizeY,
           drillMm,
           figType,
-          layerGeometries: [...new Set(layers)].map((layerIndex) => ({
-            layerIndex, sizeXMm: sizeX, sizeYMm: sizeY, figType, outline: [],
-          })),
+          // 与铜面同步换轴。写库时统一处理底面，避免改动共享栈。
+          layerGeometries: [
+            ...[...new Set(layers)].map(layerIndex => ({
+              layerIndex, sizeXMm: sizeX, sizeYMm: sizeY, figType, outline: [],
+            })),
+            ...(stack?.tech ?? []).map(g => swap ? { ...g, sizeXMm: g.sizeYMm, sizeYMm: g.sizeXMm } : { ...g }),
+          ],
           hasCopper: true,
           stackName: stack?.name ?? "",
           netName: "",
@@ -283,14 +311,31 @@ export function loadAllegro15(
       netName: netName(data, index, names, u32(data, at + 0x0c)),
       layerFromIndex: 0,
       layerToIndex: Math.max(0, board.copperCount - 1),
-      layerGeometries: [],
+      // 旧版 VIA 用一份铜槽贯穿整栈。一旦声明工艺槽，写库就按逐层定义处理，
+      // 必须同时保留原来的跨层铜环，否则仅有开窗的栈会被解释为无铜孔。
+      layerGeometries: stack.tech.length ? [
+        ...Array.from({ length: board.copperCount }, (_, layerIndex) => ({
+          layerIndex, figType: stack.figType, sizeXMm: stack.sizeXMm, sizeYMm: stack.sizeYMm, outline: [],
+        })),
+        ...stack.tech.map(g => ({ ...g })),
+      ] : [],
     });
   }
 
   for (let at = objectStart; at + 0x30 <= data.length; at += 4) {
-    if (!FLAG.has(data[at]!) || data[at + 1] !== 0xa0 || data[at + 2] !== 6) continue;
-    const layer = data[at + 3]!;
-    if (layer >= board.copperCount || isDefinition(u32(data, at + 12))) continue;
+    if (!FLAG.has(data[at]!) || data[at + 1] !== 0xa0) continue;
+    const kind = data[at + 2]!, layer = data[at + 3]!;
+    const parent = u32(data, at + 12);
+    // 板级 SHAPE 的归属键在文件头 +0x54。封装还允许板上实例，排除未放置的库定义。
+    if (kind === 6) {
+      if (layer >= board.copperCount || isDefinition(parent)) continue;
+    } else {
+      if (!processLayout15(board.magic) || !parent || u32(data, at + 0x24) !== 1) continue;
+      const global = parent === u32(data, 0x54);
+      const mask = kind === 1 && global && (layer === 0xee || layer === 0xed);
+      const pkg = kind === 9 && (global || instances.has(parent)) && [0xf4, 0xf3, 0xed, 0xec].includes(layer);
+      if (!mask && !pkg) continue;
+    }
     const owner = u32(data, at + 4);
     const pts = chainPoints(data, index, board, u32(data, at + 0x1c), owner);
     if (pts.length < 3) continue;
@@ -305,6 +350,13 @@ export function loadAllegro15(
       const hole = chainPoints(data, index, board, u32(data, vat + 0x10), voidKey);
       if (hole.length >= 3) holes.push(hole);
       voidKey = u32(data, vat + 8);
+    }
+    // BOARD 的 ED 是底阻焊，PACKAGE 的 ED 是顶钢网。实填轮廓保留自己的内环。
+    if (kind !== 6) {
+      gfx.push({ layerIndex: 0, pts, holes, widthMm: 0, closed: true, filled: true,
+        use: kind === 9 && layer <= 0xed ? "pastemask" : "soldermask",
+        onBottom: kind === 1 ? layer === 0xed : layer === 0xf3 || layer === 0xec });
+      continue;
     }
     pours.push({ layerIndex: layer, netName: "", pts, holes, sourceKey: owner });
   }

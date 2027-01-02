@@ -31,6 +31,7 @@ function isScopeAll(scope: string): boolean {
   return scope.trim().toLowerCase() === "all";
 }
 
+// ASCII 可能同时给查询表达式和旧版分项，优先保留完整表达式供焊盘匹配。
 function asciiScope1(props: PropMap): string {
   let scope = propGet(props, "SCOPE1EXPRESSION").trim();
   if (scope) return scope;
@@ -42,6 +43,7 @@ function asciiScope1(props: PropMap): string {
   return value;
 }
 
+// 供 Rules6 和 ASCII 共用。这里只解析单条声明，优先级在具体图元所属关系确定后求值。
 export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boolean {
   if (props.size === 0) return false;
   const kindRaw = propGet(props, "RULEKIND").trim();
@@ -67,6 +69,7 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
     const value2 = propGet(props, "SCOPE2_0_VALUE").trim();
     rule.scope2 = kind2.toLowerCase() === "board" || value2.toLowerCase() === "board" ? "All" : value2;
   }
+  // 空作用域与 All 不同，未知条件不能扩展到整板。
   rule.scopeAll = isScopeAll(rule.scope1);
   rule.style = "";
   rule.gapMm = 0;
@@ -135,10 +138,16 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
   } else if (kindUp === "SOLDERMASKEXPANSION" || kindUp === "PASTEMASKEXPANSION") {
     rule.gapMm = firstLen(props, ["EXPANSION"]);
     if (kindUp === "PASTEMASKEXPANSION") {
+      // PERCENT 是面积变化百分比。转换为毫米需要焊盘的两轴尺寸，留到写入盘栈时换算。
       const percent = Number(propGet(props, "PERCENT"));
       if (Number.isFinite(percent)) rule.pastePercent = percent;
+      // 许可与外扩来自同一作用域，零外扩也可以有开窗。
+      // 两面缺省都关闭。字段缺失不能继承另一面的许可或焊盘手动模式值。
+      rule.thPasteTop = /^(true|1)$/i.test(propGet(props, "THPADUSETOPPASTE").trim());
+      rule.thPasteBot = /^(true|1)$/i.test(propGet(props, "THPADUSEBOTTOMPASTE").trim());
     }
     if (kindUp === "SOLDERMASKEXPANSION") {
+      // 外扩长度与孔边基准是同一条阻焊规则的组成部分，不能跨作用域取值。
       const fromHole = propGet(props, "SOLDERMASKFROMHOLE").trim().toUpperCase();
       rule.solderFromHole = fromHole === "TRUE" || fromHole === "1";
     }
@@ -155,6 +164,7 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
     rule.style = (
       propGet(props, "PLANECONNECTSTYLE") || propGet(props, "CONNECTSTYLE")
     ).trim();
+    // 负片内电层可以分别指定焊盘与过孔连接方式。通用值只补未指定的一侧。
     rule.stylePad = propGet(props, "PAD.PLANECONNECTSTYLE").trim();
     rule.styleVia = propGet(props, "VIA.PLANECONNECTSTYLE").trim();
     if (!rule.stylePad && rule.style) rule.stylePad = rule.style;
@@ -192,6 +202,7 @@ export function parseAltiumRules(data: Buffer, rules: AltiumRule[], notes: strin
   let pos = 0;
   let skipped = 0;
   while (pos + 6 <= data.length) {
+    // Rules6 每条记录先有两字节前缀，随后四字节长度不含前缀和长度字段。
     pos += 2;
     if (pos + 4 > data.length) break;
     const len = rd32(data, pos);
@@ -199,6 +210,7 @@ export function parseAltiumRules(data: Buffer, rules: AltiumRule[], notes: strin
     if (len === 0 || pos + len > data.length) break;
     let payload = data.subarray(pos, pos + len);
     pos += len;
+    // 先按声明长度定位下一条记录，属性文本只读取第一个零字节之前的内容。
     const z = payload.indexOf(0);
     if (z >= 0) payload = payload.subarray(0, z);
     const props = parseProps(payload.toString("latin1"));

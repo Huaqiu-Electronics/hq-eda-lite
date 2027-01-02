@@ -1,4 +1,4 @@
-import type { AltiumBoard, AltiumPt } from "../types.js";
+import type { AltiumArc, AltiumBoard, AltiumPt, AltiumSeg } from "../types.js";
 import {
   altiumCopperIndex,
   isAltiumCopperLayer,
@@ -184,15 +184,9 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       // Profile 只收 writeBoardOutline 的外框/挖槽。层 74 上的普通区域
       // （AD002 altium_region_2）不是板框，画进 Edge 会多出整块填充。
       if (layerId === LayerType.Outline) continue;
-      // 自由阻焊 Polygon Cutout 只约束铺面，开窗来自下方 Polygon 的实际岛和孔。
-      // 保留封装所属的阻焊图元及显式锡膏图元，独立 Fill 也不受挖空区影响。
-      if (region.kind !== 0) {
-        // 只有 KIND=1 适用封装开窗分支，KIND=2 轮廓不生成正片。
-        if (region.kind !== 1) continue;
-        const al = region.altiumLayer;
-        const componentMask = (al === 37 || al === 38) && (region.compIndex ?? -1) >= 0;
-        if (al !== 35 && al !== 36 && !componentMask) continue;
-      }
+      // 自由的钢网、阻焊挖空只约束铺面。封装内的工艺图元保留，轮廓不生成正片。
+      if (region.kind !== 0 && (region.kind !== 1 || (region.compIndex ?? -1) < 0 ||
+          region.altiumLayer < 35 || region.altiumLayer > 38)) continue;
       ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
     }
     // 显式丝印、锡膏和阻焊正区域共用相对图纸的制造网格。铺面实际岛、挖空区和禁布轮廓保留各自路径。
@@ -264,8 +258,8 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
         );
         ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
       }
-    } else if (!poly.invalidMaskBase) {
-      // 原始边界只在未失效时作为整片填充。真实岛已按自身的孔表写入。
+    } else if (!poly.invalidMaskBase && !poly.hatchedOverlay) {
+      // 网格线条独立出图，真实岛按自己的孔表写入。只有可实填的设计边界才走此分支。
       writeAreaRing(ctx, poly.pts, layerId, poly.name || `altium_poly_${i}`, {
         isFilled: true,
         holes: poly.holes,
@@ -337,10 +331,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
 
   for (let i = 0; i < src.regions.length; i++) {
     const region = src.regions[i]!;
-    if (region.keepout || region.boardCutout || region.kind !== 0) continue;
+    if (region.keepout || region.boardCutout || (region.kind !== 0 && region.kind !== 1)) continue;
+    // 铜挖空区可独立声明阻焊开窗，没有正铜面可生成锡膏，也不继承盘栈。
+    const cutout = region.kind === 1;
+    if (cutout && !region.solderMaskExpMode) continue;
     if (region.polyIndex >= 0) continue;
     // PADINDEX 是正式所属关系。两种开窗分别取值，显式 None 不继承。
-    const owner = region.padIndex == null ? undefined : src.pads[region.padIndex];
+    const owner = cutout || region.padIndex == null ? undefined : src.pads[region.padIndex];
     const { mask: padMask, paste: padPaste } = ownedRegionModes(region, owner);
     const maskMode = region.solderMaskExpMode ?? (padMask == null ? 0 : 2);
     if (!maskMode && !region.pasteMaskExpMode && padPaste == null) continue;
@@ -388,7 +385,7 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     }
     // 未声明且没有所属焊盘时，不由阻焊或其他焊盘推断锡膏模式。
     const pasteMode = region.pasteMaskExpMode ?? (padPaste != null ? 2 : 0);
-    if (!side.paste || !pasteMode) continue;
+    if (cutout || !side.paste || !pasteMode) continue;
     const gap = pasteMode === 2 ? region.pasteMaskExpMm ?? padPaste ?? 0 : pasteExp;
     for (const [j, island] of pasteIslands(boundary, inner, gap).entries()) {
       const name = `altium_region_paste_${i}` + (j ? `_${j}` : "");
@@ -396,35 +393,27 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     }
   }
 
-  // Manual 直接使用各自的有符号单边值。零值不扩边，内缩耗尽笔宽时不开窗。
-  const maskW = (p: { widthMm: number; solderMaskExpMode?: number; solderMaskExpMm?: number }) =>
-    p.widthMm + 2 * (p.solderMaskExpMode === 2 ? p.solderMaskExpMm ?? 0 : maskExp);
+  // 两种制造声明分别求值，负外扩耗尽笔宽时只取消相应的那层。
+  const openings = (p: AltiumSeg | AltiumArc, cu: number, write: (layer: number, width: number) => void) => {
+    if (p.keepout || p.widthMm <= 0 || (!p.solderMaskExpMode && !p.pasteMaskExpMode)) return;
+    const side = sideLayers(cu);
+    if (!side) return;
+    for (const [layer, mode, manual, rule] of [
+      [side.mask, p.solderMaskExpMode, p.solderMaskExpMm, maskExp],
+      [side.paste, p.pasteMaskExpMode, p.pasteMaskExpMm, pasteExp],
+    ] as const) {
+      if (!mode || !layer) continue;
+      const width = p.widthMm + 2 * (mode === 2 ? manual ?? 0 : rule);
+      if (width > 0) write(layer, width);
+    }
+  };
   for (const seg of src.segs) {
-    if (seg.keepout) continue;
-    if ((seg.solderMaskExpMode ?? 0) === 0) continue;
-    if (!(seg.widthMm > 0)) continue;
-    const altiumCu =
-      seg.layerIndex === 0 ? 1 : copper >= 2 && seg.layerIndex === copper - 1 ? 32 : 0;
-    if (altiumCu === 0) continue;
-    const side = sideLayers(altiumCu);
-    if (!side?.mask || maskW(seg) <= 0) continue;
-    writeLine(
-      ctx,
-      seg.x1Mm,
-      seg.y1Mm,
-      seg.x2Mm,
-      seg.y2Mm,
-      maskW(seg),
-      side.mask,
-    );
+    const cu = seg.layerIndex === 0 ? 1 : copper >= 2 && seg.layerIndex === copper - 1 ? 32 : 0;
+    openings(seg, cu, (layer, width) =>
+      writeLine(ctx, seg.x1Mm, seg.y1Mm, seg.x2Mm, seg.y2Mm, width, layer));
   }
-  for (const arc of src.arcs) {
-    if (arc.keepout) continue;
-    if ((arc.solderMaskExpMode ?? 0) === 0) continue;
-    if (!(arc.radiusMm > 0) || !(arc.widthMm > 0)) continue;
-    if (arc.altiumLayer !== 1 && arc.altiumLayer !== 32) continue;
-    const side = sideLayers(arc.altiumLayer);
-    if (!side?.mask || maskW(arc) <= 0) continue;
+  // 两种开窗共用源弧的中心、半径和角区间，不转为线段近似。
+  const writeArc = (arc: AltiumArc, layer: number, width: number) => {
     const rad = (deg: number) => (deg * Math.PI) / 180;
     let x1 = arc.cxMm;
     let y1 = arc.cyMm;
@@ -448,14 +437,14 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     const pathId = ctx.board.nextId("graphic_path", TableId.GraphicPath);
     ctx.board.table("graphic_path").add({
       id: pathId,
-      layer_id: String(side.mask),
+      layer_id: String(layer),
       source_shape_type: arc.fullCircle ? String(SOURCE_CIRCLE) : String(SOURCE_PATH),
       usage_raw: "altium_track_mask_arc",
       origin_x_mm: String(mmToStore(minX)),
       origin_y_mm: String(mmToStore(minY)),
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
-      line_width_mm: String(mmToStore(maskW(arc))),
+      line_width_mm: String(mmToStore(width)),
       is_closed: arc.fullCircle ? "1" : "",
     });
     const segId = ctx.board.nextId("graphic_path_segment", TableId.GraphicPathSegment);
@@ -474,5 +463,8 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       clockwise: "0",
     });
     ctx.board.addNode(pathId);
+  };
+  for (const arc of src.arcs) {
+    if (arc.radiusMm > 0) openings(arc, arc.altiumLayer, (layer, width) => writeArc(arc, layer, width));
   }
 }

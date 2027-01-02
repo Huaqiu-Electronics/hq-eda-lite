@@ -299,6 +299,8 @@ export interface AllegroBoard {
    * BRD 胶片静态抑制或设计动态抑制 → writers → layer_stack.via_suppressed（导出只读表）。
    */
   viaSuppressByLayer: boolean[];
+  /** 普通过孔盘已由全层实例端点决定。原制片的 PIN 抑制保持独立。 */
+  resolvedViaLayers?: Set<number>;
   /**
    * BRD 已核验内层的动态抑制 → writers → layer_stack.pin_suppressed=2。
    * YES 仍写 pin_suppressed=1；导出只读表，不读 log。

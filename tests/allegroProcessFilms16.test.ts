@@ -8,6 +8,21 @@ import test from "node:test";
 
 import { framedFilm172, standaloneSilk172 } from "../src/allegro/films172.js";
 
+test("16.x 电镀边与板框同片时，丝印、阻焊和钢网各自校验完整成员", () => {
+  for (const onBottom of [false,true]) {
+    const d = onBottom ? 256 : 0;
+    const read = (...members:number[]) => processFilm16(new Set([0xfd01,0xfc01,...members]),undefined,undefined,4);
+    assert.deepEqual(read(0xfb0d-d,0xf709-d,0xf101-d),{use:"silk",onBottom});
+    assert.deepEqual(read(0xfd0c-d,0xee01-d,0xf409-d,0xfd12-d),{use:"soldermask",onBottom});
+    assert.deepEqual(read(0xfb0c-d,0xed09-d,0xfb12-d),{use:"pastemask",onBottom});
+    // 异面、物理过孔和混入 PIN 的装配片都不能冒充技术层。
+    assert.equal(read(0xfa0d+d,0xf709-d,0xf101-d),undefined);
+    assert.equal(read(0xfb0d-d,0xf709-d,0xf101-d,12),undefined);
+    assert.equal(read(0xfd0c-d,0xee01-d,0xf409-d,18),undefined);
+    assert.equal(read(0xfb0c-d,0xed09-d,0xfa12+d),undefined);
+  }
+});
+
 test("17.2 独立丝印可省位号，禁止借用另一面的成员或混入焊盘", () => {
   const read = (...members:number[]) => standaloneSilk172(new Set(members));
   for (const onBottom of [false, true]) {
@@ -309,6 +324,31 @@ test("无独立阻焊胶片时，只恢复已放置封装的弧首闭合开窗",
   assert.deepEqual(read(), []);
   put(648, 101); put(204, 93);
   assert.deepEqual(read(), []);
+});
+
+test("16.6 独立制造图签不能替代放置实例的原生丝印", () => {
+  const data = Buffer.alloc(1024);
+  const put = (at:number,...words:number[]) => words.forEach((v,i)=>data.writeUInt32LE(v>>>0,at+i*4));
+  put(0,0x131503);
+  put(0xac,60,61);
+  for (const side of [0,1]) {
+    const at=256+side*256, group=71+side, key=100+side*10;
+    put(at,0x1000038,61+side,side ? 60 : 62,group,0,0,140);
+    put(at+64,0x39,group,61+side,key);
+    // 图签、板框和自定义制造子类均声明，普通丝印不在所选成员中。
+    const codes=[0xf407-256*side,0xfd01,0xfd04,0x107,0x101];
+    codes.forEach((c,i)=>put(at+128+i*16,(c<<16)|0x3a,key+i,i===4 ? group : key+i+1));
+  }
+  const board = { units:new AllegroUnits(3,1000), comps:[], copperCount:2, manufacturingSubNames:["","DETAILS"],
+    plotNegByLayer:[false,false], filmOutlineByLayer:[false,false] };
+  const read=(b:Buffer)=>silkFilm16(b,192,board,new Map());
+  assert.deepEqual([...read(data).silkFaces],[[false,true],[true,true]]);
+  // 重复面、缺图签、未注册制造层、明确选择原生丝印或损坏链均不满足。
+  for (const [offset,word] of [[640,0xf407003a],[416,0xfb04003a],[432,0x207003a],[448,0xf101003a],[648,71]]) {
+    const copy=Buffer.from(data);
+    copy.writeUInt32LE(word,offset);
+    assert.equal(read(copy).silkFaces.size,0);
+  }
 });
 
 test("仅含完整同层铜片时使用双面原生丝印，不为缺片、跨层或断链猜测成员", () => {

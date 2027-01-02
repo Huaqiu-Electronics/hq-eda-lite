@@ -54,7 +54,8 @@ export function writeStack(ctx: WriteCtx): void {
       layer_type: typ,
       thickness: String(kCuThickMm),
       pin_suppressed: String(pinSup),
-      via_suppressed: String(viaSup),
+      // 已解析的实例槽不再用盘心是否位于铜岛内作第二次选择。
+      via_suppressed: String(ctx.src.resolvedViaLayers?.has(i) ? 0 : viaSup),
       plot_negative: String(neg),
       fpc_layer: [
         etchAfter.length === copper && etchAfter[i] ? "etch_after_pads" : "",

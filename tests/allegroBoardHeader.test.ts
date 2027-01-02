@@ -61,6 +61,49 @@ test("14.2 requires the matching board tag and decodes inline ETCH entries", t =
   }
 });
 
+test("15.5/15.6 局部开窗随引脚换轴，过孔仍用原栈，板级和封装图形按各自归属写入", () => {
+  const data = Buffer.alloc(0x900);
+  const record = (at: number, tag: number, key: number, fields: Record<number, number>) => {
+    data.writeUInt32LE(tag, at);
+    data.writeUInt32LE(key, at + 4);
+    for (const [offset, value] of Object.entries(fields)) data.writeInt32LE(value, at + Number(offset));
+  };
+  // 顶阻焊长圆、底阻焊圆、顶钢网矩形。底钢网为无轮廓的自定义图形。
+  data.writeUInt32LE(500, 0x54);
+  record(0x80, 0x7000, 101, { 112: 12, 116: 1400, 120: 600, 224: 2, 228: 800, 232: 800,
+    252: 6, 256: 1100, 260: 300, 280: 22, 284: 500, 288: 500, 420: 6, 424: 1200, 428: 400 });
+  record(0x280, 0x3400, 102, { 0x34: 101 });
+  record(0x2c0, 0x1b400, 103, { 0x24: 104 });
+  record(0x300, 0xcc800, 104, { 0x14: 103, 0x1c: 102, 0x40: 800, 0x44: 1600 });
+  record(0x360, 0x12cc00, 108, { 0x20: 101, 0x3c: 1200, 0x40: 400 });
+  // ED 在 BOARD 和 PACKAGE 中含义不同，放置实例可用，库定义和排线填充不可用。
+  const shape = (at: number, tag: number, parent: number, mode = 1) => {
+    record(at, tag, at, { 12: parent, 28: at + 1, 36: mode });
+    record(at + 48, 0x5400, at + 1, { 8: at + 2, 12: at, 32: 1000 });
+    record(at + 88, 0x5400, at + 2, { 8: at + 3, 12: at, 24: 1000, 36: 1000 });
+    record(at + 128, 0x5400, at + 3, { 12: at, 28: 1000 });
+  };
+  shape(0x400, 0xed01a000, 500);
+  shape(0x4c0, 0xed09a000, 500);
+  shape(0x580, 0xf409a000, 103);
+  shape(0x640, 0xf409a000, 999);
+  shape(0x700, 0xf409a000, 103, 2);
+  for (const magic of [0x120a0c, 0x120f0c]) {
+    const board = { magic, units: new AllegroUnits(3, 1000), copperCount: 2, notes: [] } as unknown as AllegroBoard;
+    loadAllegro15(data, 0x80, new Map(), board);
+    const pad = board.pads[0]!;
+    assert.ok(pad.onBottom);
+    assert.deepEqual(pad.layerGeometries.map(g => [g.layerIndex, g.figType, g.sizeXMm, g.sizeYMm]),
+      [[0, 6, 0.4, 1.2], [-1, 11, 0.6, 1.4], [-2, 2, 0.8, 0.8], [-3, 6, 0.3, 1.1]]);
+    // 工艺层不能把贯穿铜环变成空槽。共享栈不能跟随第一个引脚换轴。
+    assert.deepEqual(board.vias[0]!.layerGeometries.map(g => [g.layerIndex, g.sizeXMm, g.sizeYMm]),
+      [[0, 1.2, 0.4], [1, 1.2, 0.4], [-1, 1.4, 0.6], [-2, 0.8, 0.8], [-3, 1.1, 0.3]]);
+    assert.deepEqual(board.gfx.map(g => [g.use, g.onBottom, g.filled]),
+      [["soldermask", true, true], ["pastemask", false, true], ["soldermask", false, true]]);
+    assert.equal(board.pours.length, 0);
+  }
+});
+
 test("14.2 reads local copper once and follows only owner-matched records", () => {
   const data = Buffer.alloc(0x600);
   const record = (at: number, tag: number, key: number, fields: Record<number, number>) => {

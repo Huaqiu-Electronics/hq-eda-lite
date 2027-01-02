@@ -1,5 +1,5 @@
 /** ASCII Polygon、独立 Region、孔与板框。板框和曲线沿用通用 VX 解析。 */
-import { invalidMaskBase, altiumLayerFromName, altiumMinPolygonArea, altiumNeckWidthMm, altiumPourIndex, fillPtsFromVxProps } from "./primScan.js";
+import { hatchedOverlay, invalidMaskBase, altiumLayerFromName, altiumMinPolygonArea, altiumNeckWidthMm, altiumPourIndex, fillPtsFromVxProps } from "./primScan.js";
 import { asciiBool, asciiLenAu, asciiLenMm, asciiLenMmFlash, asciiNetName, noteCopperLayer } from "./asciiFields.js";
 import { auToMmRaw, type PropMap } from "./util.js";
 import { bindRegionAngles } from "./types.js";
@@ -41,6 +41,7 @@ export function commitAsciiPolygon(
   // 此处仅构造编辑边界。岛和孔由后续 Region 记录按源下标归并。
   const poly: AltiumPoly = {
     invalidMaskBase: invalidMaskBase(props, layer),
+    hatchedOverlay: hatchedOverlay(props, layer),
     pourIndex: altiumPourIndex(props),
     neckWidthMm: altiumNeckWidthMm(props, asciiBool(props.get("REMOVENECKS") ?? ""), "mil"),
     minPolygonArea: altiumMinPolygonArea(props, asciiBool(props.get("REMOVEISLANDSBYAREA") ?? "")),
@@ -269,6 +270,11 @@ export function resolveAsciiRegionCompFromPads(
     const pidx = r.padIndex;
     if (pidx == null || pidx < 0 || pidx >= pads.length) continue;
     const pad = pads[pidx]!;
+    // ASCII 在焊盘附属铜轮廓上写 None 表示没有独立阻焊，开窗仍取同面的贴片焊盘。
+    // 只有 PADINDEX 解析完成后才能区分所属轮廓和独立区域。显式 Rule、Manual 保持优先。
+    if (r.kind === 0 && !r.keepout && !r.boardCutout && r.polyIndex < 0 &&
+        !pad.thruHole && r.altiumLayer === pad.altiumLayer && (r.altiumLayer === 1 || r.altiumLayer === 32) &&
+        r.solderMaskExpMode === 0) delete r.solderMaskExpMode;
     // 显式器件和网络各自优先。附属实铜按父焊盘取网，不按名称或空间位置配对。
     if ((r.compIndex ?? -1) < 0 && pad.compIndex >= 0) r.compIndex = pad.compIndex;
     if (r.kind === 0 && !r.boardCutout && !r.keepout && r.polyIndex < 0 && !r.netName) {

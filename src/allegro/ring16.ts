@@ -35,7 +35,7 @@ export function readRing16(data: Buffer, units: AllegroUnits, edges: ReadonlyMap
 
 /** 17.2 段头多一个字，父键与下一段的位置不变。 */
 export function readBoundaryRing(data: Buffer, units: AllegroUnits, edges: ReadonlyMap<number,number>,
-                                 parent: number, key: number, role: "outline" | "void" | "drawingHole", shift: 0 | 4,
+                                 parent: number, key: number, role: "outline" | "void" | "drawingHole" | "cutout", shift: 0 | 4,
                                  requireZeroWidth = true) {
   const points: AllegroPt[] = [], seen = new Set<number>();
   while (key !== parent) {
@@ -94,6 +94,12 @@ export function readBoundaryRing(data: Buffer, units: AllegroUnits, edges: Reado
     if (!b.isArc || !c.isArc || (a.xMm === b.xMm && a.yMm === b.yMm) ||
         (b.cxMm === c.cxMm && b.cyMm === c.cyMm && b.radiusMm === c.radiusMm &&
          b.clockwise !== c.clockwise)) return;
+  } else if (role === "cutout" && points.length === 3) {
+    // 17.2 的圆槽可拆成两条同向弧。必须同圆且使用两个不同端点，不接受原路折返。
+    const [a,b,c] = points as [AllegroPt,AllegroPt,AllegroPt];
+    if (requireZeroWidth || shift !== 4 || !b.isArc || !c.isArc || b.clockwise !== c.clockwise ||
+        b.cxMm !== c.cxMm || b.cyMm !== c.cyMm || b.radiusMm !== c.radiusMm ||
+        (a.xMm === b.xMm && a.yMm === b.yMm)) return;
   } else if (role === "drawingHole" && points.length === 3) {
     // 工艺图形的内环可由一条有向弧与其非零弦闭合，顺序由源链决定。
     const [a,b,c] = points as [AllegroPt,AllegroPt,AllegroPt];

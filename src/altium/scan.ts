@@ -224,6 +224,8 @@ export function parseTracks(
         netName: net !== kNetNone && net < netNames.length ? netNames[net]! : "",
         keepout: b[2] === 2,
         solderMaskExpMode: mask?.mode ?? 0, solderMaskExpMm: mask?.maskMm ?? 0,
+        // TYPE=Mask 可能只开启锡膏，缺字段时保持关闭。
+        pasteMaskExpMode: mask?.pasteMode ?? 0, pasteMaskExpMm: mask?.pasteMm ?? 0,
       };
       appendTrack(segs, seg, copperCount, stackCopper);
     } else {

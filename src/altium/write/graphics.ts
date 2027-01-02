@@ -190,6 +190,10 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       if (text.isComment && !commentOn) continue;
       if (text.isDesignator && !nameOn) continue;
     }
+    // 无墨区、无外框的零高丝印位号只保留器件属性。不能让默认字号把隐藏字重新画出来。
+    if (text.heightMm === 0 && text.isDesignator && text.fmt.fontType === AltiumFontType.TrueType &&
+        (text.altiumLayer === 33 || text.altiumLayer === 34) && !text.inverted && !text.invertedRect &&
+        !text.inkSize && !text.boxWidthMm && !text.boxHeightMm) continue;
     // 零高笔划没有可绘制字形，不能由标签的默认字号生成新油墨。
     if (text.heightMm === 0 && text.fmt.fontType === AltiumFontType.Stroke) continue;
     // Internal Plane TTF：金标为负片暗绘 G36 开窗（AD013「2」/「B」），勿再屏蔽。

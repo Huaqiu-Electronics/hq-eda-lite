@@ -129,6 +129,14 @@ export function processFilm16(codes: ReadonlySet<number>, names: readonly string
     const mask = 0xfd0c-shift, maskBoard = 0xee01-shift;
     const only = (...allowed: number[]) => [...codes].every(c => c === 0xfd01 || c === 0xfa01 ||
       labels.includes(c) || ((c & 255) === 1 && names?.[c >>> 8]) || allowed.includes(c));
+    // PLATING_BAR 是实际绘图成员。只接收板框与电镀边同时声明的完整同面组合。
+    if (outline && codes.has(0xfc01)) {
+      const plated = (...members:number[]) => codes.size === members.length + 2 && members.every(c => codes.has(c));
+      if (plated(ref,pkg,silk)) return { use:"silk", onBottom };
+      // 技术过孔槽必须与 PIN 和封装同面，不能借用物理铜层的 VIA。
+      if (plated(mask,maskBoard,0xf409-shift,0xfd12-shift)) return { use:"soldermask", onBottom };
+      if (plated(paste,pastePkg,0xfb12-shift)) return { use:"pastemask", onBottom };
+    }
     // 钢网可只含本面 PIN 和图签。USER PART NUMBER 的 DISPLAY 必须与本面一致。
     if (codes.has(paste) && (codes.has(pastePkg) || labels.length || artwork) &&
         only(paste,pastePkg,0xfb12-shift,0xf911-shift)) return { use:"pastemask", onBottom };
@@ -286,6 +294,9 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
       }
       // 16.5 ROUTE KEEPIN/ALL 及上下 PACKAGE 丝印是固定子类，无需用户层名。
       if (layout === 0x131000 && (c === 0xfd0e || c === 0xf709 || c === 0xf609)) return true;
+      // 16.6 DISPLAY_TOP/BOTTOM 是 PACKAGE GEOMETRY 的内置子类。
+      // 成员面别只选择图元，出片目标仍是这张 FILM 的 ETCH 层。
+      if (layout === 0x131500 && (c === 0xf209 || c === 0xf109)) return true;
       if (kind === 9) return !!board.packageSubNames?.[sub];
       if (kind === 0x14) return sub === copperLayer;
       // DRC ERROR CLASS 与本层铜成员同片声明时一并出图。AL0192 内层因此才能带上 TITLE_BLOCK。
@@ -299,7 +310,11 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   }
   const etchWidths = new Map<number,number>();
   const filmList = chain(data, films, u32(data,0xac), u32(data,0xb0));
-  // 每个物理层各有一张纯铜片，且全部片都通过回指校验，才可确定没有独立丝印声明。
+  // 成对的制造图签若完全没有选择原生丝印，编辑视图仍须按放置实例读取两面的原生图形。
+  // 先验证所有组链。任一链断开、混入原生丝印或重复自动片都不能证明这一条件。
+  let nativeFree = 0, autoTop = 0, autoBottom = 0;
+  const nativeSilk = [0xf101,0xf001,0xf709,0xf609,0xfb0d,0xfa0d];
+  // 另一种没有独立丝印的情况是每个物理层各有一张纯铜片。
   const plainCopper = new Set<number>();
   for (const film of filmList) {
     const group = u32(data,film+12), at = groups.get(group) ?? -1;
@@ -307,6 +322,16 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
     const members = chain(data, layers, group, u32(data,at+12));
     const codes = new Set(members.map(i => u32(data,i) >>> 16));
     if (members.length !== codes.size) continue;
+    if (codes.size && !nativeSilk.some(code => codes.has(code))) nativeFree++;
+    const top = codes.has(0xf407), bottom = codes.has(0xf307);
+    if (top || bottom) {
+      // 自动丝印是制造片，不把其图签或工艺字复制到普通丝印。两个面分别且唯一。
+      if (top) autoTop++;
+      if (bottom) autoBottom++;
+      if (top === bottom || !codes.has(0xfd01) || !codes.has(0xfd04) ||
+          ![...codes].some(c => (c&255) === 7 && board.manufacturingSubNames?.[c>>>8] === "DETAILS"))
+        nativeFree = -1;
+    }
     if (codes.size === 3) {
       const layer = data[members[0]! + 3]!;
       if (layer < board.copperCount && [6,12,18].every(cls => codes.has(layer*256 + cls)))
@@ -374,9 +399,11 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
       if (!board.plotNegByLayer[i]) select("etch", false, i, i*256+6, i*256+12, i*256+18);
     }
   }
-  // 仅铜片原板走实例与板级图形链，防止通用直段索引截断丝印 SHAPE 中的圆弧。
+  // 实例链保留弧和孔，并排除未放置的封装定义。不能借用制造片的笔宽或附加成员。
+  const autoPair = layout === 0x131500 && nativeFree === filmList.length && autoTop === 1 && autoBottom === 1;
+  const onlyCopper = plainCopper.size && plainCopper.size === filmList.length && plainCopper.size === board.copperCount;
   // 缺省显示笔宽与无制片定义一致，按原板格点量化。制片宽度和显式段宽仍优先。
-  if (plainCopper.size && plainCopper.size === filmList.length && plainCopper.size === board.copperCount &&
+  if ((onlyCopper || autoPair) &&
       (layout0 >>> 16) === 0x13 && board.units.rawToMm(1) > 0) {
     const raw = Math.max(1, Math.round(0.1 / board.units.rawToMm(1)));
     for (const onBottom of [false,true]) {

@@ -136,7 +136,9 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         const first = u32(data,at+32+shift*2);
         const edges = edgesByParent.get(id);
         if (!edges) return;
-        const ring = readBoundaryRing(data,board.units,edges,id,first,"outline",shift,false);
+        // 仅板框制片上的 CUTOUT 描边可用两条对弧。保留原始弧端点和方向。
+        const cutout = (u32(data,0) >>> 8) === 0x1404 && layer === 0xe901 && use === "outline" && !filled;
+        const ring = readBoundaryRing(data,board.units,edges,id,first,cutout ? "cutout" : "outline",shift,false);
         if (!ring) return;
         // +28 is the VOID list, distinct from the outer segment key at +32.
         gfx.holes = [];

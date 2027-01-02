@@ -197,6 +197,20 @@ function regionCrossing(path) {
   return crossing(lines);
 }
 
+// 停车坐标只移动机台。先截断程序，再检测位宽、展开重复孔，避免读取下一个程序。
+function drillProgram(source) {
+  // 只认头部的 FMAT，格式 2 的 M02 用于图案，格式 1 的 M00 仅暂停。
+  const legacy = /^[ \t]*(?:FMAT,[ \t]*([12])|%|M95)[ \t]*(?=;|\r?$)/m.exec(source)?.[1] === "1";
+  const end = legacy ? /^[ \t]*M(?:30|02)[ \t]*(?=[XY;]|\r?$)/m : /^[ \t]*M(?:30|00)[ \t]*(?=[XY;]|\r?$)/m;
+  const at = source.search(end);
+  if (at >= 0) source = source.slice(0, at) + "M30\n";
+  // 检查停机和可选停机可以带机台坐标，不能当成加工孔或重置钻铣模式。
+  const pause = legacy ? /^[ \t]*M0[01][ \t]*(?=[XY;]|\r?$).*$/gm : /^[ \t]*M0[69][ \t]*(?=[XY;]|\r?$).*$/gm;
+  source = source.replace(pause, "");
+  // gerber-parser 默认读格式 2。旧格式在槽后使用 G81 恢复逐孔钻削。
+  return legacy ? source.replace(/^[ \t]*G81[ \t]*(?:;[^\r\n]*)?(?=\r?$)/gm, "G05") : source;
+}
+
 // 精简钻孔头可以省略 FORMAT。仅当每个坐标都自带小数点时，省零方向才不影响结果。
 function drillCoordinates(source) {
   const unit = /^(?:METRIC|INCH|M71|M72)\b[^;\r\n]*/m.exec(source)?.[0] || "";
@@ -207,9 +221,8 @@ function drillCoordinates(source) {
   const trailing = /,LZ\b/.test(unit);
   let found = false, fixed = false;
   // 跳过注释，检查单轴落点和 G85 两端。符号不占位，显式小数不受位宽限制。
-  for (const [token, value] of source.matchAll(/;[^\r\n]*|^M30\s*$|[XYIJ][+-]?([\d.]+)/gm)) {
+  for (const [token, value] of source.matchAll(/;[^\r\n]*|[XYIJ][+-]?([\d.]+)/gm)) {
     if (token[0] === ";") continue;
-    if (token[0] === "M") break;
     found = true;
     if (value.includes(".")) continue;
     if (trailing && value.length > width && /^[XY]/.test(token)) return { overflow: true };
@@ -221,12 +234,10 @@ function drillCoordinates(source) {
 // Excellon 的 R 给出相对上一孔的步距，坐标仍使用文件本身的单位、位宽及省零方向。
 function repeatHoles(source) {
   if (!/^[ \t]*R\d/m.test(source)) return source;
-  let incremental = false, done = false, remaining = 100000;
+  let incremental = false, remaining = 100000;
   const repeat = /^R(\d{1,4})((?:X[+-]?(?:\d+(?:\.\d*)?|\.\d+))?(?:Y[+-]?(?:\d+(?:\.\d*)?|\.\d+))?)$/;
-  return source.replace(/^[ \t]*(?:G9[01]|M30|R\d[^\r\n;]*)[ \t]*(?=;|\r?$)/gm, line => {
-    if (done) return line;
+  return source.replace(/^[ \t]*(?:G9[01]|R\d[^\r\n;]*)[ \t]*(?=;|\r?$)/gm, line => {
     const block = line.trim();
-    if (block === "M30") done = true;
     if (block === "G90" || block === "G91") incremental = block === "G91";
     if (!block.startsWith("R")) return line;
     // 最多四位次数，整层限制新增孔数及展开长度，不能把 R…M02 图案偏移当成孔距。
@@ -396,8 +407,10 @@ parentPort.on("message", ({ data, drill, color }) => {
   let source = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8").replace(/^\uFEFF/, "");
   const fail = error => parentPort.postMessage({ error: String(error.message || error).slice(0, 200) });
   if (!source.trim() || source.includes("\0")) return fail("空文件或二进制文件");
+  const hasHeader = /^\s*M48\s*$/im.test(source);
+  if (hasHeader || drill) source = drillProgram(source);
   const format = /%FS[^*%]*X\d\dY\d\d/i.test(source);
-  drill = !format && (drill || /^\s*M48\s*$/im.test(source));
+  drill = !format && (drill || hasHeader);
   if (!drill && !format) return fail("缺少 RS-274X 坐标格式 FS");
   const image = { mx: 1, my: 1, dx: 0, dy: 0 };
   const notes = new Set();

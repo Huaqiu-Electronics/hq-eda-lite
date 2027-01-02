@@ -198,7 +198,9 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
               if (fromKicad || fromAltiumVendor) return false;
               // Allegro 静态抑制的普通内层槽由导入器逐实例写入。空槽不能再由走线外径补盘。
               const lid = Number(layer);
-              if (context.exportProfile.vendor === "allegro" && viaSuppressLayerIds.has(lid) &&
+              // 静态 YES 在按实例保存 VIA 后只留下 PIN 开关，空槽仍是正式的无盘层。
+              if (context.exportProfile.vendor === "allegro" &&
+                  (viaSuppressLayerIds.has(lid) || context.pinSuppressLayerIds.has(lid)) &&
                   !context.dynamicSuppressLayerIds.has(lid) && !planeNegLayerIds.has(lid) &&
                   layer !== fromStr && layer !== toStr) return false;
               return netIdPresent(viaNet)

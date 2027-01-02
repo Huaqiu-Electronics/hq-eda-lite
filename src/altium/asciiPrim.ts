@@ -39,6 +39,8 @@ export type AsciiTrackRaw = {
   /** SOLDERMASKEXPANSIONMODE：0=None 1=Rule 2=Manual。 */
   solderMaskExpMode: number;
   solderMaskExpMm?: number;
+  pasteMaskExpMode?: number;
+  pasteMaskExpMm?: number;
 };
 
 function asciiCoordMm(props: PropMap, key: string): number {
@@ -130,6 +132,15 @@ function emptyPad(): AltiumPad {
   };
 }
 
+// 两种工艺各自选择模式和带符号的单边外扩，显式零值沿用原笔宽。
+function strokeOpenings(props: PropMap) {
+  const mode = (s = "") => ({ manual: 2, rule: 1 }[s.trim().toLowerCase()] ?? 0);
+  return { solderMaskExpMode: mode(props.get("SOLDERMASKEXPANSIONMODE")),
+    solderMaskExpMm: asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "0"),
+    pasteMaskExpMode: mode(props.get("PASTEMASKEXPANSIONMODE")),
+    pasteMaskExpMm: asciiLenMm(props.get("PASTEMASKEXPANSION_MANUAL") ?? "0") };
+}
+
 export function commitAsciiTrack(
   props: PropMap,
   netNames: string[],
@@ -147,9 +158,6 @@ export function commitAsciiTrack(
   let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : (copper ? asciiLenMmFlash : asciiLenMm)(width);
   // 源 WIDTH=0 对应样例 Gerber 的零孔径，不能改写成缺省笔宽。
   if (widthMm < 0) widthMm = 0;
-  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None").trim().toLowerCase();
-  const solderMaskExpMode =
-    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
   const x1 = props.get("X1") ?? "";
   const y1 = props.get("Y1") ?? "";
   const x2 = props.get("X2") ?? "";
@@ -168,8 +176,7 @@ export function commitAsciiTrack(
     altiumLayer: layer,
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
     keepout,
-    solderMaskExpMode,
-    solderMaskExpMm: asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "0"),
+    ...strokeOpenings(props),
   });
   noteCopperLayer(layer, state);
   return true;
@@ -206,6 +213,7 @@ export function flushAsciiTracks(
         netName: track.netName,
         keepout: false,
         solderMaskExpMode: track.solderMaskExpMode, solderMaskExpMm: track.solderMaskExpMm,
+        pasteMaskExpMode: track.pasteMaskExpMode, pasteMaskExpMm: track.pasteMaskExpMm,
       }, copperCount, stackCopper);
     } else {
       lines.push({
@@ -504,9 +512,9 @@ export function commitAsciiPad(
       const cpe = asciiLenMm(props.get("CPE") ?? "");
       pad.pasteExpMm = Math.abs(man) > 1e-9 ? man : cpe;
       pad.pasteFromRule = false;
-    } else {
-      pad.pasteExpMm = asciiLenMm(props.get("CPE") ?? "");
-    }
+      pad.thPasteTop = asciiBool(props.get("THPADTOPPASTEMASKENABLED") ?? "");
+      pad.thPasteBot = asciiBool(props.get("THPADBOTPASTEMASKENABLED") ?? "");
+    } else pad.pasteExpMm = asciiLenMm(props.get("CPE") ?? "");
     // PASTEMASKENABLED=FALSE：该盘不出锡膏（AD005 FD 基准点）。二进制 Pads6 以
     // 手动外扩 ≈ −2540mm 表达同一语义，这里映射到同一编码。
     const pasteEnTok = (props.get("PASTEMASKENABLED") ?? "").trim();
@@ -652,9 +660,6 @@ export function commitAsciiArc(
   const endDeg = Number.parseFloat((props.get("ENDANGLE") ?? "").trim() || "0");
   // 逆时针跨度（同 V5 altiumArcCcwSpanDeg）：359.74→0.256 是 0.5° 短弧，非整圆。
   const span = (((endDeg - startDeg) % 360) + 360) % 360;
-  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None").trim().toLowerCase();
-  const solderMaskExpMode =
-    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
   const fullCircle = span < 1e-6 || span >= 360 - 1e-6;
   const keepout = asciiBool(props.get("KEEPOUT") ?? "") || layer === 56;
   // 同 Arcs6，丝印弧的圆心及半径要保留到写表时统一换算。
@@ -677,8 +682,7 @@ export function commitAsciiArc(
     altiumLayer: layer,
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
     polyIndex: polygonOwner(props), fullCircle, keepout,
-    solderMaskExpMode,
-    solderMaskExpMm: asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "0"),
+    ...strokeOpenings(props),
   });
   return true;
 }
@@ -690,10 +694,7 @@ export function commitAsciiFill(
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
-  // Fill 的两个制造层分别取模式，Manual 可为零或负值。
-  const mode = (s = "") => ({ manual: 2, rule: 1 }[s.trim().toLowerCase()] ?? 0);
-  const solderMaskExpMode = mode(props.get("SOLDERMASKEXPANSIONMODE"));
-  const pasteMaskExpMode = mode(props.get("PASTEMASKEXPANSIONMODE"));
+  const { solderMaskExpMode, pasteMaskExpMode } = strokeOpenings(props);
   const angleDeg = Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0");
   // 与 Fills6 和 V5 一致。零是有效器件下标，空字段不引用首个器件。
   const owner = props.get("COMPONENT")?.trim();

@@ -213,6 +213,33 @@ test("单弧实铜以有向整圆段往返，四条独立弧和有笔宽的弧�
   }
 });
 
+test("17.2 板框圆槽保留两条同向弧并拒绝折返、错父和断链", () => {
+  const data=Buffer.alloc(192);
+  const units=new AllegroUnits(3,1000);
+  const edges=new Map([[8,16],[9,96]]);
+  // 两条弧共享圆心与半径 1000，从相反端点出发。双精度数按高字在前写入。
+  for (const at of [16,96]) {
+    const x=at===16 ? 1000 : -1000;
+    data.writeUInt32LE(1,at);
+    data.writeUInt32LE(at===16 ? 8 : 9,at+4);
+    data.writeUInt32LE(at===16 ? 9 : 7,at+8);
+    data.writeUInt32LE(7,at+12);
+    data.writeInt32LE(x,at+28);
+    data.writeInt32LE(-x,at+36);
+    data.writeUInt32LE(0x408f4000,at+60);
+  }
+  const read=() => readBoundaryRing(data,units,edges,7,8,"cutout",4,false);
+  assert.equal(read()?.length,3);
+  assert.equal(readBoundaryRing(data,units,edges,7,8,"outline",4,false),undefined);
+  // 错方向、断尾、错父、半径不等和直线都不能拼成圆槽。
+  for (const [at,value] of [[96,0x40000001],[104,8],[108,15],[156,0x408f4001],[96,21]]) {
+    const old=data.readUInt32LE(at);
+    data.writeUInt32LE(value,at);
+    assert.equal(read(),undefined);
+    data.writeUInt32LE(old,at);
+  }
+});
+
 // 单弧 BOUNDARY 经显式父链关联，方向和起点均取自编辑边界。
 test("16.x 与 17.2 圆形 BASE 只接纳回父且没有笔宽的单弧，永久孔和图形各走原路径", () => {
   for (const shift of [0,4] as const) for (const cw of [false,true]) {

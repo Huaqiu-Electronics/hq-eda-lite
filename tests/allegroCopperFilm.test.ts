@@ -106,6 +106,18 @@ test("铜片图签由完整的成员链决定，内置子类和任意已登记�
     assert.equal(films[0]?.widthMm,0.75);
     assert.deepEqual([...films[0]!.boardLayers!],[0xfc04,0x104]);
   }
+  // DISPLAY_TOP 和 DISPLAY_BOTTOM 都能叠印到另一面铜片。不能因此接纳未知用户子类。
+  for (const code of [0xf209,0xf109]) {
+    const members=[code,0x104,...copper];
+    const result=resolve(fixture([members]));
+    assert.equal(result.length,1);
+    assert.equal(result[0]?.copperLayer,1);
+    assert.deepEqual(result[0]?.boardLayers,new Set([code,0x104]));
+    assert.deepEqual(resolve(fixture([[0x309,...members]])),[]);
+    assert.deepEqual(resolve(fixture([[...members,0x309]])),[]);
+    assert.deepEqual(resolve(fixture([members]),[]),[]);
+    assert.deepEqual(resolve(fixture([members],true)),[]);
+  }
   // 角标和图签可独立于 OUTLINE 组成完整的板外图形，成员次序不影响归属。
   for (const codes of [[0xfa01, ...copper, 0xfc04], [0xfc04, ...copper, 0xfa01]]) {
     const result = resolve(fixture([codes]));

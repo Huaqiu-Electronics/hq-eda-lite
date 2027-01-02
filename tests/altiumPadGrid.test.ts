@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commitAsciiPad } from "../src/altium/asciiPrim";
+import { commitAsciiArc, commitAsciiPad, commitAsciiTrack, flushAsciiTracks, type AsciiTrackRaw } from "../src/altium/asciiPrim";
+import { resolveAsciiRegionCompFromPads } from "../src/altium/asciiRegion";
+import { fillAltiumRuleFromProps } from "../src/altium/ruleScan";
 import { parseAltiumPads } from "../src/altium/primScan";
 import { projectToGerberFiles } from "../src/export/toGerbv";
 import { BoardEdit } from "../src/board/boardEdit";
@@ -643,4 +645,143 @@ test("rectangular Fill uses its integer AU centre relative to the sheet, without
   const metric = make(90);
   alignAltiumFillCenters([metric], { ...origin, gridNm: 0 });
   assert.deepEqual(metric, make(90));
+});
+
+test("Pads6 reads independent manual paste bits only when present", () => {
+  for (const [length, mode, flags, top, bottom] of [
+    [185,2,0,false,false], [186,1,0x17,false,false], [186,2,3,false,false],
+    [186,2,0x0b,true,false], [186,2,0x13,false,true], [202,2,0x1b,true,true],
+  ] as const) {
+    // 偏移 185 恰在短记录之外，规则模式下的保留位也不能当手动许可。
+    const body = Buffer.alloc(length);
+    body[0] = 74;
+    body[49] = 1;
+    body.writeInt32LE(400000, 21);
+    body.writeInt32LE(400000, 25);
+    body.writeInt32LE(200000, 45);
+    body[101] = mode;
+    if (length > 185) body[185] = flags;
+    const header = Buffer.alloc(21);
+    header[0] = 2;
+    header.writeUInt32LE(length, 17);
+    const pads: AltiumPad[] = [];
+    parseAltiumPads(Buffer.concat([header, body, Buffer.alloc(4)]), [], pads, null);
+    assert.deepEqual([!!pads[0]!.thPasteTop, !!pads[0]!.thPasteBot], [top, bottom]);
+  }
+});
+
+test("through-hole paste follows rule or manual side flags before stack reuse and survives export", () => {
+  const src = emptyAltiumBoard();
+  const rule = {name:"", kind:"", style:"", scope1:"", scope2:"", priority:0,
+    scopeAll:false, enabled:true, gapMm:0, widthMm:0, minWidthMm:0, maxWidthMm:0, drillMm:0};
+  assert.ok(fillAltiumRuleFromProps(new Map(Object.entries({
+    RULEKIND:"PasteMaskExpansion", SCOPE1EXPRESSION:"All", EXPANSION:"0mil",
+    THPADUSETOPPASTE:"TRUE", THPADUSEBOTTOMPASTE:"TRUE",
+  })), rule));
+  src.rules.push(rule);
+  // 相同尺寸、不同分面许可不得共用栈。收缩耗尽时即使声明开窗也无几何。
+  for (const [i, sides] of ["rule", "top", "bottom", "none", "shrink", "direct"].entries()) {
+    const direct = sides === "direct";
+    const props = new Map(Object.entries({
+      LAYER:direct ? "TOPPASTE" : "MULTILAYER", X:100*i+"mil", Y:"50mil",
+      XSIZE:"40mil", YSIZE:"40mil", HOLESIZE:direct ? "0mil" : "20mil", PLATED:"TRUE",
+      SOLDERMASKEXPANSIONFROMHOLEEDGE:"TRUE", CSEV:"2",
+      PASTEMASKEXPANSIONMODE:sides === "rule" ? "Rule" : "Manual",
+      CPE:direct || sides === "shrink" ? "-30mil" : "0mil",
+      THPADTOPPASTEMASKENABLED:String(sides === "top" || sides === "shrink"),
+      THPADBOTPASTEMASKENABLED:String(sides === "bottom"),
+    }));
+    assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx:0, hasBottom:false}));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const project = {path:"", kind:"hqpcbx", rows:(name:string)=>saved.rows(name),
+    tableNames:()=>[], stepBlob:()=>null};
+  const {files} = projectToGerberFiles(project, {vendor:"altium"});
+  for (const [side, n] of [["Top",3],["Bottom",2]] as const) {
+    // 分别断言持久化几何与最终 D03，覆盖导入后又按孔径过滤的回退。
+    const pads = saved.rows("pad_geometry").filter(r => r.layer_scope === "Paste_" + side);
+    assert.deepEqual(pads.map(r => Number(r.width_mm)), Array(n).fill(1016000));
+    const film = String(files.find(f => f.name === "Pastemask_" + side + ".GBR")!.data);
+    assert.equal(film.match(/D03[*]/g)?.length, n);
+  }
+});
+
+test("a free process cutout is not positive artwork, copper cutout mask remains independent", () => {
+  const src = emptyAltiumBoard();
+  const pts = [[0,0],[3,0],[3,3],[0,3]].map(([x,y]) => ({
+    xMm:x!, yMm:y!, isArc:false, cxMm:0, cyMm:0, radiusMm:0, clockwise:false,
+  }));
+  for (const altiumLayer of [35,36,37,38,32]) {
+    src.regions.push({name:"", netName:"", kind:1, altiumLayer, compIndex:-1, polyIndex:-1,
+      boardCutout:false, keepout:false, pts, holes:[], solderMaskExpMode:2, solderMaskExpMm:-0.1,
+      pasteMaskExpMode:2, pasteMaskExpMm:0});
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 铜层约束仍应落在禁铺层，独立阻焊仅落在底面。无正铜或钢网几何。
+  const areas = saved.rows("area_figure").map(r => [r.figure_name, Number(r.layer_id)]);
+  assert.deepEqual(areas, [["altium_polygon_cutout_4", 5000], ["altium_region_mask_4_0", 1001]]);
+});
+
+test("zero drill uses zero for a multilayer hole-edge opening and keeps a custom SMD outline", () => {
+  const src = emptyAltiumBoard();
+  for (const layer of ["MULTILAYER", "BOTTOM"]) {
+    assert.ok(commitAsciiPad(new Map(Object.entries({
+      LAYER:layer, X:"0mil", Y:"0mil", XSIZE:"40mil", YSIZE:"40mil", HOLESIZE:"0mil",
+      CSEV:"2", CSE:"10mil", SOLDERMASKEXPANSIONFROMHOLEEDGE:"TRUE",
+    })), [], src.pads, {maxMidIdx:0,hasBottom:true}));
+  }
+  const pts = [[0,0],[2,0],[0,1]].map(([x,y])=>({xMm:x!, yMm:y!, isArc:false,
+    cxMm:0, cyMm:0, radiusMm:0, clockwise:false}));
+  src.regions.push({name:"", netName:"", kind:0, altiumLayer:32, padIndex:1,
+    polyIndex:-1, boardCutout:false, keepout:false, pts, holes:[]});
+  // ASCII 附属区域声明没有独立阻焊，使用父盘。显式手动、无所属或异面不得改变。
+  // 模拟 ASCII 扫描结束后的前向引用解析，断言父盘属性补齐发生在写栈前。
+  const region = src.regions[0]!;
+  region.solderMaskExpMode = 0;
+  const controls = [{...region, solderMaskExpMode:2}, {...region, padIndex:undefined}, {...region, altiumLayer:1}];
+  resolveAsciiRegionCompFromPads([region, ...controls], src.pads);
+  assert.equal(region.solderMaskExpMode, undefined);
+  assert.deepEqual(controls.map(r => r.solderMaskExpMode), [2,0,0]);
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 多层焊盘的开窗直径为两倍外扩，贴片的 PADINDEX 轮廓取代基础闪孔。
+  const mask = saved.rows("pad_geometry").filter(r => r.layer_scope?.startsWith("Solder_"));
+  assert.deepEqual(mask.map(r => Number(r.width_mm)), [508000,508000]);
+  assert.equal(saved.rows("area_figure").filter(r => r.layer_id === "1001").length, 1);
+});
+
+test("outer tracks and arcs independently open solder and paste with signed expansions", () => {
+  const src = emptyAltiumBoard();
+  // 输入先经过 ASCII 延迟分层，才能验证流转到物理层时没有丢失钢网字段。
+  const tracks: AsciiTrackRaw[] = [];
+  for (const layer of ["TOP","MID1"]) {
+    for (const gap of ["0mil","-5mil"]) {
+      assert.ok(commitAsciiTrack(new Map(Object.entries({
+        LAYER:layer, X1:"0mil", Y1:"0mil", X2:"100mil", Y2:"0mil", WIDTH:"10mil",
+        SOLDERMASKEXPANSIONMODE:"None", PASTEMASKEXPANSIONMODE:"Manual",
+        PASTEMASKEXPANSION_MANUAL:gap,
+      })), [], tracks, {maxMidIdx:1,hasBottom:true}));
+    }
+  }
+  src.copperCount = 4;
+  flushAsciiTracks(tracks, 4, src.segs, src.lines);
+  assert.ok(commitAsciiArc(new Map(Object.entries({
+    LAYER:"BOTTOM", X:"0mil", Y:"0mil", RADIUS:"50mil", WIDTH:"10mil",
+    STARTANGLE:"0", ENDANGLE:"180", SOLDERMASKEXPANSIONMODE:"Manual",
+    SOLDERMASKEXPANSION_MANUAL:"1mil", PASTEMASKEXPANSIONMODE:"Rule",
+  })), [], src.arcs));
+  src.rules.push({name:"paste", kind:"PasteMaskExpansion", style:"", scope1:"All", scope2:"All",
+    priority:1, gapMm:-0.0254, scopeAll:true, enabled:true, widthMm:0, minWidthMm:0, maxWidthMm:0, drillMm:0});
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 顶层仅直线，底面弧线的两种工艺使用不同外扩，内层及零宽不生成开窗。
+  const paths = saved.rows("graphic_path").filter(r=>[1000,1001,1002,1003].includes(Number(r.layer_id)));
+  assert.deepEqual(paths.map(r=>[Number(r.layer_id), Number(r.line_width_mm)]).sort(),
+    [[1001,304800],[1002,254000],[1003,203200]]);
 });

@@ -599,3 +599,55 @@ test("17.2 阻焊和钢网使用各自的尺寸、角位和半径，空槽不从
   assert.deepEqual(layers.map(l=>[l.layerIndex,l.sourceFigType,l.sizeXMm,l.outline.filter(p=>p.isArc).map(p=>p.radiusMm)]),
     [[0,6,6,[]],[-1,27,6.2,[1,1]],[-3,27,5.9,[0.8,0.8,0.8,0.8]]]);
 });
+
+// 修订 4 的同栈过孔，一个在内层接到铜岛，另一个只在顶层有走线。
+// 省略盘心和铜岛轮廓，避免测试依赖外框或几何相交。
+function via16(change?:(put:(at:number,...w:number[])=>void,board:AllegroBoard)=>void) {
+  const data=Buffer.alloc(1024);
+  const put=(at:number,...w:number[])=>w.forEach((x,i)=>data.writeUInt32LE(x,at+4*i));
+  put(0,0x131504);
+  put(100,4,7,0,8);
+  put(160,0x1c,51);
+  put(200,0x02000000,0,4<<16);
+  put(300,0x10120033,41,0,7);
+  put(332,31,51);
+  put(400,0x90120033,42,0,7);
+  put(432,32,51);
+  put(500,0x01060209,31);
+  put(524,61,0,0,41,0);
+  put(600,0x01060028,61,0,7);
+  put(700,0x00060005,32,0,7);
+  put(728,42,0);
+  const slots=[0,1,2,3].map(layerIndex=>({layerIndex,sizeXMm:1,sizeYMm:1,clearSizeXMm:1.4,thermalSizeXMm:1.5}));
+  const board={copperCount:4,comps:[],pads:[],nets:[{key:8}],layerTypes:Array(4).fill("signal"),
+    viaSuppressByLayer:[false,true,true,false],suppressDynamicByLayer:[false,false,true,false],
+    plotNegByLayer:Array(4).fill(false),filmViaByLayer:Array(4).fill(true),
+    vias:[41,42].map(sourceKey=>({sourceKey,padKey:51,layerFromIndex:0,layerToIndex:3,layerGeometries:slots}))
+  } as unknown as AllegroBoard;
+  change?.(put,board);
+  resolveInternalPads172(data,100,board,new Set());
+  assert.equal(slots[1]!.sizeXMm,1);
+  assert.deepEqual(board.viaSuppressByLayer,[false,true,true,false]);
+  return board;
+}
+
+test("16.6 修订 4 正片 YES 按端点决定普通通孔盘，保留热槽、引脚开关和 DYNAMIC 层",()=>{
+  const board=via16();
+  assert.deepEqual(board.resolvedViaLayers,new Set([1]));
+  assert.deepEqual(board.vias.map(v=>v.layerGeometries.map(l=>l.sizeXMm)),[[1,1,1,1],[1,0,1,1]]);
+  const slot=board.vias[1]!.layerGeometries[1]!;
+  assert.deepEqual([slot.sizeYMm,slot.clearSizeXMm,slot.thermalSizeXMm],[0,1.4,1.5]);
+});
+
+test("16.6 修订 4 端点证据不完整、盲埋、负片、复合片不提交任何实例",()=>{
+  for (const change of [
+    put=>put(432,0), put=>put(732,32), put=>put(612,77), put=>put(600,0x02060028),
+    put=>put(800,0x01060009,31), put=>put(800,0x01060005,33,0,7,0,0,0,42),
+    (_,b)=>{b.vias[1]!.layerToIndex=2;}, (_,b)=>{b.plotNegByLayer[1]=true;},
+    (_,b)=>{b.filmViaMembers=[undefined,[1,2]];}, (_,b)=>{b.layerTypes[1]="plane";},
+  ] as NonNullable<Parameters<typeof via16>[0]>[]) {
+    const board=via16(change);
+    assert.equal(board.resolvedViaLayers,undefined);
+    assert.equal(board.vias[1]!.layerGeometries[1]!.sizeXMm,1);
+  }
+});

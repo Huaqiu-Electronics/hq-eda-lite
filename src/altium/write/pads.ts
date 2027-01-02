@@ -52,7 +52,8 @@ export function boardSolderExpandMm(board: AltiumBoard): number {
 // 仅在焊盘上应用能完整解析且命中的工艺作用域。
 function padExpansion(board: AltiumBoard, pad: AltiumPad, solder: boolean) {
   const stored = solder ? pad.solderExpMm : pad.pasteExpMm;
-  const local = { mm: stored, fromHole: solder && pad.solderFromHoleEdge };
+  const local = { mm: stored, fromHole: solder && pad.solderFromHoleEdge,
+    top: !solder && pad.thPasteTop, bottom: !solder && pad.thPasteBot };
   if (!(solder ? pad.solderFromRule : pad.pasteFromRule)) return local;
   const kind = solder ? "SOLDERMASKEXPANSION" : "PASTEMASKEXPANSION";
   let selected: AltiumRule | undefined;
@@ -64,9 +65,9 @@ function padExpansion(board: AltiumBoard, pad: AltiumPad, solder: boolean) {
   }
   // 命中的阻焊规则同时决定单边增量和基准，不能混用焊盘的手动孔边标志。
   if (!selected) return local;
-  if (solder) return { mm: selected.gapMm, fromHole: !!selected.solderFromHole };
+  if (solder) return { ...local, mm: selected.gapMm, fromHole: !!selected.solderFromHole };
   const gap = selected.pastePercent ? pasteAreaGap(pad.sizeXMm, pad.sizeYMm, selected.pastePercent) : 0;
-  return { mm: selected.gapMm + gap, fromHole: false };
+  return { mm: selected.gapMm + gap, fromHole: false, top: selected.thPasteTop, bottom: selected.thPasteBot };
 }
 
 /** 等距改变两轴，解 (w + 2g)(h + 2g) = wh(1 + p/100)，收缩至零时取消开窗。 */
@@ -267,7 +268,7 @@ function appendPadGeom(
 export function ownedRegionModes(region: AltiumRegion, owner?: AltiumPad) {
   const same = owner?.altiumLayer === region.altiumLayer;
   const bottom = region.altiumLayer === 32;
-  const mask = region.solderMaskExpMode == null && same && !owner.solderFromHoleEdge &&
+  const mask = region.solderMaskExpMode == null && same && !(owner.solderFromHoleEdge && owner.thruHole) &&
     !(bottom ? owner.tentSolderBot : owner.tentSolderTop)
     ? (bottom && owner.solderBotFromCuse ? owner.solderExpBotMm : owner.solderExpMm) : undefined;
   const paste = region.pasteMaskExpMode == null && same ? owner.pasteExpMm : undefined;
@@ -323,10 +324,13 @@ function ensureStack(
   // 工艺层自身就是开窗尺寸。其它焊盘先求值再复用，避免相同铜盘共享不同开窗。
   const { mm: maskExpTop, fromHole } = maskLayer == null
     ? padExpansion(ctx.src, pad, true) : { mm: 0, fromHole: false };
-  const pasteExp = maskLayer == null ? padExpansion(ctx.src, pad, false).mm : 0;
+  const onPasteLayer = isAltiumPastePadLayer(pad.altiumLayer);
+  const paste = maskLayer == null && !onPasteLayer ? padExpansion(ctx.src, pad, false) : undefined;
+  const pasteExp = paste?.mm ?? 0;
   // 栈缓存要区分由区域负责的工艺层，防止同尺寸普通焊盘丢失开窗。
   const variant = (regions?.top ? "_rt" : "") + (regions?.bottom ? "_rb" : "") +
     (regions?.paste ? "_rp" : "") +
+    (pad.thruHole && paste?.top ? "_pt" : "") + (pad.thruHole && paste?.bottom ? "_pb" : "") +
     (pad.innerContours ? "_contour" + Array.from(pad.innerContours.values(), r => r.source).join("_") : "");
   const base = stackKey({ ...pad, solderExpMm: maskExpTop, solderFromHoleEdge: fromHole, pasteExpMm: pasteExp },
     ctx.src.stack.copper) + (maskLayer == null ? "" : "_solder" + maskLayer) + variant;
@@ -338,7 +342,6 @@ function ensureStack(
   const hit = cache.get(cacheKey);
   if (hit) return hit;
   const key = openings.length || corners ? base + "_p" + cache.size : base;
-  const onPasteLayer = isAltiumPastePadLayer(pad.altiumLayer);
   const onSilkLayer = isAltiumSilkPadLayer(pad.altiumLayer);
   const onBottomPaste = pad.altiumLayer === 36;
   const onBottomSilk = pad.altiumLayer === 34;
@@ -393,16 +396,9 @@ function ensureStack(
       x: pad.sizeXMm > 1e-9 ? pad.sizeXMm : pad.sizeTopXMm,
       y: pad.sizeYMm > 1e-9 ? pad.sizeYMm : pad.sizeTopYMm || pad.sizeXMm,
     };
-    if (Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6) {
-      appendPadGeom(
-        ctx,
-        stackNode,
-        pad,
-        pasteLayerId,
-        onBottomPaste ? "Paste_Bottom" : "Paste_Top",
-        pasteExp,
-        pasteSize,
-      );
+    // 钢网层独立焊盘是成品开窗，不再套用铜盘的固定或百分比外扩。
+    if (Math.min(pasteSize.x, pasteSize.y) > 0) {
+      appendPadGeom(ctx, stackNode, pad, pasteLayerId, onBottomPaste ? "Paste_Bottom" : "Paste_Top", 0, pasteSize);
     }
     cache.set(cacheKey, stackId);
     return stackId;
@@ -513,19 +509,27 @@ function ensureStack(
     ? holeBase(pad.sizeBotXMm, pad.sizeBotYMm)
     : axisPair(pad.sizeBotXMm, pad.sizeBotYMm) ??
       axisPair(pad.sizeMidXMm, pad.sizeMidYMm) ?? { x: 0, y: 0 };
-  // FROMHOLEEDGE：基径=孔径（槽孔=槽长×孔径），再加外扩（AD014 3.45 铜→3.0 开窗）。
-  if (fromHole && pad.drillMm > 1e-9) {
+  // 锡膏按各面铜盘计算，必须在阻焊改用孔径之前取尺寸。
+  const pasteSize = onBottom ? botMask : topMask;
+  if (pad.thruHole && !pad.holeOnlyPad && !regions?.paste && !onMidOnly) {
+    if (paste?.top && mmToStore(Math.min(topMask.x, topMask.y) + 2 * pasteExp) > 0) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, topMask, pad.shapeTop);
+    }
+    if (paste?.bottom && mmToStore(Math.min(botMask.x, botMask.y) + 2 * pasteExp) > 0) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, botMask,
+        pad.shapeBot || pad.shapeTop);
+    }
+  }
+  // FROMHOLEEDGE 仅改变阻焊基径（槽孔用槽长和孔径）。
+  // 多层焊盘可以没有钻孔。按孔边外扩时零孔径是有效基准；无孔贴片仍按自身轮廓。
+  if (fromHole && pad.thruHole) {
     const hx = pad.slotLenMm > 1e-9 ? pad.slotLenMm : pad.drillMm;
     const hy = pad.drillMm;
     topMask = { x: hx, y: hy };
     botMask = { x: hx, y: hy };
   }
-  // 底面 SMD 锡膏跟 Bot 铜（AD046 等清掉镜像 top 后勿再用 topMask→0 → 开窗缩成 2×exp）。
-  const pasteSize = onBottom ? botMask : topMask;
   const pasteAlive = !regions?.paste &&
     Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6;
-  // Altium paste Gerber is SMD-only (AD001 Top Paste flashes ≈ SMD count).
-  // Thru-hole pads get mask but not paste — matches KiCad wantsPaste(layers).
   // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
   // 独立阻焊区域和盘开窗各自贡献正片。仅按盘的盖油标志与外扩后的实际尺寸决定开窗。
   const topOpen = !regions?.top && !pad.tentSolderTop && mmToStore(Math.min(topMask.x, topMask.y) + 2 * maskExpTop) > 0;

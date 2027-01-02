@@ -10,8 +10,6 @@ import {
   mm,
   MASK_LAYER_TOP,
   MASK_LAYER_BOTTOM,
-  PASTE_LAYER_TOP,
-  PASTE_LAYER_BOTTOM,
 } from "./gerbvCommon";
 import type { GerbvSession } from "./gerbvSession";
 import type { GerbvCopperState } from "./gerbvCopperPours";
@@ -68,6 +66,8 @@ export function renderGerbvPins(
     maskAsPoly,
     drillForSpan,
   } = context;
+  // Allegro 的 PIN 与 VIA 由各自的正式开关控制。导入已决定过孔层槽时仍需执行 PIN 的 YES。
+  const suppressedPins = context.exportProfile.vendor === "allegro" ? context.pinSuppressLayerIds : viaSuppressLayerIds;
   // 组合焊盘可由无孔铜盘和同心的独立金属化孔组成。按工程 DBU、网络和
   // 过孔实际起止层查找孔壁。只为无孔盘查一次索引，过孔不与自身形成连接。
   let barrels: Map<string, number> | undefined;
@@ -411,16 +411,9 @@ export function renderGerbvPins(
           continue;
         }
       }
-      // Altium：通孔不进锡膏（AD Paste Gerber ≈ SMD 数）；KiCad 由 pad.layers 决定，勿改。
+      // 钢网开窗已由导入器按面写入盘栈。钻孔与钢网可并存，缺少该面几何时不产生闪孔。
       const lid = Number(p.layer);
       if (!allowPadLayer(lid)) continue;
-      if (
-        fromAltium &&
-        hole > 0 &&
-        (lid === PASTE_LAYER_TOP || lid === PASTE_LAYER_BOTTOM)
-      ) {
-        continue;
-      }
       // 焊盘 layers 含 F/B.SilkS 时，同目录金标仍闪光该盘（42 块板 D03 数与
       // 声明丝印的焊盘数一致，含 subtractmaskfromsilk=true）。不要因为同侧
       // 还有 Mask 就丢掉这颗闪光。完整丝印∩阻焊裁剪不是「整盘不画」。
@@ -447,7 +440,7 @@ export function renderGerbvPins(
             !context.midCopper.connected(padLid,pinNet,p,owner?.id) &&
             !(hole === 0 && onBarrel(layerKey, pinNet, p.x, p.y, Math.min(p.w, p.h)))) continue;
       } else if (
-        viaSuppressLayerIds.has(padLid) &&
+        suppressedPins.has(padLid) &&
         !dynamicSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&
         !outerCopperKeys.has(layerKey)

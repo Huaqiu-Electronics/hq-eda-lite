@@ -53,6 +53,34 @@ test("未铺且明确失效的阻焊只采用实际岛，保留原下标和有�
   }
 });
 
+test("未铺网格丝印保留实际岛和独立图元，不实填设计外框", () => {
+  for (const layer of ["TOPOVERLAY","BOTTOMOVERLAY"]) {
+    const props=new Map([["LAYER",layer],["HATCHSTYLE","45Degree"],["POURINDEX","-1"],
+      ["VX0","0mil"],["VY0","0mil"],["VX1","100mil"],["VY1","0mil"],["VX2","100mil"],["VY2","100mil"]]);
+    const ascii:AltiumPoly[]=[];
+    const binary={} as AltiumPoly;
+    assert.ok(commitAsciiPolygon(props,[],ascii,{maxMidIdx:0,hasBottom:false}));
+    assert.ok(fillAltiumPolyFromProps(props,[],binary));
+    for (const poly of [binary,ascii[0]!]) {
+      assert.ok(poly.hatchedOverlay && poly.pts.length>=3);
+      const src=emptyAltiumBoard();
+      const island={pts:square(0,1),holes:[],name:"ink"} as AltiumRegion;
+      // 已铺岛仍有图形。普通实填丝印即使缺少岛，也必须保留原区域。
+      src.polys.push(poly,{...poly,islands:[island]},{...poly,name:"solid",hatchedOverlay:false});
+      const edit=new BoardEdit(buildEmptyHqpcbx(2));
+      writeKeepoutAreas({src,edit,board:edit,copper:2,nets:buildNetMaps(src),stats:emptyStats(),
+        compNodeByIndex:new Map(),compIdByIndex:new Map(),fontIdByKey:new Map()},src);
+      assert.deepEqual(edit.rows("area_figure").map(g=>g.figure_name),["ink","solid"]);
+    }
+    // 正交网格采用同一规则。缺字段、其他层或有效的铺设序号沿用原路径。
+    for (const [key,value] of [["HATCHSTYLE","90degree"],["HATCHSTYLE","Solid"],["HATCHSTYLE",""],
+        ["LAYER","TOP"],["LAYER","TOPSOLDER"],["POURINDEX","2"]] as const) {
+      assert.ok(fillAltiumPolyFromProps(new Map(props).set(key,value),[],binary));
+      assert.equal(binary.hatchedOverlay,value==="90degree");
+    }
+  }
+});
+
 // 三层叠构中的第二层为分割平面，首尾均为普通信号层。
 function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number,
   neckWidthMm?: number, minPolygonArea?: number) {

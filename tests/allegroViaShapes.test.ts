@@ -61,4 +61,16 @@ test("等包络圆、方盘和长圆按层分栈，正片只闪 Regular，偏移
   renderGerbvVias(context);
   assert.equal(plots.filter(p=>p[0]===0 && p[1]==="C").length,2);
   assert.equal(drills.length,5);
+
+  // 只有引脚保留 YES 开关。内层一个实例已无常规盘，其它实例的铜环和全部钻孔仍保留。
+  const mid=rows.pad_geometry.findIndex(g=>g.pad_use_type==="1" && g.layer_id==="1");
+  assert.ok(mid>=0);
+  rows.pad_geometry.splice(mid,1);
+  Object.assign(context,{pinSuppressLayerIds:new Set([1]),
+    layerHasTraceAt:()=>assert.fail("已解析的空槽不能再用相邻走线补盘")});
+  plots.length=0;
+  drills.length=0;
+  renderGerbvVias(context);
+  assert.equal(plots.filter(p=>p[0]===1).length,4);
+  assert.equal(drills.length,5);
 });

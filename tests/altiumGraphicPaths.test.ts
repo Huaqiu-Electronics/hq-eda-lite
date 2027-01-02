@@ -3,13 +3,32 @@ import test from "node:test";
 import { LayerType, mapAltiumLayerId, mapKeepoutLayer } from "../src/altium/layers";
 import { BoardEdit } from "../src/board/boardEdit";
 import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
-import { emptyAltiumBoard } from "../src/altium/types";
+import { AltiumFontType, emptyAltiumBoard } from "../src/altium/types";
+import { emptyText } from "../src/altium/asciiText";
 import { pushAltiumToBoard } from "../src/altium/write/push";
 import { projectToGerberFiles } from "../src/export/toGerbv";
 import { loadProject } from "../orm";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+test("零高丝印位号不落默认字形，保留小字、反白框、普通文字和其他层", () => {
+  for (const altiumLayer of [33,34]) {
+    const src = emptyAltiumBoard();
+    const base = emptyText();
+    base.fmt.fontType = AltiumFontType.TrueType;
+    Object.assign(base, { isDesignator:true, altiumLayer, heightMm:0, text:"hidden", fontFamily:"Arial" });
+    // 高度必须确实为零。独立的墨区和固定框仍有自己的几何信息。
+    src.texts.push(base, {...base,text:"small",heightMm:0.01}, {...base,text:"caption",isDesignator:false},
+      {...base,text:"frame",invertedRect:true,boxWidthMm:2,boxHeightMm:1},
+      {...base,text:"ink",inkSize:{widthMm:1,heightMm:0.8}}, {...base,text:"copper",altiumLayer:1});
+    const board = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src,board);
+    const labels = board.rows("graphic_label");
+    assert.deepEqual(labels.map(t=>t.text),["small","caption","frame","ink","copper"]);
+    assert.equal(Number(labels[0]!.font_size_mm),10000);
+  }
+});
 
 test("explicit keepouts on overlay, paste and solder films remain constraints", () => {
   for (const layer of [33, 34, 35, 36, 37, 38]) {
