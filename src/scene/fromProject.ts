@@ -10,7 +10,8 @@ import { selectActualCopper } from "../board/copper/storedGeometry";
 import { conductorLayers } from "../board/layerSpan";
 import { V5_LAYER_META } from "../board/v5Layers";
 import { pinGeometry } from "../board/pinGeometry";
-import { componentView, isUnplacedOwned, pinOwners } from "../board/objectViews";
+import { sceneComponents, BodyContours } from "./sceneComponents";
+import { isUnplacedOwned, pinOwners } from "../board/objectViews";
 
 export { decodeBlobCell };
 
@@ -288,7 +289,7 @@ function projectToBoardItems(proj) {
   }
 
   const owners = pinOwners(proj);
-
+  const bodies = new BodyContours();
   /** @type {Map<string,any>} */
   const areaFigs = new Map();
   for (const row of proj.rows("area_figure")) {
@@ -345,7 +346,6 @@ function projectToBoardItems(proj) {
       cw: cellInt(row, "clockwise") !== 0,
     });
   }
-
   const emitted = new Set();
   for (const [cid, figId] of contourToFig) {
     const meta = areaFigs.get(figId);
@@ -389,6 +389,7 @@ function projectToBoardItems(proj) {
       }
     }
     if (xs.length < 2) continue;
+    if (meta.figure_type === 5 && !emitted.has(figId)) bodies.add(owners.get(figId)?.id, meta.diameter, xs, ys);
     items.push({
       kind,
       layer_id: lid,
@@ -781,7 +782,7 @@ function projectToBoardItems(proj) {
   return {
     items,
     layers,
-    components: proj.rows("component_instance").map(componentView),
+    components: sceneComponents(proj, owners, bodies),
     hasBounds: Number.isFinite(minX),
     min_x: Number.isFinite(minX) ? minX : 0,
     min_y: Number.isFinite(minY) ? minY : 0,

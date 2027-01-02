@@ -4,6 +4,27 @@ import { readVias17 } from "../src/allegro/viaScan17";
 import { AllegroUnits } from "../src/allegro/units";
 import type { AllegroBoard } from "../src/allegro/types";
 
+import { bottomDrillMask172, drillMaskLayers172 } from "../src/allegro/padGeom17";
+
+test("17.2 背钻开窗须验证实例、层跨和独立孔栈槽", () => {
+  const data=Buffer.alloc(768), pad=64, slot=pad+192+9*36;
+  const board={magic:0x140400,units:new AllegroUnits(3,1000),copperCount:6,
+    manufacturingSubNames:["NCBACKDRILL-6-4"]} as unknown as AllegroBoard;
+  [47,10,11,12,6,0,3*256].forEach((n,i)=>data.writeUInt32LE(n,i*4));
+  data.writeUInt32LE(28,pad); data.writeUInt32LE(11,pad+4);
+  data.writeUInt32LE(2,slot); data.writeUInt32LE(900,slot+8); data.writeUInt32LE(900,slot+12);
+  const size=bottomDrillMask172(data,board,0,pad,12);
+  assert.equal(size,board.units.rawToMm(900));
+  assert.equal(bottomDrillMask172(data,board,0,pad,13),0);
+  data.writeUInt32LE(2*256,24);
+  assert.equal(bottomDrillMask172(data,board,0,pad,12),0);
+  // 同一栈的其余孔保持原开窗，不把引脚的对侧开窗借给过孔。
+  const stock=[{layerIndex:-2,sizeXMm:0.4,sizeYMm:0.4,figType:2,outline:[]}];
+  assert.equal(drillMaskLayers172(stock,size).length,1);
+  assert.equal(drillMaskLayers172(stock,size,true).find(x=>x.layerIndex===-1)?.sizeXMm,size);
+  assert.equal(stock[0]!.sizeXMm,0.4);
+});
+
 test("Native17 只按 VIA 父键排除模板，同坐标、空网和有属性的板级孔仍保留", () => {
   const board = {units:new AllegroUnits(3,1000),comps:[],nets:[],notes:[],
     copperCount:2,fpDefKeys:new Set([77])} as unknown as AllegroBoard;

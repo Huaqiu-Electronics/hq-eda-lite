@@ -562,7 +562,7 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       }
       return;
     }
-    // 非正交长圆：KiCad %AMHorizOval；Altium 金标 %AMOVALD*（21+两端圆）。
+    // Cadence 与 Altium 的非正交长圆均由居中矩形和两个端圆组成。
     // 正交仍走上面的 Gerber O。非正交长圆按焊盘世界角旋转长轴。
     if (isOval && typeof flashHorizOval === "function") {
       const ow = p.w;
@@ -570,9 +570,9 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       const alongY = oh + 1e-9 >= ow;
       const stroke = alongY ? ow : oh;
       const half = Math.abs(oh - ow) / 2;
-      if (exportProfile.vendor === "altium") {
-        // Altium OVALD：primitive 21 旋转用数学角（Y 向上），长轴=焊盘角+90°
-        //（瘦高盘 h>w；AD039 金标 45°→135°、135°→225°）。勿用 KiCad Y 翻转 rotPt。
+      if (exportProfile.vendor === "altium" || exportProfile.vendor === "allegro") {
+        // js-gerbv 的 altiumOval 选择宏原语 21 + 1 + 1。长轴按世界角逆时针旋转，
+        // 以未量化的半轴传入两个端圆，避免从已取整的端点重新计算矩形长边。
         const majorDeg = alongY ? normAngle + 90 : normAngle;
         const mrad = (majorDeg * Math.PI) / 180;
         const ex = half * Math.cos(mrad);
@@ -604,8 +604,8 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
         const y = dbuMm(kiRound(length * Math.sin(axis)));
         flashHorizOval.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(stroke), x, y, -x, -y, clear);
       } else {
-        // Allegro 长圆和矩形使用相同的世界角，板坐标 Y 向上，正角逆时针。
-        const axisSin = exportProfile.vendor === "allegro" ? sin : -sin;
+        // 其余坐标系的局部旋转保持原有 Y 轴方向。
+        const axisSin = -sin;
         const rotPt = (lx: number, ly: number): [number, number] => [
           lx * cos - ly * axisSin,
           lx * axisSin + ly * cos,

@@ -197,6 +197,8 @@ function parsePad(node: KicadNode): KicadPad | null {
 function parseModel(node: KicadNode): KicadFpModel {
   const pathRaw = atomAt(node, 1);
   const offset = child(node, "offset") || child(node, "at");
+  // KiCad 旧版 model.at 的单位为英寸，model.offset 使用毫米。
+  const factor = child(node, "offset") ? 1 : 25.4;
   const xyz = offset ? child(offset, "xyz") : null;
   const scale = child(node, "scale");
   const sxyz = scale ? child(scale, "xyz") : null;
@@ -204,9 +206,9 @@ function parseModel(node: KicadNode): KicadFpModel {
   const rxyz = rotate ? child(rotate, "xyz") : null;
   return {
     pathRaw,
-    offsetXMm: xyz ? numReal(atomAt(xyz, 1)) : 0,
-    offsetYMm: xyz ? numReal(atomAt(xyz, 2)) : 0,
-    offsetZMm: xyz ? numReal(atomAt(xyz, 3)) : 0,
+    offsetXMm: xyz ? factor * numReal(atomAt(xyz, 1)) : 0,
+    offsetYMm: xyz ? factor * numReal(atomAt(xyz, 2)) : 0,
+    offsetZMm: xyz ? factor * numReal(atomAt(xyz, 3)) : 0,
     scaleX: sxyz ? numReal(atomAt(sxyz, 1), 1) : 1,
     scaleY: sxyz ? numReal(atomAt(sxyz, 2), 1) : 1,
     scaleZ: sxyz ? numReal(atomAt(sxyz, 3), 1) : 1,

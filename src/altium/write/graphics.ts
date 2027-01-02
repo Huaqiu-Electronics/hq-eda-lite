@@ -1,6 +1,6 @@
 import type { AltiumArc, AltiumBoard, AltiumLine, AltiumPt, AltiumSheet } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
-import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mmToStore } from "../layers.js";
+import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mapKeepoutLayer, mmToStore } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
 import { auToMmTrack } from "../util.js";
 import { writeRoutedArc } from "./traces.js";
@@ -88,7 +88,9 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     // ASCII 铺铜轮廓笔：KEEPOUT=TRUE 仍带 MID 层号；落到 graphic_path 铜层
     // 会被 toGerbv 描成 1.27mm 线（AD024 lite_ascii In* ~176）。与弧 keepout 一致跳过。
     if (line.keepout && isAltiumCopperLayer(line.altiumLayer)) continue;
-    const layerId = mapAltiumLayerId(line.altiumLayer, copper, stackCu);
+    // MultiLayer 禁布图元不能沿普通映射写入板框。导体禁布仍由上方的过滤处理。
+    const layerId = line.keepout ? mapKeepoutLayer(line.altiumLayer, copper, stackCu)
+      : mapAltiumLayerId(line.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     writeLine(ctx, line.x1Mm, line.y1Mm, line.x2Mm, line.y2Mm, line.widthMm, layerId);
   }
@@ -107,7 +109,9 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
           cyMm: src.sheet.yMm + auToMmTrack(au(source.cyMm) - origin.y) };
       }
     }
-    const layerId = mapAltiumLayerId(arc.altiumLayer, copper, stackCu);
+    const isKeepout = arc.keepout || arc.altiumLayer === 56;
+    const layerId = isKeepout ? mapKeepoutLayer(arc.altiumLayer, copper, stackCu)
+      : mapAltiumLayerId(arc.altiumLayer, copper, stackCu);
     if (layerId == null || !(arc.radiusMm > 0)) continue;
     // 铜层禁布由源 KEEPOUT 指定。有效整圆不能因笔宽较小而被删除。
     if (isAltiumCopperLayer(arc.altiumLayer) && arc.keepout) {
@@ -153,7 +157,7 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       id: pathId,
       layer_id: String(layerId),
       source_shape_type: arc.fullCircle ? String(SOURCE_CIRCLE) : String(SOURCE_PATH),
-      usage_raw: "altium_arc",
+      usage_raw: isKeepout ? "altium_keepout_arc" : "altium_arc",
       origin_x_mm: String(mmToStore(minX)),
       origin_y_mm: String(mmToStore(minY)),
       width_mm: String(mmToStore(maxX - minX)),

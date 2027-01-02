@@ -180,7 +180,7 @@ function diagonals(rings: Path[], step: number, width: number, slope: number) {
   return out;
 }
 
-/** 只在制造导入中使用。边框仍然走正式路径，每个网格岛和直属孔写入一个面。 */
+/** 编辑与制造共用。边框仍然走正式路径，每个网格岛和直属孔写入一个面。 */
 export function expandHatching(board: KicadBoard): void {
   const areas: KicadPoly[] = [];
   for (const obj of [...board.circles, ...board.polys]) {

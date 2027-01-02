@@ -124,3 +124,31 @@ test("Native16 duplicate NET keys require a real string reference, even for empt
   extended.writeUInt32LE(702, duplicate + 12);
   assert.deepEqual(decode(extended, nets), []);
 });
+
+test("Native16 热桥端点在本分支和物理层内必须有唯一导体面", () => {
+  // 构造两段 TRACK，第一端引用 SHAPE。第二端为未索引的焊盘。
+  function bridge(records: number[][], reverse = false) {
+    const { data, write } = fixture();
+    write(track + 16, 0x8020);
+    write(track + 28, reverse ? 222 : 220);
+    write(track + 40, reverse ? 220 : 222);
+    const buf = Buffer.alloc(data.length + records.length * 80);
+    data.copy(buf);
+    records.forEach((words, i) => words.forEach((word, k) =>
+      buf.writeUInt32LE(word, data.length + i * 80 + k * 4)));
+    return decode(buf).map(s => [s.sourceKey, s.layerIndex]);
+  }
+  const actual = [0x02060228, 220, 101, 101];
+  const offLayer = [0x01060028, 220, 101, 101];
+  const offBranch = [0x02060028, 220, 304, 304];
+  // 假头在真记录之前或之后均不应遮蔽真记录。调换两端仍须保留段链顺序。
+  for (const reverse of [true, false]) {
+    assert.deepEqual(bridge([offBranch, actual, offLayer], reverse), [[103, 2], [104, 2]]);
+    assert.deepEqual(bridge([offLayer, actual, offBranch], reverse), [[103, 2], [104, 2]]);
+  }
+  // 同分支同层重复、无有效面、两个不同面以及非 ETCH 记录均不能确定所有者。
+  for (const records of [[actual, actual], [offBranch, offLayer], [offLayer], [offBranch],
+    [actual, [0x02060028, 222, 101, 101]], [[0x02070028, 220, 101, 101]]]) {
+    assert.deepEqual(bridge(records), []);
+  }
+});

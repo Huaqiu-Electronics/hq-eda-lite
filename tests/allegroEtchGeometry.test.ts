@@ -202,3 +202,71 @@ test("17.2 相同父键和段键的无效三元组不能遮住 VOID 整圆", () 
   assert.equal(recovered?.[0]?.fileOff,336);
   assert.equal(recovered?.[0]?.exactRadius,true);
 });
+
+test("17.2 无 BOARD 时可用闭合放置边界，不能误选内缩的铜区", () => {
+  const data = Buffer.alloc(2048);
+  const put = (at: number, n: number) => data.writeUInt32LE(n, at);
+  put(0, 0x140400);
+  // 采用两个满覆盖的同分候选。源序靠前的放置边界应保留，后续正式板框仍有优先权。
+  function rectangle(at: number, head: number, key: number, size: number) {
+    put(at, head); put(at + 4, key); put(at + 12, 108); put(at + 40, key + 1);
+    const points = [[0,0],[size,0],[size,size],[0,size],[0,0]];
+    for (let j = 0; j < 4; ++j) {
+      const offset = at + 128 + 48 * j;
+      put(offset, j % 2 ? 0x17 : 0x15);
+      put(offset + 4, key + j + 1); put(offset + 8, j === 3 ? key : key + j + 2);
+      put(offset + 12, key);
+      [...points[j]!, ...points[j+1]!].forEach((n, k) => put(offset + 28 + k * 4, n));
+    }
+  }
+  function scan(defs: number[] = []) {
+    const comps = [2,8].map(n => ({ refdes:"R" + n, xMm:n, yMm:n }));
+    const board = { units:new AllegroUnits(3,1000), segLayout16:false, copperCount:2,
+      nets:[], comps, notes:[], fpDefKeys:new Set(defs) } as unknown as AllegroBoard;
+    assert.deepEqual(readPours(board,data), []);
+    return board.outlines.map(o => Math.max(...o.pts.map(v => v.xMm)));
+  }
+  rectangle(128, 0xfd0a0028, 888, 10000);
+  rectangle(512, 0x01150028, 7306, 9500);
+  assert.deepEqual(scan(), [10]);
+  // 封装定义、错误子类、断链不能替换有效的后备边界。
+  assert.deepEqual(scan([108]), [9.5]);
+  put(128, 0xff0a0028);
+  assert.deepEqual(scan(), [9.5]);
+  put(128, 0xfd0a0028); put(264, 777);
+  assert.deepEqual(scan(), [9.5]);
+  put(264, 890);
+  rectangle(1024, 0xea010028, 8000, 11000);
+  assert.deepEqual(scan(), [11]);
+  // 定义侧轮廓和已放置副本的板框标记相同。前者即使更大也不能入选。
+  put(1036, 900);
+  rectangle(1408, 0xea010028, 9000, 10500);
+  assert.deepEqual(scan([900]), [10.5]);
+});
+
+test("开放 BOARD LINE 保留直线、半圆和后续引出段，只供胶片描边", () => {
+  const data = Buffer.alloc(1024);
+  const put = (at: number, ...values: number[]) =>
+    values.forEach((v, i) => data.writeUInt32LE(v, at + 4 * i));
+  put(0, 0x140400);
+  put(128, 0xfd010014, 81, 0, 0, 0, 0, 11);
+  put(256, 0x15, 11, 12, 81, 0, 0, 200, 0, 2000, 1000, 2000);
+  put(384, 1, 12, 13, 81, 0, 0, 200, 1000, 2000, 3000, 2000);
+  // 圆心 (2, 2) mm，半径 1 mm。高字在前，与原生记录一致。
+  for (const [i, value] of [2000, 2000, 1000].entries()) {
+    const tmp = Buffer.alloc(8);
+    tmp.writeDoubleLE(value);
+    put(428 + 8*i, tmp.readUInt32LE(4), tmp.readUInt32LE(0));
+  }
+  put(512, 0x17, 13, 81, 81, 0, 0, 200, 3000, 2000, 3000, 6000);
+  const board = { units:new AllegroUnits(3,1000), segLayout16:false, copperCount:2,
+    nets:[], comps:[], notes:[], fpDefKeys:new Set() } as unknown as AllegroBoard;
+  assert.deepEqual(readPours(board,data), []);
+  assert.deepEqual(board.outlines, []);
+  assert.equal(board.filmOutlines.length, 1);
+  const path = board.filmOutlines[0]!;
+  assert.equal(path.lineWidthMm, 0.2);
+  assert.deepEqual(path.pts.map(p => [p.xMm,p.yMm,p.isArc]),
+    [[0,2,false],[1,2,false],[3,2,true],[3,6,false]]);
+  assert.equal(path.pts[2]!.radiusMm, 1);
+});

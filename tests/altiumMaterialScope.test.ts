@@ -128,6 +128,26 @@ test("linear dimensions commit both witness lines, both arrows and one label ato
   assert.equal(b.lines[0]?.y2Mm,-1.3);
   assert.equal(b.lines[1]?.x2Mm,3.8);
   assert.equal(b.texts[0]?.text,"10.00mm");
+  // 构造不同字号的旧式四格锚点与正常三格锚点，分别检查两个方向和尺寸线缺口。
+  for (const vertical of [false,true]) {
+    for (const cells of [3,4]) {
+      const sheet = board(), step = 0.2;
+      const props = new Map(row).set("TEXTHEIGHT","1.200388mm");
+      const normal = 0.1 + cells * step;
+      if (vertical) {
+        props.set("TEXT1ANGLE","90").set("ANGLE","90").set("X1","-1mm");
+        props.set("TEXT1X",(-1+normal)+"mm").set("TEXT1Y","4mm");
+        props.set("REFERENCE0POINTY","10mm").set("REFERENCE1POINTY","0mm");
+      } else props.set("TEXT1Y",(-1-normal)+"mm");
+      assert.ok(appendCopperDimension(sheet,props));
+      const base = cells===4 ? 4.1 : 4;
+      const label = sheet.texts[0]!, left = sheet.lines[1]!, right = sheet.lines[5]!;
+      assert.ok(Math.abs((vertical ? label.yMm : label.xMm) - base) < 1e-9);
+      assert.ok(Math.abs((vertical ? label.xMm : label.yMm) - (vertical ? -0.3 : -1.7)) < 1e-9);
+      assert.ok(Math.abs((vertical ? left.y2Mm : left.x2Mm) - (base-0.2)) < 1e-9);
+      assert.ok(Math.abs((vertical ? right.y2Mm : right.x2Mm) - (10-base-0.2)) < 1e-9);
+    }
+  }
   // 短尺寸必须有明确的箭杆长度，未读取完整时不能只生成一半标注。
   const short = new Map(row).set("REFERENCE0POINTX","1mm").set("TEXT1X","-0.5mm");
   const compact = board();

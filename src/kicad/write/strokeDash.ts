@@ -61,9 +61,9 @@ export function splitDashedRectangles(board: KicadBoard): void {
     const pts = poly.pts;
     if (!poly.fromRect || poly.holes?.length || pts.length !== 4 || pts.some(p => p.isArc))
       return true;
-    // KiCad 虚线分支只描边。启用最小桥宽的阻焊改由 GenerateLayerPoly 整层成面。
-    if (poly.filled && board.setup.solderMaskMinWidthMm > 0 &&
-        (poly.layer === "F.Mask" || poly.layer === "B.Mask")) return true;
+    // 编辑导入仍保留填充实体。制造导入已经过 normalizePatternedFills，
+    // 此时剩余的填充矩形由阻焊层整体成面，不能拆成独立描边。
+    if (poly.filled) return true;
     const widthMm = poly.widthMm > 0 ? poly.widthMm : 0.12;
     const { strokeType, layer, ownerRef } = poly;
     if (!strokePatternMm(strokeType, widthMm, board.setup.dashLengthRatio, board.setup.gapLengthRatio))

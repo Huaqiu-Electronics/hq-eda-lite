@@ -4,7 +4,7 @@ import { isLayout25 } from "./layout25.js";
  */
 
 import { i32, u32 } from "./buf.js";
-import { copperBaseForMagic, indexPadstackOffsets, indexPadstackRefs, readPadGeom17 } from "./padGeom17.js";
+import { bottomDrillMask172, drillMaskLayers172, copperBaseForMagic, indexPadstackRefs, readPadGeom17 } from "./padGeom17.js";
 import { readPinLinks17 } from "./pinLinks17.js";
 import { readFiguresForPad } from "./padFig17.js";
 import { readThermalFigures } from "./thermalFigures16.js";
@@ -39,6 +39,8 @@ interface PinNode {
   definition: number;
   next: number;
   keyOff: number;
+  /** 实例级底面背钻开窗直径，毫米。共享 PIN 定义没有此值。 */
+  drillMaskMm?: number;
 }
 
 interface PinLayout {
@@ -126,6 +128,8 @@ function walkPins(start: number, pinByKey: Map<number, PinNode>): number[] {
 }
 
 interface PadSize {
+  /** 真实 0x1c 起点，核对实例回指时使用。 */
+  stackOffset:number;
   xMm: number;
   yMm: number;
   drillMm: number;
@@ -195,6 +199,7 @@ function indexPadSizes17(
     }
     // Slot below the copper floor is a null pad (gold zero circle), not a 0.5 mm stub.
     const size: PadSize = {
+      stackOffset:i,
       xMm: 0,
       yMm: 0,
       drillMm: 0,
@@ -328,7 +333,9 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         // 0x32 +36 → PIN +24 → 0x2f，+12 必须回指当前 0x32。保留原脚键用于网络关联。
         const at = refs.get(node.pad);
         if (at === undefined || at < 0 || u32(data, at + 12) !== symKey) continue;
-        node = { ...node, pad: u32(data, at + 8) };
+        const pad=u32(data,at+8);
+        const offset=padSizes.get(pad)?.stackOffset ?? -1;
+        node = { ...node, pad, drillMaskMm:bottomDrillMask172(data,board,at,offset,symKey) };
       }
       if (node.number) {
         const prior = nums.get(node.number);
@@ -417,7 +424,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         sizeYMm: sz.yMm,
         drillMm: sz.drillMm,
         figType: sz.figType,
-        layerGeometries: sz.layers,
+        layerGeometries: drillMaskLayers172(sz.layers,node.drillMaskMm ?? 0,comp.onBottom),
         hasCopper: sz.hasCopper,
         keepUnusedInternal: sz.keepUnusedInternal,
         stackName: sz.name,

@@ -57,7 +57,14 @@ export function appendCopperDimension(board: AltiumBoard, row: PropMap): boolean
     refs.push({u: a, v: b, inset});
   }
   refs.sort((a,b) => a.u - b.u);
-  const left = refs[0]!.u, right = refs[1]!.u, baseline = vertical ? ty : tx;
+  const left = refs[0]!.u, right = refs[1]!.u;
+  // Default 字形大写高度为六格。旧版自动标注用四格加笔宽定位，新版用三格。
+  // 按 0.0001 mil 源精度核对两坐标的差，避免改写其它锚点和 TrueType 文字。
+  const grid = height / 6.00194;
+  const normal = vertical ? tx - axis : axis - ty;
+  const shift = !ttf && Math.abs(normal - pen - 4 * grid) <= 2 * 0.0001 * 0.0254 ? grid : 0;
+  // 文字沿标注轴前进半格，法向移一格。两端尺寸线共用调整后的文字起点。
+  const baseline = (vertical ? ty : tx) + shift / 2;
   // 自动居中的文本起点确定两侧留白。笔画字体的落笔点还包括笔宽。
   const margin = gap + (ttf ? 0 : pen);
   const limits = [baseline - margin, left + right - baseline - margin];
@@ -85,7 +92,9 @@ export function appendCopperDimension(board: AltiumBoard, row: PropMap): boolean
   const suffix = val("TEXTFORMAT") === "10mil" ? unit : "";
   label.text = val("TEXTPREFIX") + measured.toFixed(Number(val("TEXTPRECISION"))) + suffix + val("TEXTSUFFIX");
   label.altiumLayer = layer;
-  label.xMm = tx; label.yMm = ty; label.angleDeg = angle; label.heightMm = height;
+  label.xMm = vertical ? tx - shift : baseline;
+  label.yMm = vertical ? baseline : ty + shift;
+  label.angleDeg = angle; label.heightMm = height;
   label.fmt.fontType = ttf ? 1 : 0; label.fmt.strokeWidthMm = pen;
   label.fmt.bold = val("BOLD") === "TRUE"; label.fmt.italic = val("ITALIC") === "TRUE";
   if (ttf) label.fontFamily = val("FONTNAME");

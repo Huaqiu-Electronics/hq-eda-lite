@@ -61,12 +61,44 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
   const outside = context.exportProfile.vendor==="allegro" && !planeNegLayerIds.size
     ? outsidePhotoplotFrame(proj) : undefined;
   const renderPlane = altiumNegPlaneIds.size ? thermalRegions(proj) : undefined;
+  // 直径索引只保留每层最大值。Allegro 工艺片需要原始双轴形状以及同层的多次曝光。
+  const openings = new Map<string, ReturnType<typeof proj.rows>>();
+  if (context.exportProfile.vendor==="allegro") {
+    const nodes = proj.rows("object_node");
+    const ids = new Map(nodes.map(n=>[n.id,n.object_id]));
+    const parent = new Map(nodes.map(n=>[n.object_id,ids.get(n.parent_node_id)]));
+    const viaStacks = new Set(proj.rows("via").map(v=>v.padstackdef_id));
+    for (const g of proj.rows("pad_geometry")) {
+      if (![1,2].includes(Number(g.pad_use_type)) ||
+          ![MASK_LAYER_TOP,MASK_LAYER_BOTTOM,PASTE_LAYER_TOP,PASTE_LAYER_BOTTOM].includes(Number(g.layer_id))) continue;
+      const id = parent.get(g.id);
+      if (!id || !viaStacks.has(id)) continue;
+      if (!openings.has(id)) openings.set(id,[]);
+      openings.get(id)!.push(g);
+    }
+  }
   /** Allegro via padstack tech openings → Soldermask/Pastemask films. */
   const flashViaTechOpenings = (
+    stackId: string,
     stackPads: Map<string, number> | undefined,
     xMm: number,
     yMm: number,
   ): void => {
+    const detail = openings.get(stackId);
+    if (detail) {
+      for (const g of detail) {
+        const w = mm(Number(g.width_mm) || Number(g.diameter_mm));
+        const h = mm(Number(g.height_mm) || Number(g.diameter_mm));
+        if (!(w>0 && h>0)) continue;
+        // 原始过孔栈的局部偏移已随翻面转换，不能重复镜像。
+        const img = ensure(Number(g.layer_id));
+        const x = xMm+mm(Number(g.offset_x_mm)||0), y = yMm+mm(Number(g.offset_y_mm)||0);
+        if (g.shape_class==="oblong" && img.addFlashObround) img.addFlashObround(x,y,w,h);
+        else if (g.shape_class==="rect" && img.addFlashRect) img.addFlashRect(x,y,w,h);
+        else img.addFlashCircle(x,y,Math.max(w,h));
+      }
+      return;
+    }
     if (!stackPads) return;
     for (const techLid of [
       MASK_LAYER_TOP,
@@ -293,7 +325,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         );
       }
       // Allegro via soldermask/paste tech slots (padstack −1…−4 → 1000…1003).
-      flashViaTechOpenings(stackPads, x, y);
+      flashViaTechOpenings(row.padstackdef_id, stackPads, x, y);
       drillForSpan(viaPlated, span).addFlashCircle(x, y, hole);
     } else {
       const stackPads = viaLayerPads.get(row.padstackdef_id);
@@ -431,7 +463,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
           layerOuter,
         );
       }
-      flashViaTechOpenings(stackPads, x, y);
+      flashViaTechOpenings(row.padstackdef_id, stackPads, x, y);
       drillForSpan(viaPlated).addFlashCircle(x, y, hole);
     }
     // KiCad 过孔阻焊开窗：导入写入 is_tented_*（板级 tenting / viasonmask + 单孔覆盖）。

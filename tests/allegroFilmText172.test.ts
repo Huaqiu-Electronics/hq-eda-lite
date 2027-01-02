@@ -1,3 +1,4 @@
+import { projectFilms172 } from "../src/allegro/films172.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readTexts } from "../src/allegro/textScan.js";
@@ -73,4 +74,73 @@ test("17.2 双零笔宽不落铜，正值字块、正值胶片和未声明胶片
   assert.deepEqual(labels(undefined,widths).map(t=>[t.text,t.copperLayer,t.strokeMm]),[["A",2,0.2]]);
   widths.delete("ETCH/1");
   assert.deepEqual(labels(undefined,widths).map(t=>t.text),["B","A"]);
+});
+
+test("17.2 位号按父键排除封装模板，保留相同正文和原点附近的实例", () => {
+  const data = Buffer.alloc(1100);
+  const put = (at:number,...words:number[]) => words.forEach((v,i)=>data.writeUInt32LE(v>>>0,at+4*i));
+  put(0,0x140400);
+  put(200,0x80036,100,0,0,1);
+  put(240,2000,1200,100,0,0,150);
+  // 实例正文与模板相同，仅父键和坐标不同。定义在远处也应排除。
+  for (const [j,owner] of [81,82].entries()) {
+    const code = j ? 0xfd0d : 0xfb0d;
+    const base = 320 + j*240;
+    const label = (at:number, key:number, parent:number, x:number) => {
+      put(at,code*65536+0x30,key,0,parent,0,0x10001,0,key+100,0,0,x,500);
+      put(at+64,code*65536+0x31,key+100,key,x,500,0x30000,0x3152);
+    };
+    label(base,owner,90,100000);
+    label(base+120,owner+10,91,500);
+  }
+  const board = {magic:0x140400, units:new AllegroUnits(3,1000), notes:[], copperCount:2,
+    filmOutlineByLayer:[false,false], fpDefKeys:new Set([90])} as unknown as AllegroBoard;
+  readTexts(board,data);
+  assert.deepEqual(board.texts.map(t=>[t.text,t.use,t.xMm]), [["R1","silk",0.5],["R1","assembly",0.5]]);
+});
+
+test("17.2 图形阻焊片只排除同面 PIN 和 VIA 阻焊槽，错面和断链不改变图层", () => {
+  function slots(codes:number[], invalid=false) {
+    const b = Buffer.alloc(768);
+    const put = (at:number,...words:number[]) => words.forEach((v,i)=>b.writeUInt32LE(v>>>0,at+4*i));
+    put(0,0x140400);
+    put(0xac,60,61);
+    put(256,0x1000038,61,60,62);
+    put(320,0x39,62,invalid ? 90 : 61,63);
+    codes.forEach((c,i)=>put(384+16*i,(c<<16)|0x3a,63+i,i+1===codes.length ? 62 : 64+i));
+    const stack = () => ({ layerGeometries:[0,-1,-2,-3,-4].map(layerIndex=>({layerIndex})) });
+    const board = { units:new AllegroUnits(3,1000), copperCount:2, comps:[], pads:[stack()],
+      vias:[stack()], texts:[], gfx:[], filmOutlineByLayer:[false,false] } as unknown as AllegroBoard;
+    projectFilms172(b,192,board);
+    return [board.pads[0]!,board.vias[0]!].map(p=>p.layerGeometries.map(l=>l.layerIndex));
+  }
+  const top = [0xee01,0xf409,0xea01], all = [0,-1,-2,-3,-4];
+  assert.deepEqual(slots(top), [[0,-2,-3,-4],[0,-2,-3,-4]]);
+  assert.deepEqual(slots([0xed01,0xf309,0xea01]), [[0,-1,-3,-4],[0,-1,-3,-4]]);
+  // 异面、额外成员、组回指异常都不能推导出不含 PIN 的制片声明。
+  assert.deepEqual(slots([0xed01,0xf409,0xea01]),[all,all]);
+  assert.deepEqual(slots([...top,0xfd0c]),[all,all]);
+  assert.deepEqual(slots(top,true),[all,all]);
+});
+
+test("17.2 空制片链按面读取板级丝印，损坏的非空制片链不启用默认笔径", () => {
+  function draw(root:number, head:number) {
+    const data=Buffer.alloc(512);
+    const put=(at:number,...v:number[])=>v.forEach((x,i)=>data.writeUInt32LE(x,at+4*i));
+    put(0,0x140400);
+    put(0xac,root,head);
+    put(0x5c,91,92);
+    // 正面为零宽，背面显式指定 0.2 mm。两个 LINE 共用板级哨兵。
+    put(208,0xf1010014,92,94,91,0,0,93);
+    put(256,21,93,92,92,0,0,0,1000,1000,2000,1000);
+    put(320,0xf0010014,94,91,91,0,0,95);
+    put(368,21,95,94,94,0,0,200,2000,1000,2000,2000);
+    const board={units:new AllegroUnits(3,1000),copperCount:2,comps:[],pads:[],vias:[],
+      texts:[],gfx:[],filmOutlineByLayer:[false,false]} as unknown as AllegroBoard;
+    projectFilms172(data,192,board);
+    return board.gfx.map(g=>[g.use,g.onBottom,g.widthMm]);
+  }
+  assert.deepEqual(draw(60,0),[["silk",false,0.1],["silk",true,0.2]]);
+  assert.deepEqual(draw(60,61),[]);
+  assert.deepEqual(draw(0,0),[]);
 });

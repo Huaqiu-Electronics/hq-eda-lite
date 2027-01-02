@@ -8,6 +8,7 @@ import { kicadGlyphRegions, kicadKnockoutRegions } from "./kicadGlyphRegions";
 import { isUnplacedOwned } from "../board/objectViews";
 import {
   resolveAltiumBoldBase,
+  resolveAltiumRegular,
   resolveExactFontFile,
   resolveFontFile,
   resolveKicadPlotFont,
@@ -43,12 +44,17 @@ export function textProperties(row: Row): Record<string, unknown> | null {
 function faceGroups(labels: Row[], owners: Map<string, Row>) {
   type Measurements = NonNullable<GerbvTextOptions["altiumFaceGroup"]>;
   const groups = new Map<string, Measurements>();
+  const byLayer = new Map<string, Measurements>();
   const byLabel = new Map<Row, Measurements>();
   for (const row of labels) {
-    if (row.font_type !== "truetype" || !row.font_family || row.text_baseline !== "bottom" ||
+    const baseline = row.text_baseline === "baseline";
+    if (row.font_type !== "truetype" || !row.font_family || (!baseline && row.text_baseline !== "bottom") ||
         row.text_align !== "left" || cellInt(row, "is_bold") || cellInt(row, "is_italic") ||
         cellInt(row, "is_inverted") || cellInt(row, "is_inverted_rect") || !row.text ||
-        /[\r\n\t]/.test(row.text) || row.text.trim() !== row.text || isUnplacedOwned(owners, String(row.id))) continue;
+        isUnplacedOwned(owners, String(row.id))) continue;
+    // 多行框可使用同一字面已核实的设备网格，但不能拿段落总宽高当作单行墨区。
+    const paragraph = /[\r\n]/.test(row.text);
+    if (!paragraph && (/\t/.test(row.text) || row.text.trim() !== row.text)) continue;
     const au = (key: string) => Math.round(mm(cellNum(row, key)) / 0.00000254);
     const size = au("font_size_mm");
     if (!(size > 0)) continue;
@@ -56,11 +62,31 @@ function faceGroups(labels: Row[], owners: Map<string, Row>) {
     const width = au(frame ? "box_width_mm" : "text_width_mm");
     const height = au(frame ? "box_height_mm" : "text_height_mm");
     // 同一字族的项目内嵌字面与系统字面分开，不能把留白框当作自由字宽。
+    if (paragraph && !frame) continue;
     const key = JSON.stringify([row.font_id, row.font_family]);
+    const layerKey = JSON.stringify([key, row.layer_id]);
+    // 基线墨区按制造层和字号独立核验，不能传给其他层或段落框。
+    if (baseline) {
+      if (frame || !(width > 0 && height > 0)) continue;
+      const localKey = JSON.stringify([key, row.layer_id, size]);
+      const records = byLayer.get(localKey) ?? [];
+      records.push({ text: row.text, size, width, height, frame, baseline });
+      byLayer.set(localKey, records);
+      byLabel.set(row, records);
+      continue;
+    }
     const group = groups.get(key) ?? [];
-    if (width > 0 && height > 0) group.push({ text: row.text, size, width, height, frame });
+    const local = byLayer.get(layerKey) ?? [];
+    if (!paragraph && width > 0 && height > 0) {
+      const measurement = { text: row.text, size, width, height, frame };
+      group.push(measurement);
+      local.push(measurement);
+    }
     groups.set(key, group);
-    byLabel.set(row, group);
+    byLayer.set(layerKey, local);
+    // 自由字在各自的制造层上独立出片。换字号查字面时也不能引入其他层的墨区。
+    // 段落框仍按工程字体排版，框内折行不由当前出片的层集合决定。
+    byLabel.set(row, frame ? group : local);
   }
   return byLabel;
 }
@@ -109,7 +135,7 @@ function inkGroups(labels: Row[], owners: Map<string, Row>, strokeOrigin?: { x: 
     const height = mm(cellNum(row, "text_height_mm"));
     if (!(width > 0 && height > 0 && cellNum(row, "font_size_mm") > 0)) continue;
     // 字符串和尺寸均取自可编辑的标签，字体轮廓由渲染器读取。
-    const key = JSON.stringify([row.font_id, row.font_family, row.font_size_mm, bottom]);
+    const key = JSON.stringify([row.layer_id, row.font_id, row.font_family, row.font_size_mm, bottom]);
     const group = groups.get(key) ?? [];
     group.push({ text: row.text, width, height, bottom });
     groups.set(key, group);
@@ -233,15 +259,8 @@ function measureLabel(row: Row, props: Record<string, unknown> | null, clear: bo
   const boxHeightMm = mm(cellNum(row, "box_height_mm"));
   const hasTextBox = boxWidthMm > 0 || boxHeightMm > 0;
   const altiumStroke = isAltiumLabel && !wantTtf;
-  // Default 框已按源对齐码定位，保留 bottom 供 .Fnt 排版。无框单行使用存储基线。
-  if (altiumStroke && valign === "bottom" && !multiline) {
-    // 其他笔画字库保留既有尺寸兼容逻辑，不参与 Default 框的锚点计算。
-    const legacyBaseline = labelStroke !== "default" && heightMm > 0 && (
-      boxWidthMm <= 2 * heightMm + 1e-6 ||
-      (heightMm <= 1.2 + 1e-6 && boxHeightMm > 0 && boxHeightMm <= 2 * heightMm + 1e-6)
-    );
-    if (!hasTextBox || legacyBaseline) valign = "baseline";
-  }
+  // 无框单行的落笔点在基线上。有框时以正式对齐方式为准，窄框也需要保留笔宽内距。
+  if (altiumStroke && valign === "bottom" && !multiline && !hasTextBox) valign = "baseline";
 
   const gapMm = mm(cellNum(row, "line_gap"));
   // 行距缺省来自 exportProfile.font（Altium Stroke 1.68 / TTF 1.0 / KiCad 1.2）。
@@ -286,9 +305,18 @@ function measureLabel(row: Row, props: Record<string, unknown> | null, clear: bo
   }
   // 基线锚定的反白字使用独立框角。历史九点对齐文字仍围绕原来的锚点排版。
   if (isAltiumLabel && wantTtf && textOpts.invertedRect && baseline === "baseline") {
-    const left = row.box_left_mm, bottom = row.box_bottom_mm;
-    if (left !== "" && left != null && bottom !== "" && bottom != null) {
-      textOpts.boxOrigin = { x: mm(cellNum(row, "box_left_mm")), y: mm(cellNum(row, "box_bottom_mm")) };
+    // 旧工程可能没有框角字段，缺省值不能经数值转换变成板原点。
+    if (row.box_left_mm != null && row.box_left_mm !== "" &&
+        row.box_bottom_mm != null && row.box_bottom_mm !== "") {
+      const left = cellNum(row, "box_left_mm"), bottom = cellNum(row, "box_bottom_mm");
+      const originX = cellNum(row, "origin_x_mm"), originY = cellNum(row, "origin_y_mm");
+      // 基线与锚点重合时，显式零内距也要保留字形下伸。缺值不等于零内距。
+      const border = row.stroke_width_mm;
+      if (left === originX && bottom === originY && border != null && border !== "") {
+        textOpts.knockoutMargin = mm(cellNum(row, "stroke_width_mm"));
+      } else {
+        textOpts.boxOrigin = { x: mm(left), y: mm(bottom) };
+      }
     }
     if (!multiline && !cellInt(row, "is_mult_line") && strokeOrigin) textOpts.altiumStrokeOriginAu = strokeOrigin;
   }
@@ -342,6 +370,8 @@ export function createTextLayout(
         textOpts.layout = "altium";
         // 仅原字面可以校验保存的尺寸，替代字体不能提供设备标尺。
         if (!substituted) textOpts.altiumFaceGroup = byFace?.get(row);
+        // 墨高可能超过字号，基线字仍按原字号排版。
+        if (textOpts.altiumFaceGroup?.[0]?.baseline) textOpts.height = mm(cellNum(row, "font_size_mm"));
         if (strokeOrigin && !hasTextBox && !multiline && !textOpts.inverted && !textOpts.invertedRect) {
           textOpts.altiumStrokeOriginAu = strokeOrigin;
         }
@@ -494,11 +524,13 @@ function resolveFace(
   }
   // 优先使用工程内匹配的样式，缺失时再按同一族和样式寻找可用字体。
   if (!fontFile) {
-    fontFile = resolveExactFontFile(family, { bold, italic });
+    fontFile = isAltiumLabel && !bold && !italic
+      ? resolveAltiumRegular(family) : resolveExactFontFile(family, { bold, italic });
   }
   // 无样式面时再退 Regular（FT Embolden / italic tilt）。
   if (!fontFile && (bold || italic)) {
-    fontFile = resolveExactFontFile(family) || resolveProjectFontFile(proj, {
+    const regular = isAltiumLabel ? resolveAltiumRegular(family) : resolveExactFontFile(family);
+    fontFile = regular || resolveProjectFontFile(proj, {
       fontId: cellInt(row, "font_id"),
       family,
       bold: false,

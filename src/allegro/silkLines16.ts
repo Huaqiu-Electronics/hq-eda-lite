@@ -1,3 +1,4 @@
+import { plotLine16 } from "./filmShapes16.js";
 import { isLayout25, isNative16Family, listShift } from "./layout25.js";
 import type { OutlineFilm16 } from "./silkFilm16.js";
 import { i32, readArcTriple, u32 } from "./buf.js";
@@ -75,7 +76,9 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units"> & P
         b.radiusMm = mm(arc.r);
         b.clockwise = h === 0x40000001;
       }
-      if (widthMm > 0) result.push({ layerIndex: film?.copperLayer ?? 0, use: film?.use ?? "silk", onBottom, widthMm,
+      // 过滤图签的框外线段，但仍将整条父链走完，不能绕过断链校验。
+      const outside = film?.plot && data[at+2] === 4 && !plotLine16(film.plot,a,b,widthMm);
+      if (widthMm > 0 && !outside) result.push({ layerIndex: film?.copperLayer ?? 0, use: film?.use ?? "silk", onBottom, widthMm,
         closed: false, filled: false, placedLine: true, pts: [a, b], placeWith: film?.use === "assembly" ? "film" : pkg ? "side+all" : undefined });
       key = u32(data, i + 8);
     }

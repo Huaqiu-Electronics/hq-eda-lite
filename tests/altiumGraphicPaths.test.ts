@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { LayerType, mapAltiumLayerId, mapKeepoutLayer } from "../src/altium/layers";
 import { BoardEdit } from "../src/board/boardEdit";
 import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
 import { emptyAltiumBoard } from "../src/altium/types";
@@ -10,11 +11,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+test("explicit keepouts on overlay, paste and solder films remain constraints", () => {
+  for (const layer of [33, 34, 35, 36, 37, 38]) {
+    // 同一层的普通图元仍然走原制造层。
+    assert.notEqual(mapAltiumLayerId(layer, 2), LayerType.Keepout1);
+    assert.equal(mapKeepoutLayer(layer, 2), LayerType.Keepout1);
+  }
+  assert.equal(mapKeepoutLayer(57, 2), mapAltiumLayerId(57, 2));
+});
+
 test("Altium circular paths retain source aperture and keepout independently of diameter", () => {
   const src = emptyAltiumBoard();
   // 同径、同笔宽、不同禁布标志。丝印点的笔宽超过直径仍应按记录中的半径描边。
   for (const [altiumLayer, widthMm, keepout] of [
-    [1, 0.0254, false], [1, 0.0254, true], [33, 0.5, false],
+    [1, 0.0254, false], [1, 0.0254, true], [33, 0.5, false], [33, 0.5, true],
   ] as const) {
     src.arcs.push({
       altiumLayer, keepout, widthMm, netName: "", cxMm: 10 + src.arcs.length, cyMm: 20,
@@ -38,8 +48,36 @@ test("Altium circular paths retain source aperture and keepout independently of 
     const silk = read("SilkTop.GTO");
     assert.match(silk, /%ADD\d+C,0\.500000\*/);
     assert.match(silk, /I-0*200000J/);
+    assert.doesNotMatch(silk, /X0*13200000Y/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Tracks6 and ASCII keep overlay constraints independent of their layer", async () => {
+  const { parseTracks } = await import("../src/altium/scan.js");
+  const { commitAsciiTrack, flushAsciiTracks } = await import("../src/altium/asciiPrim.js");
+  const tracks: Parameters<typeof flushAsciiTracks>[0] = [];
+  const bin = emptyAltiumBoard(), ascii = emptyAltiumBoard();
+  for (const keepout of [false, true]) {
+    // 两条 Tracks6 记录只有禁布字节不同。
+    const data = Buffer.alloc(50);
+    data[0] = 4;
+    data.writeUInt32LE(45, 1);
+    const body = data.subarray(5);
+    body[0] = 33;
+    body[2] = keepout ? 2 : 0;
+    body.writeInt32LE(1000000, 21);
+    body.writeInt32LE(50000, 29);
+    parseTracks(data, [], 2, bin.segs, bin.lines, null);
+    assert.ok(commitAsciiTrack(new Map([
+      ["LAYER", "TOPOVERLAY"], ["KEEPOUT", keepout ? "TRUE" : "FALSE"],
+      ["X1", "0mil"], ["Y1", "0mil"], ["X2", "100mil"], ["Y2", "0mil"], ["WIDTH", "5mil"],
+    ]), [], tracks, { maxMidIdx: 0, hasBottom: false }));
+  }
+  flushAsciiTracks(tracks, 2, ascii.segs, ascii.lines, null);
+  for (const src of [bin, ascii]) {
+    assert.deepEqual(src.lines.map(line => [line.altiumLayer, line.keepout]), [[33, false], [33, true]]);
   }
 });
 
@@ -238,5 +276,46 @@ test("explicit zero stroke width is stored and plotted as a zero aperture", asyn
     assert.match(silk, /D01\*/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MultiLayer 的禁布弧和线不进入板框，普通轮廓保留原层", () => {
+  const src = emptyAltiumBoard();
+  // 同一层和几何只改变禁布标志，避免根据直径或形状判断用途。
+  for (const keepout of [true, false]) {
+    src.arcs.push({ altiumLayer: 74, keepout, widthMm: 0.25, netName: "",
+      cxMm: 5, cyMm: 4, radiusMm: 1, startDeg: 0, endDeg: 360, fullCircle: true });
+    src.lines.push({ altiumLayer: 74, keepout, widthMm: 0.25,
+      x1Mm: 3, y1Mm: 4, x2Mm: 5, y2Mm: 6 });
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const paths = new BoardEdit(edit.serialize()).rows("graphic_path");
+  // 5000 为禁布层，3000 为板框。两条路径均须写入工程，不能通过删除禁布弧规避。
+  assert.deepEqual(paths.filter(p => p.usage_raw === "altium_keepout_arc").map(p => p.layer_id), ["5000"]);
+  assert.deepEqual(paths.filter(p => p.usage_raw === "altium_arc").map(p => p.layer_id), ["3000"]);
+  assert.deepEqual(paths.filter(p => p.usage_raw === "altium").map(p => p.layer_id), ["5000", "3000"]);
+});
+
+test("Altium 零宽整圆无论是否标记闭合都保留零光圈", t => {
+  const src = emptyAltiumBoard();
+  src.arcs.push({ altiumLayer: 33, keepout: false, widthMm: 0, netName: "",
+    cxMm: 3, cyMm: 4, radiusMm: 0.15, startDeg: 0, endDeg: 360, fullCircle: true });
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-zero-circle-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "circle.hqpcbx");
+  fs.writeFileSync(file, edit.serialize());
+  const project = loadProject(file);
+  // 两种来源只在闭合标志上不同，零笔宽仍由正式图形行传递。
+  const row = project.rows("graphic_path").find(p => p.usage_raw === "altium_arc")!;
+  for (const closed of ["1", "0"]) {
+    row.is_closed = closed;
+    const silk = projectToGerberFiles(project, { vendor: "altium" })
+      .files.find(f => f.name === "SilkTop.GTO")?.data.toString() ?? "";
+    assert.match(silk, /%ADD\d+C,0(?:\.0+)?\*%/);
+    // I 是从最右起笔点到圆心的负半径，六位毫米格式下 0.15 mm 对应 150000。
+    assert.match(silk, /I-0*150000J0+D01\*/);
   }
 });

@@ -6531,6 +6531,14 @@ class LiteServer {
   handleStatic(req, res, pathname) {
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     const full = safeJoinUnder(this.assets, pathname);
+    // 发布包仅保留 gzip 版 OCCT。沿用 Emscripten 请求的原始 URL 和 WASM MIME。
+    if (full?.endsWith(".wasm") && !fs.existsSync(full) && fs.existsSync(full + ".gz")) {
+      const gzip = fs.readFileSync(full + ".gz");
+      res.writeHead(200, { "Content-Type": "application/wasm", "Content-Encoding": "gzip",
+        "Content-Length": gzip.length });
+      res.end(gzip);
+      return;
+    }
     if (!full || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
       res.writeHead(404);
       res.end();

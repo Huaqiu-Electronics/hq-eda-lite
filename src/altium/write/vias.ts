@@ -3,48 +3,27 @@ import type { AltiumBoard, AltiumRule, AltiumVia } from "../types.js";
 import { altiumCopperIndex, LayerType, mmToStore } from "../layers.js";
 import { TableId } from "./context.js";
 import { WriteCtx, resolveNetName } from "./context.js";
-import { boardSolderExpandMm, hasScopeAllEnabledRule } from "./pads.js";
 
 const viaStackCache = new WeakMap<object, Map<string, string>>();
 
-/** SCOPE 中 InNet('…') 网名；无则空。 */
-function scopeInNetNames(scope1: string): string[] {
-  const out: string[] = [];
-  const re = /InNet\s*\(\s*'([^']+)'\s*\)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(scope1)) !== null) {
-    if (m[1]) out.push(m[1]);
-  }
-  return out;
+/** 整条表达式必须成立。名称里的 IsVia 和 Not IsVia 均不能选中过孔。 */
+function viaScopeMatches(scope: string, via: AltiumVia): boolean {
+  if (/^(?:IsVia|Via|\(\s*IsVia\s*\)|\(\s*ObjectKind\s*=\s*'Via'\s*\))$/i.test(scope)) return true;
+  if (/^IsVia\s+And\s+Not\s*\(\s*Locked\s*\)$/i.test(scope)) return !via.locked;
+  // 单引号在名称内写成两个单引号。只对完整的网络谓词做反转义。
+  const net = /^IsVia\s+And\s+InNet\s*\(\s*'((?:[^']|'')+)'\s*\)$/i.exec(scope);
+  return !!net && net[1]!.replace(/''/g, "'").toUpperCase() === via.netName.toUpperCase();
 }
 
-/**
- * Via 阻焊规则：SCOPE 须含 IsVia，且 InNet('X') 时 via 网须命中。
- * 更窄 SCOPE（带 InNet）优先于裸 IsVia（AD063 GND_VIA −0.1 → C0.4）；
- * 同窄度下 Altium PRIORITY 越小越高。勿把 InNet 规则套到非该网 via（AD071）。
- */
-function pickViaSolderMaskRule(
-  rules: AltiumRule[],
-  via: AltiumVia,
-): AltiumRule | undefined {
-  let bestVia: AltiumRule | undefined;
-  let bestPri = Number.POSITIVE_INFINITY;
-  let bestSpec = -1;
+/** 全板规则与过孔专用规则统一比较源 PRIORITY，未命中时调用方读取该孔的 CSE。 */
+function pickViaSolderMaskRule(rules: AltiumRule[], via: AltiumVia): AltiumRule | undefined {
+  let best: AltiumRule | undefined;
   for (const rule of rules) {
-    if (rule.kind.toUpperCase() !== "SOLDERMASKEXPANSION" || !rule.enabled) continue;
-    const s1 = rule.scope1.trim();
-    const s1l = s1.toLowerCase();
-    if (s1l !== "isvia" && s1l !== "via" && !s1l.includes("isvia")) continue;
-    const nets = scopeInNetNames(s1);
-    if (nets.length > 0 && !nets.some((n) => n === via.netName)) continue;
-    const spec = nets.length > 0 ? 1 : 0;
-    if (spec > bestSpec || (spec === bestSpec && rule.priority < bestPri)) {
-      bestSpec = spec;
-      bestPri = rule.priority;
-      bestVia = rule;
-    }
+    if (!rule.enabled || rule.kind.toUpperCase() !== "SOLDERMASKEXPANSION") continue;
+    if (best && rule.priority >= best.priority) continue;
+    if (rule.scopeAll || viaScopeMatches(rule.scope1.trim(), via)) best = rule;
   }
-  return bestVia;
+  return best;
 }
 
 /**
@@ -251,8 +230,6 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard, gridNm = 0): void {
   const boardFirst = LayerType.Conductor1;
   const boardLast = boardFirst + ctx.copper - 1;
   // Pad 和 Via 为独立源对象，即使同心同孔也要按各自层栈转换。
-  const boardExp = hasScopeAllEnabledRule(src.rules, "SOLDERMASKEXPANSION")
-    ? boardSolderExpandMm(src) : undefined;
   for (const source of src.vias) {
     // 英制制片的长度不经过 X45。公称盘与反焊盘各自只从 AU 转换一次。
     const via = gridNm && source.diameterAu && source.diameterAu > 0
@@ -266,7 +243,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard, gridNm = 0): void {
       ? via.solderExpMm!
       : viaRule
         ? viaRule.gapMm
-        : boardExp ?? via.solderExpMm ?? 0;
+        : via.solderExpMm ?? 0;
     // 手动外扩：via 自带 FROMHOLEEDGE 时基径=孔径（AD042 CSE 4mil → 0.4+2×0.1016）。
     const fromHole = manualMask
       ? !!via.solderFromHoleEdge
@@ -276,24 +253,14 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard, gridNm = 0): void {
     const { from, to } = viaSpanConductorIds(via, ctx.copper, src.stack.copper);
     const touchesTop = from === boardFirst;
     const touchesBot = to === boardLast;
-    // 规则或手动值已在上方确定。某面盖油只关闭本面，不能让另一面重新继承板规。
-    const maskBase = fromHole ? drillMm : sizeMm;
-    const viaMaskDia = Math.max(0, maskBase + 2 * maskExp);
-    let maskTopDia = via.tentTop ? 0 : viaMaskDia;
-    let maskBotDia = via.tentBot ? 0 : viaMaskDia;
-    // 底面独立外扩与顶面共享直径基准。负值可完全关闭底面，不再继承其他开窗。
-    if (via.solderExpBotMm != null && !via.tentBot) {
-      maskBotDia = Math.max(0, maskBase + 2 * via.solderExpBotMm);
-    }
-    if (!touchesTop) maskTopDia = 0;
-    if (!touchesBot) maskBotDia = 0;
-    const layerSizes = resolveViaLayerSizesMm(
-      via,
-      ctx.copper,
-      src.stack.copper,
-      sizeMm,
-      drillMm,
-    );
+    const layerSizes = resolveViaLayerSizesMm(via, ctx.copper, src.stack.copper, sizeMm, drillMm);
+    // 按实际物理面开窗。去盘留下的零径仍可外扩，只有未定义的层才继承公称盘径。
+    const topBase = fromHole ? drillMm : (layerSizes?.[0] ?? sizeMm);
+    const botBase = fromHole ? drillMm : (layerSizes?.[ctx.copper - 1] ?? sizeMm);
+    // 底面独立外扩允许显式零。盲埋孔未到达的面和已盖油的面不产生开窗。
+    const botExp = via.solderExpBotMm ?? maskExp;
+    const maskTopDia = via.tentTop || !touchesTop ? 0 : Math.max(0, topBase + 2 * maskExp);
+    const maskBotDia = via.tentBot || !touchesBot ? 0 : Math.max(0, botBase + 2 * botExp);
     const contact = clear && via.planeContact ? { ...via.planeContact, viaClearDiameter: clear } : via.planeContact;
     const openings = planeOpenings(src, contact, via.netName, via.drillMm, from, to);
     const key = viaStackKey(

@@ -14,7 +14,8 @@ function escapeTitle(title: string) {
 // 按图像视口宽度切换细线显示。仅纯线图和钻孔图例的描边参与，曝光与镂空保持原样。
 export function previewSvg(layer: Film) {
   const svg = layer.svg;
-  if (layer.drill || layer.negative || /<mask\b/.test(svg)) return svg;
+  // X2 纯槽只有描边，仍须与 Excellon 保持相同刀径，不能套用线图的一像素下限。
+  if (layer.drill || layer.negative || /<mask\b|data-file-function="(?:NonPlated|Plated)"/.test(svg)) return svg;
   if (!layer.drillLegend && /<(?:defs|use|circle|rect|polygon)\b/.test(svg)) return svg;
   const widths = new Set<string>();
   for (const path of svg.matchAll(/<path\b[^>]*>/g)) {

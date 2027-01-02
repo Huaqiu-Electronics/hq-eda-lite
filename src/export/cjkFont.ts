@@ -294,6 +294,19 @@ export function resolveFontFile(
   return resolveDefaultCjkFont();
 }
 
+/**
+ * AD 制造输出只接受声明的正体、显式文件路径和字库登记的别名。
+ * 相同前缀可能对应不同文字系统，不能拿另一个族合成粗体或斜体。
+ */
+export function resolveAltiumRegular(family: string): string | null {
+  const name = family.trim();
+  if (!name) return null;
+  if (/[\\/]/.test(name) || /\.(ttf|otf)$/i.test(name)) return resolveExactFontFile(name);
+  return findFontByFamilyName(name, true)
+    ?? findFontByFamilyName(name + " Regular", true)
+    ?? findFontByFamilyName(name + " Regular 400", true);
+}
+
 /** Resolve only the requested family/path; never substitute the default font. */
 export function resolveExactFontFile(
   preferred?: string,

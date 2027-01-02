@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { internallyTangent } from "../src/allegro/containedDisk";
 import { normalizeCoveredAllegroVoids } from "../src/allegro/coveredVoids";
 import { emptyPt, type AllegroBoard, type AllegroPt } from "../src/allegro/types";
 
@@ -591,5 +592,180 @@ test("带孔同网岛裁边时保留公共圆孔，相切则保留原窗",()=>{
       assert.equal(p!.sourceHoles,original);
       assert.equal(p!.holes[0]!.slice(1).filter(e=>!e.isArc).length,1);
     } else assert.equal(p!.holes,original);
+  }
+});
+
+test("同网岛贯穿复合孔时保留两个独立弓形，反向遍历与异网对照",()=>{
+  for (const mode of ["normal","reverse","foreign","negative"]) {
+    const b=notchBoard(),[p,q]=b.pours;
+    b.etchAfterPadsByLayer=[true];
+    p!.pts=[...box(6),point(-6,-6)];
+    p!.holes=[halves(5)];
+    // 上下边与两条半圆各有两处真交点，原点附近的横带是实铜。
+    q!.pts=[point(-8,-3),point(-8,3),point(8,3),point(8,-3),point(-8,-3)];
+    if (mode==="reverse") b.pours.reverse();
+    if (mode==="negative") b.plotNegByLayer[0]=true;
+    if (mode==="foreign") q!.netName="PWR";
+    const base=p!.holes;
+    normalizeCoveredAllegroVoids(b);
+    if (mode==="foreign" || mode==="negative") {
+      assert.equal(p!.holes,base);
+      continue;
+    }
+    assert.equal(p!.sourceHoles,base);
+    assert.equal(p!.holes.length,2);
+    for (const h of p!.holes) {
+      assert.deepEqual(h[0],h.at(-1));
+      assert.equal(h.slice(1).filter(e=>!e.isArc).length,1);
+      assert.ok(h.every(e=>Math.sign(e.yMm)===Math.sign(h[0]!.yMm)));
+    }
+    assert.deepEqual(p!.holes.map(h=>Math.sign(h[0]!.yMm)).sort(),[-1,1]);
+  }
+});
+
+test("原生弧和剩余孔弧独立闭合，不用圆闪覆盖两条不同的到达边",()=>{
+  const b=notchBoard(),[p,q]=b.pours;
+  p!.holes=[disk(5.002)];
+  const base=p!.holes;
+  // 真交点落在直边内部，量化后与相邻的弧端重合。
+  q!.pts=[point(-7,-7),point(-7,7),point(-4,7),point(-4,3),
+    {...point(-4,-3),isArc:true,radiusMm:5},point(-4,-7),point(-7,-7)];
+  // 同心支撑圆没有两个独立交点，不能用量化后的弧端证明双弧交叠。
+  normalizeCoveredAllegroVoids(b);
+  assert.equal(p!.holes,base);
+  q!.pts[4]={...q!.pts[4]!,cxMm:1,radiusMm:Math.sqrt(34)};
+  normalizeCoveredAllegroVoids(b);
+  assert.equal(p!.sourceHoles,base);
+  assert.deepEqual(p!.holes[0]!.map(e=>[e.xMm,e.yMm,e.radiusMm]),[[-4,3,5.002],[-4,-3,Math.sqrt(34)],[-4,3,5.002]]);
+});
+
+test("内切以正式纳米为准，内外各偏一纳米均不成立",()=>{
+  const a=disk(5)[0]!, b=disk(4,1)[0]!;
+  assert.ok(internallyTangent(a,b));
+  assert.ok(!internallyTangent(a,a));
+  for (const delta of [-1e-6,1e-6]) assert.ok(!internallyTangent(a,{...b,cxMm:b.cxMm+delta}));
+});
+
+/** 两个相交的静态面分别提供三条边与第四条边。另有圆孔被无孔岛的左边截去圆弓。 */
+function closedNotchBoard() {
+  // 圆心在实铜边外，圆周却穿过该边两次，用来区分按圆心判断和实际裁弧。
+  const h=disk(0.8,-3.5).map(p=>({...p,yMm:p.yMm-1,cyMm:-1}));
+  const b=fixture(h),[peer,owner]=b.pours;
+  b.units={rawToMm:n=>n/10000} as AllegroBoard["units"];
+  b.etchAfterPadsByLayer=[true];
+  peer!.pts=[point(-10,-5),point(-1,-5),point(-1,8),point(-10,8),point(-10,-5)];
+  owner!.pts=[point(-3,0),point(1,0),point(1,4),point(-3,4),point(-3,6),
+    point(3,6),point(3,-2),point(-3,-2),point(-3,0)];
+  return {b,owner:owner!,peer:peer!};
+}
+
+test("跨岛封口保持两份 BASE，直边裁掉旧圆孔的覆盖部分",()=>{
+  for (const reverse of [false,true]) {
+    const {b,owner,peer}=closedNotchBoard();
+    if (reverse) {
+      b.pours.reverse();
+      owner.pts.reverse();
+      peer.pts.reverse();
+    }
+    // 记录对象引用，确认裁孔与替换外环不会原地修改源几何。
+    const before=owner.pts,holes=peer.holes;
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(owner.sourceOuter,before);
+    assert.equal(peer.sourceHoles,holes);
+    assert.deepEqual(owner.sourceHoles,[]);
+    assert.equal(owner.holes.length,1);
+    const rect=owner.holes[0]!;
+    assert.deepEqual(rect[0],rect.at(-1));
+    assert.deepEqual(new Set(rect.map(p=>p.xMm)),new Set([-1,1]));
+    assert.deepEqual(new Set(rect.map(p=>p.yMm)),new Set([0,4]));
+    // 旧圆孔变为一弦一弧，不能只改外环而误擦后画的同网实铜。
+    const cap=peer.holes[0]!;
+    assert.equal(cap.length,3);
+    assert.ok(cap.every(p=>p.xMm===-3));
+    assert.equal(cap.slice(1).filter(p=>p.isArc).length,1);
+  }
+});
+
+test("同网凹口按轴交换及任意起笔求解，开口端不要求等长",()=>{
+  const {b,owner,peer}=closedNotchBoard();
+  peer.holes=[disk(0.5,-7)];
+  owner.pts[3]!.xMm=-4;
+  owner.pts[4]!.xMm=-4;
+  // 把起笔点放到凹口内部，让三条相关边跨过数组末尾。
+  owner.pts=[...owner.pts.slice(2,-1),...owner.pts.slice(0,3)].map(q=>({...q}));
+  for (const p of b.pours) {
+    for (const ring of [p.pts,...p.holes]) for (const q of ring) {
+      [q.xMm,q.yMm]=[q.yMm,q.xMm];
+      [q.cxMm,q.cyMm]=[q.cyMm,q.cxMm];
+    }
+  }
+  normalizeCoveredAllegroVoids(b);
+  assert.equal(owner.holes.length,1);
+  assert.deepEqual(new Set(owner.holes[0]!.map(p=>p.xMm)),new Set([0,4]));
+});
+
+test("异网、负片、相切、第三岛或无法裁剪的孔均不能改变凹口",()=>{
+  for (const mode of ["foreign","negative","contact","island","ambiguous","dynamic","early"]) {
+    const {b,owner,peer}=closedNotchBoard();
+    if (mode==="foreign") peer.netName="POWER";
+    if (mode==="negative") b.plotNegByLayer[0]=true;
+    // 边正好止于角点，无法证明两端都贯穿，不能沿其延长线闭孔。
+    if (mode==="contact") peer.pts[2]!.yMm=4;
+    if (mode==="dynamic") owner.sourceBaseKey=80;
+    if (mode==="early") b.etchAfterPadsByLayer=[false];
+    if (mode==="island") b.pours.push({...owner,sourceKey:8,pts:[...box(.1),point(-.1,-.1)]});
+    // 旧矩形孔与实铜边相交，当前裁剪只证明了圆孔情形，必须整体回退。
+    if (mode==="ambiguous") peer.holes=[box(1).map(p=>({...p,xMm:p.xMm-3,yMm:p.yMm-1.5}))];
+    const before=owner.pts;
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(owner.pts,before,mode);
+    assert.deepEqual(owner.holes,[],mode);
+  }
+});
+
+test("后画同网岛截断长圆端盖时保留相交弧，异网、负片、带孔和不确定曝光保持原孔",()=>{
+  for (const mode of ["cross","other","negative","perforated","early","duplicate","tangent"]) {
+    const h=slot(); h.push({...h[0]!});
+    const b=fixture(h),p=b.pours[0]!,s=b.pours[1]!;
+    b.units={rawToMm:(v:number)=>v/1000} as AllegroBoard["units"];
+    b.etchAfterPadsByLayer=[mode!=="early"];
+    const x=mode==="tangent"?3:2.5;
+    // 顺时针实铜的左半圆切过孔的右侧公切线和上端盖。
+    s.pts=[point(x,-1),{...point(x,3),isArc:true,clockwise:true,cxMm:x,cyMm:1,radiusMm:2},
+      point(6,3),point(6,-1),point(x,-1)];
+    if (mode==="other") s.netName="PWR";
+    if (mode==="negative") b.plotNegByLayer[0]=true;
+    if (mode==="perforated") s.holes.push(box(0.2));
+    if (mode==="duplicate") b.pours.push({...s,sourceKey:3});
+    normalizeCoveredAllegroVoids(b);
+    if (mode!=="cross") { assert.equal(p.holes[0],h,mode); continue; }
+    assert.equal(p.sourceHoles?.[0],h);
+    const path=p.holes[0]!;
+    assert.equal(path.length,6);
+    assert.ok(path.some(v=>v.isArc && v.cxMm===x && v.radiusMm===2 && !v.clockwise));
+    assert.ok(path.some(v=>v.xMm===0.65 && Math.round(v.yMm*1000)===1760));
+  }
+});
+
+test("整圆裁剪只排除严格相离的邻岛圆孔，外接框角部重叠不等于孔相交",()=>{
+  // 两圆半径和 6.25，中心纵差 5，横差为 3.75 时严格外切。
+  for (const reverse of [true,false]) for (const mode of ["apart","tangent","overlap","stroke","broken","rounding"]) {
+    const b=notchBoard(), [owner,cover]=b.pours;
+    const before=owner!.holes[0]!;
+    const x=mode==="tangent"?3.75:mode==="overlap"?3.74:mode==="rounding"?3.7500001:4.5;
+    const inner=disk(1.25,x).map(p=>({...p,yMm:p.yMm-5,cyMm:-5,widthMm:mode==="stroke"?0.01:0}));
+    if (mode==="broken") inner[1]!.cxMm+=0.1;
+    cover!.holes=[inner];
+    if (reverse) b.pours.reverse();
+    normalizeCoveredAllegroVoids(b);
+    if (mode==="apart") {
+      // 两交点和公共边按原生轮廓发布，原始孔仍归原来的 BASE。
+      assert.equal(owner!.sourceHoles![0],before);
+      assert.deepEqual(owner!.holes[0]!.map(p=>[p.xMm,p.yMm]),[[-4,-3],[-3,-3],[3,-3],[4,-3],[-4,-3]]);
+    } else {
+      assert.equal(owner!.holes[0],before,mode);
+    }
+    // 兄弟岛的孔也会由同网实铜单独归一。原始快照必须保留其归属。
+    assert.equal((cover!.sourceHoles ?? cover!.holes)[0],inner);
   }
 });

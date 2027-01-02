@@ -4,7 +4,7 @@ import { emptyPt, type AllegroBoard } from "./types.js";
 import { chain, type OutlineFilm16 } from "./silkFilm16.js";
 
 /** 千分之一度。整 30° 的有理分量精确求值，防止半格端点跨过舍入边界。 */
-function slotSin(angle: number): number {
+export function slotSin(angle: number): number {
   if (angle % 30000) return Math.sin(angle*Math.PI/180000);
   const s = Math.sqrt(3)/2;
   return [0,0.5,s,1,s,0.5,0,-0.5,-s,-1,-s,-0.5][((angle/30000)%12+12)%12]!;
@@ -33,7 +33,7 @@ function physicalDrillSlot16(angle: number, length: number, width: number): [num
 }
 
 /** 两种布局只共享 NC 样式的几何定义，各自解析实例、孔栈和图例。 */
-export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: number) {
+export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: number, copperLayer?: number) {
   const result: NonNullable<AllegroBoard["drillSymbols"]> = [];
   const page = fabSheet ? {fabSheet} : {};
   const mm = (v: number) => board.units.rawToMm(v);
@@ -67,7 +67,7 @@ export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: 
     // 首笔序号只在当前板内有效。同一坐标的不同孔标也独立建树。
     const drillGroup = board.gfx.length+1;
     const stroke = (closed: boolean, ...v: [number,number][]) => board.gfx.push({
-      layerIndex:0, use:"dimension", ...page, filmMember16:true, widthMm, filled:false, closed,
+      layerIndex:copperLayer ?? 0, use:copperLayer === undefined ? "dimension" : "etch", ...page, filmMember16:true, widthMm, filled:false, closed,
       drillGroup,drillXMm:xMm,drillYMm:yMm,
       pts:v.map(([a,b]) => point(a,b)),
     });
@@ -158,6 +158,18 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
   const {add,result} = drillProjector(board,widthMm,fabSheet);
   if (!(widthMm > 0)) return result;
   const w = (at: number) => index.word(at);
+  const legends = new Map<number,number>();
+  for (let i=index.objectStart; i+56<=index.data.length; i+=4) {
+    const h=w(i);
+    if ((h & 0xffffff)!==0x07000c || !w(i+4)) continue;
+    const id=w(i+4);
+    legends.set(id,legends.has(id) ? -1 : i);
+  }
+  // 断链、歧义键、其它制片的图例或图例自身回显错误均不能为孔栈作证。
+  const selected = chain(index.data,legends,w(0xbc),w(0xc0)).filter(at =>
+    codes.has(w(at)>>>16) && (w(at+20)>>>8)===(w(at+24)&255));
+  const verified = new Set(selected.map(at =>
+    [w(at+20)&255,w(at+24),w(at+36),w(at+40)].join("/")));
   function stack(at: number, x: number, y: number, angle = 0, mirrored = false) {
     if (at < 0 || at+72 > index.data.length || !w(at+16)) return;
     const style = w(at+40);
@@ -165,8 +177,11 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
     let length = 0;
     while (length < 4 && index.data[at+68+length]) length++;
     const letter = length ? index.data.readUIntLE(at+68,length) : 0;
-    // 孔栈和样式字中的工具号首字符必须一致，零表示无字形。
-    if (((style >>> 16)&255) !== (letter & 255)) return;
+    // 多字符工具号可以没有单字回显。仅接受同片图例核实的完整号码、样式和两轴尺寸。
+    // 非零冲突回显始终拒绝，不能用图例覆盖它。
+    const echo = (style >>> 16)&255;
+    if (echo !== (letter & 255) && (echo || length < 2 ||
+        !verified.has([style&255,letter,w(at+24),w(at+28)].join("/")))) return;
     // Native16 普通圆钻的槽形符号方向属孔栈。物理槽孔按实例角度旋转。
     const kind = style & 255;
     const holeType = w(at+44);
@@ -197,17 +212,8 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
       (w(place+32)|0)+x*Math.sin(rad)+y*Math.cos(rad),
       (w(place+24)|0) + (mirrored ? -1 : 1)*(w(def+36)|0),mirrored);
   }
-  const legends = new Map<number,number>();
-  for (let i=index.objectStart; i+56<=index.data.length; i+=4) {
-    const h=w(i);
-    if ((h & 0xffffff)!==0x07000c || !w(i+4)) continue;
-    const id=w(i+4);
-    legends.set(id,legends.has(id) ? -1 : i);
-  }
-  // 只有回到板头哨兵且显式选中的图例才有独立孔标。
-  for (const at of chain(index.data,legends,w(0xbc),w(0xc0))) {
-    if (!codes.has(w(at)>>>16) ||
-        (w(at+20)>>>8)!==(w(at+24)&255)) continue;
+  // 图例自身仍在实例之后投影，沿用源文件的出片顺序。
+  for (const at of selected) {
     // 独立矩形图例在 +52 保存外框角度，工具号仍水平排版。
     add(w(at+28)|0,w(at+32)|0,w(at+36)|0,w(at+40)|0,w(at+24),w(at+20)&255,w(at+52)|0,true);
   }

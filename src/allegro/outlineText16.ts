@@ -1,3 +1,4 @@
+import { plotText16 } from "./filmShapes16.js";
 import { groupKeys } from "./baseLinks16.js";
 import { chain as definitionChain } from "./silkFilm16.js";
 import { i32, u32 } from "./buf.js";
@@ -165,6 +166,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
         align: align === 3 ? "center" : align === 2 ? "right" : "left", use: assembly ? "assembly" : "silk" };
       if (view) {
         if (!stroke) label.strokeMm = view.widthMm;
+        if (view.plot && ((head >>> 16)&255) === 4 && !plotText16(view.plot,label)) continue;
         if (label.strokeMm > 0) pending.push({ ...label, use:"placement", onBottom:view.onBottom });
         continue;
       }

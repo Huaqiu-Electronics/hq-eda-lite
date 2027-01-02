@@ -72,13 +72,13 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
     if (!refillZones) materializeMissingZoneFills(parsed, pair.pcbPath);
     return { board: parsed, projectName: pair.proPath && path.basename(pair.proPath) };
   }, purpose);
-  if (purpose === "gerber") {
-    normalizePlotText(board);
-    expandHatching(board);
-    normalizePatternedFills(board);
-    splitDashedRectangles(board);
-    normalizeMaskPolygons(board);
-  }
+  if (purpose === "gerber") normalizePlotText(board);
+  // 编辑工程同样需要网格实体。交点与孔依赖原始板坐标，在翻转 Y 前展开一次。
+  expandHatching(board);
+  if (purpose === "gerber") normalizePatternedFills(board);
+  // 两种导入均在翻转坐标、规范化矩形角序前拆分虚线，保留旋转后的起笔点。
+  splitDashedRectangles(board);
+  if (purpose === "gerber") normalizeMaskPolygons(board);
   flipKicadBoardYToHq(board);
   if (purpose === "gerber") restoreLegacyZoneContacts(board);
   // 锡膏 fp_rect/gr_rect：Y 翻转后绕向与 KiCad PlotRect 相反（040）。

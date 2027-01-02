@@ -14,7 +14,7 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
     WHERE g.layer_id=? AND a.layer_id IN (?, ?) AND COALESCE(a.figure_type,0)=0 AND a.is_filled=1
   `).all(layer, layer, LayerType.Keepout1);
   const areas = db.prepare(`
-    SELECT CAST(id AS TEXT) AS id, layer_id, usage_raw, raw_geom_json, figure_type, geometry_type,
+    SELECT CAST(id AS TEXT) AS id, layer_id, usage_raw, raw_geom_json, figure_type, geometry_type, is_filled,
       origin_x_mm, origin_y_mm, width_mm, height_mm, diameter_mm, rotation_deg FROM area_figure
     WHERE layer_id IN (?, ?) OR layer_id BETWEEN ? AND ?
       OR raw_geom_json LIKE '%"keepoutRect"%'
@@ -125,7 +125,11 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
     const concreteLayers = expandZoneLayers(layers, copperLayers.length);
     if (layers.length && !concreteLayers.some(name =>
         mapKicadLayer(name, copperLayers.length) === layer)) continue;
-    // 禁铺层上的普通面积图形只裁铺铜，避免把窄缝用于禁止走线。
+    // 禁铺层上的普通实心面只裁铺铜。图形父对象或直接声明的物理铜层限定作用域。
+    // 禁走线区域的 figure_type 为 2。旧工程的显式分项许可仍交给下方解析。
+    const scopedFill = Number(area.layer_id) === LayerType.Keepout1 && Number(area.figure_type) === 0 &&
+      Number(area.is_filled) === 1 && layers.length === 1 &&
+      mapKicadLayer(layers[0]!, copperLayers.length) === layer;
     if (exclusions.has(id)) {
       keepouts.push(read(id, true));
       continue;
@@ -146,7 +150,7 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
       uses.set(pair[1].toLowerCase(), pair[2].toLowerCase());
     }
     const copper = legacy || uses.get("copperpour") === "not_allowed";
-    const route = legacy || uses.get("tracks") === "not_allowed";
+    const route = legacy ? !scopedFill : uses.get("tracks") === "not_allowed";
     if (!copper && !route) continue;
     const geometry = read(id, copper && !route);
     if (copper) keepouts.push(geometry);

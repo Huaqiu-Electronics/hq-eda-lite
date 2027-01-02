@@ -1,5 +1,6 @@
+import { resolveNotchWindows } from "./notchWindows.js";
 /** 按同层同网独立实铜的完整覆盖关系归一 ACTUAL 矩形和长圆开窗。 */
-import { containsOpenDisk } from "./containedDisk.js";
+import { containsOpenDisk, internallyTangent } from "./containedDisk.js";
 import { ringContainsPin } from "./thermalConnection.js";
 import { voidCircle, voidCirclePoint } from "./ring16.js";
 import { mmToStore } from "./layers.js";
@@ -14,10 +15,8 @@ function bounds(pts: readonly Pt[]): Box {
   const first = pts[0]!;
   const b = { left: first.x, bottom: first.y, right: first.x, top: first.y };
   for (const { x, y } of pts) {
-    b.left = Math.min(b.left, x);
-    b.bottom = Math.min(b.bottom, y);
-    b.right = Math.max(b.right, x);
-    b.top = Math.max(b.top, y);
+    b.left = Math.min(b.left, x); b.right = Math.max(b.right, x);
+    b.bottom = Math.min(b.bottom, y); b.top = Math.max(b.top, y);
   }
   return b;
 }
@@ -138,8 +137,17 @@ function covers(cover: Material, target: Box, skip = -1, outerOnly = false): boo
   return inside;
 }
 
+/** 零笔宽整圆的保守距离证明。圆心取纳米区间，半径向外取整，严格分离才放行。 */
+function disksApart(a:AllegroPt,b:AllegroPt):boolean {
+  const gap=(x:number,y:number)=>BigInt(Math.max(0,
+    Math.floor(Math.max(x,y)*1e6)-Math.ceil(Math.min(x,y)*1e6)));
+  const dx=gap(a.cxMm,b.cxMm),dy=gap(a.cyMm,b.cyMm);
+  const sum=BigInt(Math.ceil(a.radiusMm*1e6))+BigInt(Math.ceil(b.radiusMm*1e6));
+  return dx*dx+dy*dy>sum*sum;
+}
+
 /** 沿长圆轴取 u，垂直方向取 v。仅在同网岛有一条直边完整横切两段半圆时裁孔。 */
-function trimSlot(hole: AllegroPt[], owner: number, group: Material[]): AllegroPt[] {
+function trimSlot(hole: AllegroPt[], owner: number, group: Material[], grid:number): AllegroPt[] {
   const target = obround(hole);
   if (!target || hole.some(p => p.widthMm !== 0)) return hole;
   const ends = (hole.length === 5 ? hole.slice(1) : hole).filter(p => p.isArc);
@@ -184,7 +192,12 @@ function trimSlot(hole: AllegroPt[], owner: number, group: Material[]): AllegroP
       return {...p, xMm:(vertical ? k : end)/1e6, yMm:(vertical ? end : k)/1e6};
     });
   }
-  return result ?? hole;
+  if (result || !(grid>0)) return result ?? hole;
+  // 后画无孔实铜已由胶片明确，长圆须扣去真正穿过它的轮廓，不能把被截断的端盖闪成完整 O。
+  const peers=group.filter(s=>s.key!==owner && !s.holeCount &&
+    (intersects(s.box,target) || s.excluded.some(b=>intersects(b,target))) && crossedOuters(hole,s.ring,grid));
+  const loops=peers.length===1 ? subtractWindows(hole,peers,grid) : undefined;
+  return loops?.length===1 ? loops[0]! : hole;
 }
 
 /** 单条轴向直边横贯矩形且其余边及内孔都与之相离，差集仍是矩形。 */
@@ -323,7 +336,11 @@ function subtractContour(c:AllegroPt,ring:AllegroPt[],grid:number):AllegroPt[]|u
       area+=(q.clockwise?-1:1)*q.radiusMm**2*(a-Math.sin(a));
     }
     let enteredAtEnd=false;
-    for (const hit of crossings(p,q,c)) {
+    const hits=crossings(p,q,c);
+    // 源浮点圆的两个根若落在同一板格且正式支撑圆内切，弧没有走出开窗。
+    const tangent=q.isArc && hits.length===2 && same(hits[0]!,hits[1]!,grid) &&
+      side(p)<0 && side(q)<0 && internallyTangent(c,q);
+    for (const hit of tangent ? [] : hits) {
       const point={...q,...location(hit,grid)};
       // 真交点量化到圆内顶点时，只有直线的零长残段可省。保留顶点的到达弧。
       const atP=same(point,p,grid),atQ=same(point,q,grid);
@@ -365,8 +382,10 @@ function subtractContour(c:AllegroPt,ring:AllegroPt[],grid:number):AllegroPt[]|u
     id=next[id]!;
   } while (id!==0);
   if (result.length!==paths.reduce((n,p)=>n+p.length,0)) return;
-  // 一条真弦与剩余圆弧已经闭合。双弧透镜不能当成弦切，沿用原分段。
-  if (result.length<2 || (result.length===2 && result[1]!.isArc)) return;
+  // 两条同心圆弧没有两个独立交点，不能仅因两侧直边量化到弧端就裁去整圆。
+  if (result.length<2) return;
+  const edge=result[1]!;
+  if (result.length===2 && edge.isArc && edge.cxMm===c.cxMm && edge.cyMm===c.cyMm) return;
   return [...result,{...result[0]!}];
 }
 
@@ -402,11 +421,10 @@ function subtractWindows(hole:Ring,cutters:Material[],grid:number) {
     if (!cuts || !cuts[0]!.some(e=>e.length) || !innerBoundary(s.ring,hole,cuts[1]!,pieces)) return;
     cuts[0]!.forEach((v,i)=>hits[i]!.push(...v));
   }
-  // 只提交无分支的唯一闭环。保留各自原弧和有向端点，不依赖候选岛的遍历顺序。
+  // 每个无分支连通分量各成一孔。若有任一断链则全部撤销。
   const outside:Piece[]=[];
   if (!interiorEdges(hole,cutters[0]!.ring,hits,outside,true,cutters)) return;
-  const loops=joinPieces(outside.concat(pieces),grid);
-  return loops?.length===1 ? loops[0] : undefined;
+  return joinPieces(outside.concat(pieces),grid);
 }
 
 /** 复合孔减去同网材料。保留完整落在原开窗和两个外环之内的公共圆孔。 */
@@ -424,7 +442,9 @@ function trimOpening(hole:Ring,owner:number,group:Material[],grid:number,used:Se
     if (s.windows.some((window,i)=>{
       if (!intersects(s.excluded[i]!,box)) return false;
       const d=window[0]!;
-      if (disk || !afterOuter || !diskKey(window) || d.widthMm ||
+      // 两个外接框可以只在角部重叠。相切、非圆或有笔宽的开窗保留原限制。
+      if (disk) return !diskKey(window) || !!d.widthMm || !disksApart(hole[0]!,d);
+      if (!afterOuter || !diskKey(window) || d.widthMm ||
           ![hole,afterOuter,s.ring].every(r=>closed(r) && containsOpenDisk(r,d))) return true;
       local.push(window);
       return false;
@@ -446,7 +466,12 @@ function trimOpening(hole:Ring,owner:number,group:Material[],grid:number,used:Se
     cutters.push(s);
     nested.push(...local);
   }
-  if (!disk && cutters.length) result=subtractWindows(hole,cutters,grid);
+  if (!disk && cutters.length) {
+    const loops=subtractWindows(hole,cutters,grid);
+    if (!loops?.length) return hole;
+    result=loops[0];
+    for (const loop of loops.slice(1)) nested.push(loop);
+  }
   if (!result) return hole;
   shared.push(...nested.map(h=>h.map(p=>({...p}))));
   if (afterOuter) for (const s of cutters) if (!s.holeCount) used.add(s);
@@ -698,6 +723,7 @@ function commonWindows(hole:Ring,owner:number,peers:Material[],grid:number) {
 }
 
 export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
+  resolveNotchWindows(board,(h,r,g)=>diskKey(h) && !h[0]!.widthMm ? subtractContour(h[0]!,r,g) : undefined);
   const groups = new Map<string, Material[]>();
   const linked = new Map<string, Material[]>();
   const rings = new Map<string, Annulus[]>();
@@ -713,16 +739,14 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
     if (!material) continue;
     const group = groups.get(key);
     if (material.linked) {
-      const active=linked.get(key);
-      if (active) active.push(material);
-      else linked.set(key,[material]);
+      if (!linked.has(key)) linked.set(key,[]);
+      linked.get(key)!.push(material);
     }
     if (group) group.push(material);
     else groups.set(key, [material]);
   }
   const grid=board.units?.rawToMm(1) ?? 0;
-  let disks=0, outer=0;
-  let removed = 0, reduced = 0, clipped = 0, divided = 0;
+  let disks=0, outer=0, removed=0, reduced=0, clipped=0, divided=0;
   for (const p of board.pours) {
     if (!p.sourceKey || !p.netName || board.plotNegByLayer[p.layerIndex]) continue;
     const key = `${p.layerIndex}:${p.netName}`;
@@ -751,7 +775,7 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
       return !redundant;
     }).map(hole => {
       const rect = rectangle(hole);
-      const slot = rect ? trimRectangle(hole,p.sourceKey!,group,rect) : trimSlot(hole,p.sourceKey!,group);
+      const slot = rect ? trimRectangle(hole,p.sourceKey!,group,rect) : trimSlot(hole,p.sourceKey!,group,after ? grid : 0);
       if (slot !== hole) clipped++;
       // 跨岛的整圆也有交点；只在几何被裁剪时沿用新生成的边。
       if (slot !== hole || rect) return slot;

@@ -26,6 +26,33 @@ function square(x: number, size: number) {
   }));
 }
 
+test("未铺且明确失效的阻焊只采用实际岛，保留原下标和有效基准环", () => {
+  for (const layer of ["TOPSOLDER","BOTTOMSOLDER"]) {
+    const props = new Map([["LAYER",layer],["COPPERINVALIDATE","TRUE"],["POURINDEX","-1"],
+      ["VX0","0mil"],["VY0","0mil"],["VX1","100mil"],["VY1","0mil"],["VX2","100mil"],["VY2","100mil"]]);
+    const ascii: AltiumPoly[] = [];
+    assert.ok(commitAsciiPolygon(props,[],ascii,{maxMidIdx:0,hasBottom:false}));
+    const binary = {} as AltiumPoly;
+    assert.ok(fillAltiumPolyFromProps(props,[],binary));
+    for (const poly of [binary,ascii[0]!]) {
+      assert.ok(poly.invalidMaskBase && poly.pts.length >= 3);
+      const src = emptyAltiumBoard();
+      const island = { pts:square(0,1), holes:[], name:"real" } as AltiumRegion;
+      // 一条失效轮廓、一条仍有实际岛的轮廓和一条普通轮廓，最终只允许两处开窗。
+      src.polys.push(poly,{...poly,islands:[island]}, {...poly,name:"base",invalidMaskBase:false});
+      const edit = new BoardEdit(buildEmptyHqpcbx(2));
+      writeKeepoutAreas({src,edit,board:edit,copper:2,nets:buildNetMaps(src),stats:emptyStats(),
+        compNodeByIndex:new Map(),compIdByIndex:new Map(),fontIdByKey:new Map()},src);
+      assert.deepEqual(edit.rows("area_figure").map(g=>g.figure_name),["real","base"]);
+    }
+    // 仅有负序号、有效铺面和普通铜层都不能触发阻焊排除条件。
+    for (const [key,value] of [["COPPERINVALIDATE","FALSE"],["POURINDEX","1"],["LAYER","TOP"]] as const) {
+      assert.ok(fillAltiumPolyFromProps(new Map(props).set(key,value),[],binary));
+      assert.equal(binary.invalidMaskBase,false);
+    }
+  }
+});
+
 // 三层叠构中的第二层为分割平面，首尾均为普通信号层。
 function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number,
   neckWidthMm?: number, minPolygonArea?: number) {
@@ -236,6 +263,30 @@ test("AD Polygon Cutout survives reload as a pour-only exclusion on its physical
       assert.equal(areas.keepouts.length, i === 1 ? 0 : 1);
       if (i !== 1) assert.deepEqual(areas.keepouts[0].rings.map(r => r.role), [1, 2]);
     }
+  } finally { db.close(); }
+});
+
+test("a scoped ordinary exclusion needs no graphics parent or geometry payload", () => {
+  // 仅保留 V5 导入接口提供的实心面、轮廓、孔和物理层作用域。
+  const src = emptyAltiumBoard();
+  src.regions.push({ ...island, kind: 1, polyIndex: -1, altiumLayer: 1,
+    pts: square(0, 10), holes: [square(2, 1).map(p => ({ ...p, yMm: p.yMm + 2 }))] });
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  writeKeepoutAreas({ src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
+    compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() }, src);
+  const db = openHqpcbxText(edit.serialize()).database;
+  try {
+    // 名称和父节点不参与判定。区域用途由正式图层、区域类型及显式作用层决定。
+    db.exec("UPDATE object_node SET parent_node_id=0 WHERE object_id IN (SELECT id FROM area_figure)");
+    db.exec("UPDATE area_figure SET figure_name=''");
+    const layers = ["F.Cu", "B.Cu"];
+    const top = readBoardAreas(db, 0, layers);
+    assert.equal(top.routeOut.length, 0);
+    assert.deepEqual(top.keepouts.map(k => k.rings.map(r => r.role)), [[1, 2]]);
+    assert.equal(readBoardAreas(db, 1, layers).keepouts.length, 0);
+    // 同一轮廓显式声明为布线禁区时仍须约束走线。
+    db.exec("UPDATE area_figure SET figure_type=2");
+    assert.equal(readBoardAreas(db, 0, layers).routeOut.length, 1);
   } finally { db.close(); }
 });
 

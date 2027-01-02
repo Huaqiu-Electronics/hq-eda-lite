@@ -52,7 +52,7 @@ export type GerbvTextOptions = {
   altiumStrokeOriginAu?: { x: number; y: number };
   altiumInkGroup?: InkGroup;
   /** 当前工程同一正体字面的本地量度，全部以整数 AU 表示。 */
-  altiumFaceGroup?: Array<{ text: string; size: number; width: number; height: number; frame: boolean }>;
+  altiumFaceGroup?: Array<{ text: string; size: number; width: number; height: number; frame: boolean; baseline?: boolean }>;
   altiumDeviceEm?: number;
   ttfMaxChordMm?: number;
   ttfMaxChordDeviceUnits?: number;

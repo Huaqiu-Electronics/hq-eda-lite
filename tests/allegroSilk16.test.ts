@@ -772,3 +772,28 @@ test("铜片 OUTLINE 的单弧保留起笔点和旋向，断开的段链不能�
     assert.deepEqual(read(),[]);
   }
 });
+
+test("含 OUTLINE 的丝印仍按源面读取完整板级填充，不能把弧前的折线画到反面", () => {
+  for (const bottom of [false, true]) {
+    const code = bottom ? 0xf001 : 0xf101;
+    const b = filmSource([code, 0xfd01, bottom ? 0xf609 : 0xf709, bottom ? 0xfa0d : 0xfb0d]);
+    // 板级填充与板框属于不同链，三条边回到唯一父键。
+    put(b, 0x54, 101, 102);
+    put(b, 512, (code << 16) | 0x28, 102, 101, 101, 0, 0, 0, 0, 103, 0, 1);
+    put(b, 600, 21, 103, 104, 102, 0, 0, 0, 0, 100, 0);
+    put(b, 640, 22, 104, 105, 102, 0, 0, 100, 0, 0, 100);
+    put(b, 680, 23, 105, 102, 102, 0, 0, 0, 100, 0, 0);
+    const shapes = run(b).drawings;
+    assert.deepEqual(shapes.map(g => [g.use, g.onBottom, g.filled, g.pts.length]), [["silk", bottom, true, 3]]);
+    // 断链不可把残余直线闭合为填充。
+    put(b, 688, 0);
+    assert.equal(run(b).drawings.length, 0);
+    // 同一条板级链上的实心矩形有独立类型，坐标为原生对角点。
+    put(b, 512, (code << 16) | 0x0e, 102, 101, 101, 0, 0, 0, -100, 200, 300, 400);
+    const [rect] = run(b).drawings;
+    assert.equal(rect?.onBottom, bottom);
+    assert.equal(rect?.filled, true);
+    assert.deepEqual(rect?.pts.map(p => [Math.round(1000*p.xMm), Math.round(1000*p.yMm)]),
+      [[-100,400],[300,400],[300,200],[-100,200]]);
+  }
+});

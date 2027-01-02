@@ -3,6 +3,11 @@ export function isLayout25(magic: number): boolean {
   return (magic & 0xffffff00) === 0x00160100;
 }
 
+/** 14.2 shares shifted record tags with 15.x, but padstack names are inline. */
+export function isLayout142(magic: number): boolean {
+  return (magic & 0xffffff00) === 0x00110600;
+}
+
 /** Allegro 15 (`0x0012xxxx`) uses a separate object layout from Native16. */
 export function isLayout15(magic: number): boolean {
   const family = magic & 0xffffff00;

@@ -76,25 +76,27 @@ function members172(data: Buffer, arrays: ReadonlyMap<number,number>, table: num
   return pages.size ? keys : undefined;
 }
 
-/** 17.2 ETCH 可通过 0x26 回指所属 TABLE。只有记录归属、尾键和表键均能核实才接受。
+/** 16.x 与 17.2 ETCH 可通过 0x26 回指所属 TABLE。只有记录归属、尾键和表键均能核实才接受。
  * 反查全部 ETCH，不能仅遍历数组中的成员，否则缺失的槽会让残组伪装成完整组。
  */
-function reverseMembers172(data: Buffer, shapes: ReadonlyMap<number,number>,
+function reverseMembers(data: Buffer, shift: 0 | 4, shapes: ReadonlyMap<number,number>,
                            links: ReadonlyMap<number,number>, tables: ReadonlyMap<number,number>) {
   const byTable = new Map<number,Set<number>>();
   const declared = new Set<number>();
   for (const [owner, at] of shapes) {
-    if (at < 0 || at + 56 > data.length) continue;
-    let key = u32(data, at+52);
+    if (at < 0 || at + 52 + shift > data.length) continue;
+    let key = u32(data, at+48+shift);
     if (!key) continue;
     declared.add(owner);
     const seen = new Set<number>();
     let table = 0;
     while (key !== owner) {
       const link = links.get(key) ?? -1;
-      if (link < 0 || link+20 > data.length || seen.has(key) || u32(data,link+12) !== owner) break;
+      if (link < 0 || link+20 > data.length || seen.has(key)) break;
+      // 16.x 的 +12 是引用目标，+8 的链尾才是所属 ETCH。17.2 插入了单独的 owner。
+      if (shift && u32(data,link+12) !== owner) break;
       seen.add(key);
-      const target = u32(data,link+16);
+      const target = u32(data,link+12+shift);
       if (tables.has(target)) {
         if (table || tables.get(target)! < 0) break;
         table = target;
@@ -201,7 +203,10 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
   for (const p of board.pours) {
     if (p.sourceKey) actual.set(p.sourceKey, actual.has(p.sourceKey) ? undefined : p);
   }
-  const reverse = shift ? reverseMembers172(data, shapes, links, tables) : undefined;
+  const refs = reverseMembers(data, shift, shapes, links, tables);
+  // 旧布局已有独立的 BASE 读取。回链证据只用于裁孔，不改变永久孔或未决组的行为。
+  const reverse = shift ? refs : undefined;
+  const verified16 = new Set<number>();
   // 0x26 已独立证明岛属于动态表。若边界链断开，不能让写入器把
   // ACTUAL 派生避让当成永久孔。后续只有完整组能用 BASE 的孔替换空集。
   if (reverse) {
@@ -251,6 +256,11 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
         continue;
       }
     }
+    if (!shift && tableId === u32(data,at+48)) {
+      const back=refs.byTable.get(tableId);
+      const forward=[...keys].filter(k=>shapes.has(k));
+      if (back && back.size===forward.length && forward.every(k=>back.has(k))) verified16.add(id);
+    }
     groups.set(id, keys);
     for (const key of keys) {
       if (actual.has(key)) owners.set(key, owners.has(key) ? -1 : id);
@@ -276,7 +286,7 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
     if (!holes) continue;
     // 同源岛复用不可变编辑边界，各岛原有的 ACTUAL 孔仍相互独立。
     for (const p of members) {
-      if (shift) p.sourceBaseKey = id;
+      if (shift || verified16.has(id)) p.sourceBaseKey = id;
       p.sourceOuter = outer;
       p.sourceHoles = holes;
       // 只处理 17.2 明确的 0x0d01 动态边界状态，未知状态沿用原始实铜。

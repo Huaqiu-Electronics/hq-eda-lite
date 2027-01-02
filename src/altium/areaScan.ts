@@ -561,6 +561,9 @@ function parseOneBody(body: Buffer, extended: boolean, out: AltiumBody): boolean
   out.dzMm = bodyLenMm(props.get("MODEL.3D.DZ") ?? "");
   out.x2dMm = bodyLenMm(props.get("MODEL.2D.X") ?? "");
   out.y2dMm = bodyLenMm(props.get("MODEL.2D.Y") ?? "");
+  // 仅处理明确给出的投影面，旧文件的空属性不等同于顶面。
+  const projection = props.get("BODYPROJECTION")?.trim();
+  if (projection === "0" || projection === "1") out.projection = Number(projection);
   out.rot2dDeg = Number.parseFloat(props.get("MODEL.2D.ROTATION") ?? "0");
   out.pts = [];
 

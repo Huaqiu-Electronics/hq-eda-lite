@@ -151,7 +151,7 @@ function copperFromTracks(data: Buffer, fallback: number): number {
 }
 
 // 走线和图形线共用 Tracks6，解析时按铜层索引分流。
-function parseTracks(
+export function parseTracks(
   data: Buffer,
   netNames: string[],
   copperCount: number,
@@ -237,7 +237,8 @@ function parseTracks(
           y2Mm,
           widthMm,
           altiumLayer: layer,
-          keepout: layer === 74 && b[2] === 2,
+          // Tracks6 与 Arcs6 的禁布标志不依赖层号，保留到图形层映射阶段。
+          keepout: b[2] === 2,
         });
       }
     }
@@ -327,6 +328,8 @@ export function parseVias(
       sizeMm: auToMmDia(rdI32(b, 21)),
       drillMm: auToMm(rdI32(b, 25)),
       netName: "",
+      // 位 2 表示可编辑，与 ASCII LOCKED 逻辑相反。
+      locked: (flags1 & 0x04) === 0,
       tentTop: (flags1 & 0x20) !== 0,
       tentBot: (flags1 & 0x40) !== 0,
     };
@@ -430,11 +433,13 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
 
   const compRows = readPropRecords(cfb.stream("Components6/Data"));
   for (const props of compRows) {
-    let refdes = (props.get("SOURCEDESIGNATOR") ?? "").trim();
+    const logicalRefdes = (props.get("SOURCEDESIGNATOR") ?? "").trim();
+    let refdes = logicalRefdes;
     if (!refdes) refdes = (props.get("NAME") ?? "").trim();
     if (!refdes) refdes = `U${board.comps.length + 1}`;
     const layer = (props.get("LAYER") ?? "").toUpperCase();
     const comp: AltiumComp = {
+      logicalRefdes,
       refdes,
       pattern: (props.get("PATTERN") ?? "").trim(),
       libRef: (props.get("SOURCELIBREFERENCE") ?? "").trim(),
@@ -504,7 +509,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   );
   rewriteAltiumLayerStackTableFromBoard6(board.texts, boardProps, smartUnions);
   // 特殊字符串展开前必须先解析物理位号。
-  applyPhysicalDesignators(board);
+  applyPhysicalDesignators(board, boardProps.get("DESIGNATORDISPLAYMODE")?.trim() === "1");
   for (const text of board.texts) {
     const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;
     expandAltiumSpecialText(

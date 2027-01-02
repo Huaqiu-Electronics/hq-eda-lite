@@ -561,3 +561,41 @@ test("16.6 修订 3 使用放置和实例各自的 +40，变换一轴不符时�
   assert.deepEqual(placedPinDbu(units,world,false,[-20,79]),normal);
   assert.deepEqual(placedPinDbu(units,world,false),normal);
 });
+
+test("16.6 修订 4 只核对旋转实例坐标，保盘逻辑与修订 3 隔离",()=>{
+  for (const bad of ["","cycle","wrongOwner","differentPosition","otherLayout","orthogonal"]) {
+    const {board,data,words}=native166();
+    words(0,bad==="otherLayout" ? 0x131505 : 0x131504);
+    board.comps[0]!.angleDeg=bad==="orthogonal" ? 90 : 45;
+    // 放置首脚、定义键和实例链首来自三个不同字段。
+    words(140,21);
+    words(520,11);
+    words(540,61);
+    words(1000,0x1010023,61,0,0,256,98,0,21,62,50,70,(-20)>>>0,80);
+    words(1100,0x1010023,62,0,0,256,bad==="wrongOwner"?99:21,bad==="cycle"?61:0,
+      98,0,(-20)>>>0,bad==="differentPosition"?81:80,50,70);
+    const before=JSON.stringify(board);
+    resolveInternalPads172(data,100,board,new Set([1]));
+    assert.deepEqual(board.pads[0]!.instanceCenterRaw,bad ? undefined : [-20,80],bad);
+    // 请求内层也只能改变当前实例的坐标证据，不能抑制普通槽或改变其它脚。
+    delete board.pads[0]!.instanceCenterRaw;
+    assert.equal(JSON.stringify(board),before,bad);
+  }
+});
+
+test("17.2 阻焊和钢网使用各自的尺寸、角位和半径，空槽不从铜形补齐", () => {
+  const data=Buffer.alloc(2048), start=256;
+  const put=(at:number,...v:number[])=>v.forEach((x,i)=>data.writeUInt32LE(x,at+4*i));
+  put(0,0x140400);
+  put(start,0x1c);
+  put(start+44,1);
+  put(start+0x3fc,6,0,6000,4000);
+  const mask=start+0xc0+14*36;
+  // 顶阻焊仅上方两角为弧，顶钢网四角均为弧。非法的底层角位应忽略。
+  put(mask,0xc001b,0,6200,4200,1000);
+  put(mask+36,0x10001b,0,6100,4100,1000);
+  put(mask+72,0xf001b,0,5900,3900,800);
+  const {layers}=readPadGeom17(data,start,new AllegroUnits(3,1000),2,new Map())!;
+  assert.deepEqual(layers.map(l=>[l.layerIndex,l.sourceFigType,l.sizeXMm,l.outline.filter(p=>p.isArc).map(p=>p.radiusMm)]),
+    [[0,6,6,[]],[-1,27,6.2,[1,1]],[-3,27,5.9,[0.8,0.8,0.8,0.8]]]);
+});

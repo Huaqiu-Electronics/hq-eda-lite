@@ -39,7 +39,7 @@ export function setFreeTextInkSize(text: AltiumText, widthMm: number, heightMm: 
 
 /** Repeated sheets can share a source reference. The linked PCB designator is physical,
  * even when NAMEON hides the label. Resolve literals before expanding .Designator. */
-export function applyPhysicalDesignators(board: AltiumBoard): void {
+export function applyPhysicalDesignators(board: AltiumBoard, logicalDisplay = false): void {
   const names = new Map<number, string>();
   for (const text of board.texts) {
     const i = text.compIndex;
@@ -54,6 +54,15 @@ export function applyPhysicalDesignators(board: AltiumBoard): void {
     if (!name || name === part.refdes) continue;
     part.sourceRefdes = part.refdes;
     part.refdes = name;
+  }
+  // Shared logical labels affect the visible literals only. Keep instance and pin keys physical.
+  if (!logicalDisplay) return;
+  for (const text of board.texts) {
+    const name = names.get(text.compIndex);
+    if (!text.isDesignator || text.isComment || !name || text.text.trim() !== name) continue;
+    // Missing and unlinked components have no logical label, even if the scanner assigned a name.
+    const logical = board.comps[text.compIndex]?.logicalRefdes;
+    if (logical && logical !== "*") text.text = logical;
   }
 }
 
@@ -220,10 +229,10 @@ export function applyAltiumTextAnchor(
   // 扫描器只为正式文本框保留宽高。底中对齐由源对齐码指定，与高级捕捉独立。
   const strokeBox = w > 0 && !text.inverted && !text.invertedRect &&
     text.fmt.fontType === AltiumFontType.Stroke;
-  // 多行框在局部坐标排版。对齐码独立于高级捕捉，内距由字库布局统一处理。
+  // 单行框和多行框均使用九点对齐码。只有单行底中锚点需要扣除额外内距。
   const paragraphs = strokeBox && /\n[\s\S]/.test(text.text);
   const bottomCenter = strokeBox && !paragraphs && justCode === 6 && text.fmt.strokeFont !== AltiumStrokeFont.Default;
-  const code = (justValid || paragraphs || bottomCenter) && justCode >= 1 && justCode <= 9 ? justCode : 3;
+  const code = (justValid || strokeBox) && justCode >= 1 && justCode <= 9 ? justCode : 3;
   // 这里只处理存储原点。无框时它是左下落笔点，显式对齐中心已由扫描器单独解析。
   const hasBox = w > 1e-6 || text.boxHeightMm > 1e-6;
   applyAltiumTextJustAlignOnly(text, hasBox ? code : 3);

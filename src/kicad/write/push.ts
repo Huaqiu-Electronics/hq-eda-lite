@@ -7,6 +7,7 @@ import { writeDiffPairs } from "./pairs";
 import { writeStack } from "./stack";
 import { writeTraces } from "./traces";
 import { writeVias } from "./vias";
+import { writeModels } from "./models";
 import { writeComponents } from "./components";
 import { writeGraphicsLines, writeGraphicsExtras } from "./graphics";
 import { writeAreas } from "./areas";
@@ -37,6 +38,8 @@ export function pushKicadToBoard(src: KicadBoard, edit: BoardEdit, purpose: "edi
   writeTraces(ctx, src);
   writeVias(ctx, src);
   writeComponents(ctx, src, purpose);
+  // 仅编辑工程需要 STEP 实体，制片导入不读取外部模型。
+  if (purpose === "edit") writeModels(ctx, src);
   writeGraphicsLines(ctx);
   writeGraphicsExtras(ctx);
   writeAreas(ctx, src, purpose);

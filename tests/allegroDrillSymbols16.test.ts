@@ -94,6 +94,24 @@ test("孔栈工具号在首个 NUL 截止，空标识仍保留独立孔形", () 
   checkTool(sample(2,0x34333251),"Q234");
 });
 
+test("多字符工具号缺回显时，只接受本片图例核实的号码、样式与尺寸", () => {
+  // 孔心与图例置于不同坐标，区分实例笔画和独立图例。
+  const count = (change?: (d: Buffer) => void) => sample(4,0x3231,80,80,d => {
+    const put = (at: number,n: number) => d.writeUInt32LE(n,at);
+    put(380,4);
+    put(0xbc,63); put(0xc0,62);
+    put(540,0x7000c); put(544,62); put(548,63);
+    put(560,0x3104); put(564,0x3231);
+    put(568,400); put(572,400); put(576,80); put(580,80);
+    change?.(d);
+  }).gfx.filter(g=>g.drillXMm===-100).length;
+  assert.ok(count() > 2);
+  // 非零冲突、尺寸差一格、尾字符错误、样式不符、错层与断链均不补图。
+  for (const [at,value] of [[380,0x330004],[576,81],[564,0x3331],[560,0x3105],
+    [540,0x107000c],[548,62],[560,0x3004]] as const)
+    assert.equal(count(d=>d.writeUInt32LE(value,at)),0);
+});
+
 test("加号与十字均为两笔，方框闭合，多字节工具号保持顺序", () => {
   for (const x of [sample(0,43),sample(4,0)]) {
     assert.deepEqual(x.gfx.map(g=>g.closed),[false,false]);

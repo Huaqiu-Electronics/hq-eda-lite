@@ -1,4 +1,6 @@
 /** Binary WideStrings6, SmartUnions and Texts6 readers. */
+import { inflateSync } from "node:zlib";
+import { DOMParser, type Element } from "@xmldom/xmldom";
 import { altiumLayerFromName } from "./layers.js";
 import { AltiumFontType, AltiumStrokeFont, type AltiumSmartUnion, type AltiumText } from "./types.js";
 import { altiumPlotMmFromAu, auToMm, auToMmRaw, parseLenMm, parseProps, rd16, rd32, rdI32, utf16leString, type PropMap } from "./util.js";
@@ -122,6 +124,50 @@ export function applyAltiumLayerStackTableTextSwX(
   text.yMm += sw * Math.sin(rad);
 }
 
+/** V9 铜箔材料可能只保存在层叠管理器中。多套叠层有同名层时不跨栈取值。 */
+function stackMaterials(value: string | undefined): Map<string, string> {
+  if (!value || value.length > 8 * 1024 * 1024) return new Map();
+  try {
+    const packed = Buffer.from(value, "base64");
+    if (packed.toString("base64") !== value) return new Map();
+    // 部分 Board6 用单个问号序列化文档开头的字节顺序标记。
+    const xml = inflateSync(packed, { maxOutputLength: 8 * 1024 * 1024 })
+      .toString("utf8").replace(/^\?(?=<StackupDocument\b)/, "");
+    if (xml.includes("<!DOCTYPE")) return new Map();
+    const root = new DOMParser({ onError: () => { throw Error("invalid stack XML"); } })
+      .parseFromString(xml, "application/xml").documentElement;
+    if (!root || root.localName !== "StackupDocument") return new Map();
+    // 只遍历物理叠层，不从材料库、阻抗配置或相邻层推断材料。
+    const children = (node: Element, name: string) => Array.from(node.childNodes)
+      .filter((n): n is Element => n.nodeType === 1 && (n as Element).localName === name);
+    let layers = [root];
+    for (const tag of ["Stackup", "Stacks", "Stack", "Layers", "Layer"])
+      layers = layers.flatMap(node => children(node, tag));
+    const result = new Map<string, string>();
+    const seen = new Set<string>();
+    for (const layer of layers) {
+      const name = layer.getAttribute("Name")?.trim();
+      if (!name) continue;
+      if (seen.has(name)) { result.delete(name); continue; }
+      seen.add(name);
+      const materials = children(layer, "Properties").flatMap(n => children(n, "Property"))
+        .filter(n => n.getAttribute("Name") === "Material");
+      if (materials.length !== 1) continue;
+      const prop = materials[0]!;
+      const text = prop.textContent?.trim() ?? "";
+      const type = prop.getAttribute("Type");
+      // EntityReference 为 UUID:名称，String 本身就是显示名。
+      if (type === "String") result.set(name, text);
+      if (type === "EntityReference" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}:/i.test(text))
+        result.set(name, text.slice(37).trim());
+    }
+    return result;
+  } catch {
+    // 扩展块损坏时仍使用独立的 V9_STACK_LAYER 字段。
+    return new Map();
+  }
+}
+
 interface AltiumV9StackRow {
   name: string;
   copperMm: number;
@@ -130,7 +176,7 @@ interface AltiumV9StackRow {
   dielConst: number;
 }
 
-/** Board6 V9 全层叠（含介质/阻焊/丝印；不含 Paste）。供层叠表按金标重写单元格。 */
+/** Board6 V9 全层叠（含介质/阻焊/丝印；不含 Paste）。供层叠表按工程声明刷新单元格。 */
 function listAltiumV9StackRows(boardProps: PropMap): AltiumV9StackRow[] {
   const byIdx = new Map<number, Map<string, string>>();
   const re = /^V9_STACK_LAYER(\d+)_(.+)$/;
@@ -142,15 +188,17 @@ function listAltiumV9StackRows(boardProps: PropMap): AltiumV9StackRow[] {
     byIdx.get(idx)!.set(m[2]!, val);
   }
   const rows: AltiumV9StackRow[] = [];
+  const materials = stackMaterials(boardProps.get("V9_STACKCUSTOMDATA"));
   for (const idx of [...byIdx.keys()].sort((a, b) => a - b)) {
     const f = byIdx.get(idx)!;
     const name = (f.get("NAME") ?? "").trim();
     if (!name) continue;
+    const copperMm = parseLenMm(f.get("COPTHICK") ?? "");
     rows.push({
       name,
-      copperMm: parseLenMm(f.get("COPTHICK") ?? ""),
+      copperMm,
       dielMm: parseLenMm(f.get("DIELHEIGHT") ?? ""),
-      dielMaterial: (f.get("DIELMATERIAL") ?? "").trim(),
+      dielMaterial: (f.get("DIELMATERIAL") ?? (copperMm > 0 ? materials.get(name) : "") ?? "").trim(),
       dielConst: Number.parseFloat(f.get("DIELCONST") ?? "") || 0,
     });
   }
@@ -311,7 +359,7 @@ export function parseAltiumTexts(
     /** 显式框 justCode=6：applyAltiumTextAnchor 之后再旋入 (sw,sw) */
     let strokeJc6InsetAfterAnchor = 0;
     /** KiCad ATEXT6 isFrame：真文本框才内缩；INVRECT 墨区不算框（AD076 EEM）。 */
-    let isFrame = false;
+    let isFrame = false, defaultFrame = false;
     if (body.length >= 137) {
       // 与 ASCII 一样以完整框宽定位，反白边距不改变框锚点。
       // 旧 Texts6 的 @110 指定实际反白极性。矩形属性不会把正字变成负字。
@@ -340,7 +388,7 @@ export function parseAltiumTexts(
       }
       if (body.length > 240) justValid = body[240]! !== 0;
       // Frame 的对齐码与高级捕捉标志独立。存框锚点，内距与字形边界由光绘统一计算。
-      const defaultFrame = isFrame && !text.inverted && !text.invertedRect &&
+      defaultFrame = isFrame && !text.inverted && !text.invertedRect &&
         text.fmt.fontType === AltiumFontType.Stroke && text.fmt.strokeFont === AltiumStrokeFont.Default;
       if (defaultFrame) {
         justValid = true;
@@ -407,7 +455,14 @@ export function parseAltiumTexts(
     // 源文本的 CR、LF 和 CRLF 都是换行。单独的 CR 不能当成缺字方框。
     text.text = text.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     // 自由文字的落笔点与字号在字形变换之前保留源 AU 精度。
-    const free = !isFrame && !text.inverted && !text.invertedRect;
+    const legacyLines = body.length === 230 && text.fmt.fontType === AltiumFontType.Stroke &&
+      text.text.includes("\n") && rdI32(body, 124) > 0 && rdI32(body, 128) > 0;
+    // 旧版没有 Frame 字节。显式换行的笔画段落保留已存排版范围，单行墨区仍不参与排版。
+    if (legacyLines) {
+      text.boxWidthMm = auToMm(rdI32(body, 124));
+      text.boxHeightMm = auToMm(rdI32(body, 128));
+    }
+    const free = !isFrame && !legacyLines && !text.inverted && !text.invertedRect;
     const freeTtf = free && text.fmt.fontType === AltiumFontType.TrueType;
     if (freeTtf || (free && text.fmt.fontType === AltiumFontType.Stroke)) {
       text.xMm = auToMmRaw(rdI32(body, 13));
@@ -415,8 +470,10 @@ export function parseAltiumTexts(
       const height = rdI32(body, 21);
       if (height > 0) text.heightMm = auToMmRaw(height);
     }
-    // 正片 TrueType 的单元格与排版框同为整数 AU。框先吸附公制网格会破坏等宽关系。
-    if (isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.TrueType) {
+    // 正片框的字号、宽高和笔宽参与整 AU 折行，不能先吸附到公制制片网格。
+    const strokeFrame = isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.Stroke;
+    if (strokeFrame || (isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.TrueType)) {
+      if (strokeFrame) text.fmt.strokeWidthMm = auToMmRaw(rdI32(body, 36));
       if (rdI32(body, 21) > 0) text.heightMm = auToMmRaw(rdI32(body, 21));
       text.boxWidthMm = auToMmRaw(rdI32(body, 124));
       text.boxHeightMm = auToMmRaw(rdI32(body, 128));
@@ -433,6 +490,11 @@ export function parseAltiumTexts(
       setFreeTextInkSize(text, auToMmRaw(rdI32(body, 124)), auToMmRaw(rdI32(body, 128)), rdI32(body, 119) !== 0);
     // 字号和局部墨区共用 AU 栅格，不能提前吸附到毫米网格。
     if (inkAnchor && rdI32(body, 21) > 0) text.heightMm = auToMmRaw(rdI32(body, 21));
+    // 高级捕捉关闭时保留基线。两轴尺寸只用于校验字形，不能令锚点移动。
+    if (freeTtf && !text.fmt.bold && !text.fmt.italic && body.length >= 252 && justCode === 5 &&
+        body[240] === 0 && rdI32(body, 111) === 0 && rdI32(body, 119) === 0) {
+      setFreeTextInkSize(text, auToMmRaw(rdI32(body, 124)), auToMmRaw(rdI32(body, 128)), false);
+    }
     if (centeredTtf && justCode === 5 && body.length >= 252 && rdI32(body, 111) === 0 && rdI32(body, 119) === 0) {
       const widthMm = auToMmRaw(rdI32(body, 124));
       const heightMm = auToMmRaw(rdI32(body, 128));
@@ -443,29 +505,31 @@ export function parseAltiumTexts(
       }
     }
     let usedJc = false;
-    if (body.length >= 252 && (isFrame || text.invertedRect || centeredTtf || inkAnchor)) {
+    const hasAxes = body.length >= 252;
+    // 有自由文字标志而没有独立框角时，X/Y 是基线。中心自动反白继续按实际字形包围。
+    const baselineRect = body.length > 230 && !isFrame && text.invertedRect &&
+      (hasAxes ? justCode === 3 : justCode !== 5);
+    if (baselineRect) {
+      const raw = (offset: number) => auToMmRaw(rdI32(body, offset));
+      text.xMm = raw(13);
+      text.yMm = raw(17);
+      // 真实框角可以在板原点。旧记录不读越界的两轴，直接保留源基线锚点。
+      text.boxOrigin = hasAxes ? { xMm: raw(244), yMm: raw(248) } : { xMm: text.xMm, yMm: text.yMm };
+      if (text.boxOrigin.xMm === text.xMm && text.boxOrigin.yMm === text.yMm) {
+        text.fmt.strokeWidthMm = Math.max(0, raw(111));
+      }
+      if (rdI32(body, 21) > 0) text.heightMm = raw(21);
+      if (rdI32(body, 124) > 0 && rdI32(body, 128) > 0) {
+        text.boxWidthMm = raw(124);
+        text.boxHeightMm = raw(128);
+      }
+      text.textBaseline = "baseline";
+      usedJc = true;
+    } else if (hasAxes && (isFrame || text.invertedRect || centeredTtf || inkAnchor)) {
       const anchorMm = freeTtf ? auToMmRaw : auToMm;
       const jcX = anchorMm(rdI32(body, 244));
       const jcY = anchorMm(rdI32(body, 248));
-      // 自由反白字的左下框角和字形落笔点独立。落笔点已含边距和字形下伸量。
-      if (!isFrame && text.invertedRect && justCode === 3 && text.fmt.fontType === AltiumFontType.TrueType) {
-        // 反白字的基线与框角分别保存，边距和字面尺寸必须在同一个 AU 网格上。
-        const raw = (offset: number) => auToMmRaw(rdI32(body, offset));
-        text.xMm = raw(13);
-        text.yMm = raw(17);
-        // 捕捉点与基线重合时，它不是框角。框角由基线、单边距和字形下伸量确定。
-        if (Math.abs(raw(244) - text.xMm) > 1e-9 || Math.abs(raw(248) - text.yMm) > 1e-9) {
-          text.boxOrigin = { xMm: raw(244), yMm: raw(248) };
-        }
-        if (rdI32(body, 111) >= 0) text.fmt.strokeWidthMm = auToMm(rdI32(body, 111));
-        if (rdI32(body, 21) > 0) text.heightMm = raw(21);
-        if (rdI32(body, 124) > 0 && rdI32(body, 128) > 0) {
-          text.boxWidthMm = raw(124);
-          text.boxHeightMm = raw(128);
-        }
-        text.textBaseline = "baseline";
-        usedJc = true;
-      } else if (inkAnchor || centeredTtf || Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6) {
+      if (inkAnchor || centeredTtf || Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6) {
         text.xMm = jcX;
         text.yMm = jcY;
         applyAltiumTextJustAlignOnly(text, justCode);
@@ -489,7 +553,7 @@ export function parseAltiumTexts(
     // 旧记录无 Frame 字节。INVERTED 单独启用时，单边距同样由 @111 给出。
     const negative = text.invertedRect || (body.length <= 230 && text.inverted);
     // Texts6 没有 ASCII 的两角坐标。高级捕捉的自由特殊串仅以中心、墨迹和边距排版。
-    const variableCenter = usedJc && body[240] !== 0 && /^\.[A-Za-z_]\w*$/.test(text.text);
+    const variableCenter = usedJc && hasAxes && body[240] !== 0 && /^\.[A-Za-z_]\w*$/.test(text.text);
     if ((!usedJc || variableCenter) && !explicitRect && negative && justCode === 5 &&
         text.fmt.fontType === AltiumFontType.TrueType && rdI32(body, 111) >= 0) {
       applyAutoKnockout(text, auToMm(rdI32(body, 111)));
@@ -497,7 +561,18 @@ export function parseAltiumTexts(
     } else if (!usedJc) {
       applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
     }
-    if (isFrame && body[231] === 0) insetTextFrame(text, auToMm(rdI32(body, 111)));
+    // 自由字的底中捕捉点位于外缘。沿局部纵轴应用单边距，不创建排版框。
+    if (centeredTtf && hasAxes && justCode === 6 && body[231] === 0) {
+      insetTextFrame(text, auToMmRaw(rdI32(body, 111)));
+    }
+    // 232/240 字节的 TrueType 框只有反白留边。新版正字框才用 @111 缩进。
+    // 反白框的描边与折行在上方处理，不受正字内距影响。
+    const legacyTtf = (body.length === 232 || body.length === 240) &&
+      text.fmt.fontType === AltiumFontType.TrueType;
+    if (isFrame && !legacyTtf && body[231] === 0) {
+      const inset = rdI32(body, 111);
+      insetTextFrame(text, strokeFrame ? auToMmRaw(inset) : auToMm(inset));
+    }
     if (strokeJc6InsetAfterAnchor > 0 && (text.inverted || text.invertedRect || !/\n[\s\S]/.test(text.text))) {
       const d = strokeLocalInsetDeltaMm(
         text.angleDeg,
@@ -513,7 +588,8 @@ export function parseAltiumTexts(
       text.xMm = storedXMm;
       text.yMm = storedYMm;
     }
-    applyAltiumLayerStackTableTextSwX(text, flags1, stackUnions);
+    // 带独立对齐轴的表格把框角写在 @244/@248，X/Y 已包含单元格内距。
+    if (!hasAxes) applyAltiumLayerStackTableTextSwX(text, flags1, stackUnions);
     if (keepAltiumImportedText(text)) texts.push(text);
   }
   if (bad > 0 && notes) notes.push(`Texts6 有 ${bad} 处记录跳过。`);

@@ -1,5 +1,5 @@
 /** ASCII Polygon、独立 Region、孔与板框。板框和曲线沿用通用 VX 解析。 */
-import { altiumLayerFromName, altiumMinPolygonArea, altiumNeckWidthMm, altiumPourIndex, fillPtsFromVxProps } from "./primScan.js";
+import { invalidMaskBase, altiumLayerFromName, altiumMinPolygonArea, altiumNeckWidthMm, altiumPourIndex, fillPtsFromVxProps } from "./primScan.js";
 import { asciiBool, asciiLenAu, asciiLenMm, asciiLenMmFlash, asciiNetName, noteCopperLayer } from "./asciiFields.js";
 import { auToMmRaw, type PropMap } from "./util.js";
 import { bindRegionAngles } from "./types.js";
@@ -40,6 +40,7 @@ export function commitAsciiPolygon(
   }
   // 此处仅构造编辑边界。岛和孔由后续 Region 记录按源下标归并。
   const poly: AltiumPoly = {
+    invalidMaskBase: invalidMaskBase(props, layer),
     pourIndex: altiumPourIndex(props),
     neckWidthMm: altiumNeckWidthMm(props, asciiBool(props.get("REMOVENECKS") ?? ""), "mil"),
     minPolygonArea: altiumMinPolygonArea(props, asciiBool(props.get("REMOVEISLANDSBYAREA") ?? "")),

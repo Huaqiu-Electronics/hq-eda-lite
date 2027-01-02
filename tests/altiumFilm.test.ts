@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { emptyText, fillAsciiText } from "../src/altium/asciiText";
@@ -88,6 +89,64 @@ test("rotated stack tables use their declared units and exact union and column r
   rewriteAltiumLayerStackTableFromBoard6(labels, new Map([["V9_STACK_LAYER1_NAME","Top"],
     ["V9_STACK_LAYER1_COPTHICK","2mil"]]), unions);
   assert.deepEqual(labels.slice(4).map(r => r.text), ["1","2.00mil","near","other","free"]);
+});
+
+test("V9 stack tables resolve a unique copper material reference from the compressed document", () => {
+  const unions = parseAltiumSmartUnions(table(7));
+  // Board6 平面字段只给出铜厚。材料实体随 StackupDocument 压缩保存，
+  // 需按层名取回，并将实体的显示名按 XML 规则解码一次。
+  const layer = '<Layer Name="Inner"><Properties><Property Name="Material" Type="EntityReference">' +
+    '12345678-1234-1234-1234-123456789abc:Foil &amp; Cu</Property></Properties></Layer>';
+  const read = (layers: string, direct?: string) => {
+    const xml = '?<StackupDocument><Stackup><Stacks><Stack><Layers>' + layers +
+      '</Layers></Stack></Stacks></Stackup></StackupDocument>';
+    const props = new Map([["V9_STACK_LAYER1_NAME", "Inner"], ["V9_STACK_LAYER1_COPTHICK", "1mil"],
+      ["V9_STACKCUSTOMDATA", deflateSync(xml).toString("base64")]]);
+    if (direct !== undefined) props.set("V9_STACK_LAYER1_DIELMATERIAL", direct);
+    const cell = (xMm: number, yMm: number, text: string) =>
+      ({ ...emptyText(), xMm, yMm, text, unionIndex: 7, altiumLayer: 1 });
+    const labels = [cell(0,0,"Name"),cell(0,1,"Material"),cell(1,0,"Inner"),cell(1,1,"old")];
+    rewriteAltiumLayerStackTableFromBoard6(labels, props, unions);
+    return labels[3]?.text;
+  };
+  assert.equal(read(layer), "Foil & Cu");
+  // 显式空材料与缺字段含义不同，前者会删除已有的表格缓存。
+  assert.equal(read(layer, "Local"), "Local");
+  assert.equal(read(layer, ""), undefined);
+  // 重名或损坏的扩展记录均不能凭顺序选择一个材料。
+  assert.equal(read(layer + layer), undefined);
+  assert.equal(read(layer.replace("12345678", "invalid")), undefined);
+  assert.equal(read("<Layer>"), undefined);
+});
+
+test("stack cells with separate justification axes already store the inset pen position", () => {
+  const unions = parseAltiumSmartUnions(table(7));
+  const read = (length: number, index: number) => {
+    const record = Buffer.alloc(5 + length + 4);
+    record[0] = 5;
+    record.writeUInt32LE(length, 1);
+    const body = record.subarray(5, 5 + length);
+    body[0] = 1;
+    body[1] = 8;
+    body[132] = 3;
+    body.writeDoubleLE(90, 27);
+    // 旋转 90° 后，10 mil 内距沿板坐标的正 Y 方向。
+    for (const [k, n] of [[13, 1000000], [17, 2000000], [21, 600000], [36, 100000], [119, index]] as const)
+      body.writeInt32LE(n, k);
+    // 独立框角与基线之间的距离已包含局部笔宽。
+    if (length >= 252) {
+      body[240] = 1;
+      body.writeInt32LE(1100000, 244);
+      body.writeInt32LE(1900000, 248);
+    }
+    const labels: AltiumText[] = [];
+    parseAltiumTexts(record, new Map([[0, "Layer"]]), labels, null, unions);
+    return [labels[0]!.xMm, labels[0]!.yMm].map(x => Math.round(x / 0.00000254));
+  };
+  // 同一个表格在两种记录布局中锚点不同。未引用此表的自由字不受影响。
+  assert.deepEqual(read(252, 7), [1000000, 2000000]);
+  assert.deepEqual(read(240, 7), [1000000, 2100000]);
+  assert.deepEqual(read(240, 8), [1000000, 2000000]);
 });
 
 test("legacy Texts6 keeps an explicit inverted rectangle when the frame byte is absent", () => {

@@ -55,11 +55,15 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
         !board.plotNegByLayer?.[i] && !layers.has(i)) direct.add(i);
   }
   const surface=magic===0x140400 && board.pads.some(p=>!p.drillMm && p.layerGeometries.some(l=>l.singleCopperSlot));
-  const rotated=new Set(magic===0x140400 || magic===0x131503 ? board.comps.filter(c=>c.angleDeg%90).map(c=>c.key) : []);
+  // 16.6 修订 4 的 0x2d 和 0x32 均从 +40 入链，只读取已核实的实例坐标。
+  const positionOnly=magic===0x131504;
+  const supportsInstances=positionOnly || magic===0x140400 || magic===0x131503;
+  const rotated=new Set(supportsInstances ? board.comps.filter(c=>c.angleDeg%90).map(c=>c.key) : []);
   const inspectInstances=surface || rotated.size>0;
-  const extentOnly=!classic && !layers.size && !direct.size;
+  // 即使已有 DYNAMIC 内层请求，也不能用修订 3 的电气连通表解释修订 4。
+  const extentOnly=positionOnly || (!classic && !layers.size && !direct.size);
   if (classic ? !direct.size && !board.plotNegByLayer?.some(Boolean) :
-      (extentOnly && !inspectInstances) || (magic !== 0x131503 && magic !== 0x140400)) return;
+      (extentOnly && !inspectInstances) || !supportsInstances) return;
   const symbols:Index=new Map(), links:Index=new Map(), instanceOwners=new Set<number>();
   const pinDefs: Index = new Map(), stacks: Index = new Map(), branches: Index = new Map(), protectedVias = new Set<number>();
   const legacy = magic !== 0x140400;

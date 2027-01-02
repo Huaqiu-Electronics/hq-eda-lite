@@ -47,15 +47,14 @@ function layersOf(gfx: AllegroGfx): number[] {
   if (gfx.filmMember16) return [gfx.placementAll ? LayerType.PlacementAll : layerIdFor(gfx)];
   const use = gfx.use || "silk";
   // KEEPIN 闭合填充几何尚未与金标对齐（误写会净增 PLACE 数百 mm²）；暂不进胶片。
-  if (use === "keepout") {
-    return [];
-  }
+  if (use === "keepout") return [];
   // 旧装配外形仍不进 AST；新几何带 placeWith 才写。
   if (use === "assembly" && !gfx.placeWith) return [];
   if (gfx.placeWith === "all3") {
     return [LayerType.PlacementTop, LayerType.PlacementBottom, LayerType.PlacementAll];
   }
-  const lids = [layerIdFor(gfx)];
+  // 共用封装的丝印由原生片单独给出，仅沿用它已声明的其它目标。
+  const lids: number[] = gfx.auxiliaryOnly ? [] : [layerIdFor(gfx)];
   const place = gfx.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
   const assy = gfx.onBottom ? LayerType.AssemblyBottom : LayerType.AssemblyTop;
   if (gfx.placeWith === "side" || gfx.placeWith === "side+all") {
@@ -183,7 +182,7 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNod
     origin_y_mm: String(coord(gfx.drillYMm ?? minY)),
     width_mm: String(mmToStore(maxX - minX)),
     height_mm: String(mmToStore(maxY - minY)),
-    line_width_mm: String(mmToStore(gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.025)),
+    line_width_mm: String(mmToStore(gfx.drillGroup && gfx.use==="etch" && gfx.widthMm===0 ? 0 : (gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.025))),
     is_closed: gfx.closed ? "1" : "",
   });
   // 孔标只按原生投影的首笔分组，十字的两轴仍是独立开放路径。
@@ -602,20 +601,20 @@ function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
     id: figId,
     obj_type: "2",
     figure_type: "0",
-    figure_name: "allegro_silk_mark",
+    figure_name: gfx.filmOuters ? "allegro_film" : "allegro_silk_mark",
     geometry_type: "4",
     layer_id: String(lid),
     source_shape_type: "3",
-    usage_raw: usageRaw(gfx),
+    usage_raw: gfx.filmOuters ? "ALLEGRO_COMPOSITE_ETCH" : usageRaw(gfx),
     is_filled: "1",
   });
   ctx.edit.addNode(figId);
-  for (const [seq, ring] of [gfx.pts, ...(gfx.holes ?? [])].entries()) {
+  for (const [seq, ring] of [gfx.pts, ...(gfx.filmOuters ?? []), ...(gfx.holes ?? [])].entries()) {
     const contourId = ctx.edit.nextId("area_figure_contour", TableId.AreaFigureContour);
     ctx.edit.table("area_figure_contour").add({
       id: contourId,
       area_figure_id: figId,
-      contour_type: seq ? "2" : "1",
+      contour_type: seq > (gfx.filmOuters?.length ?? 0) ? "2" : "1",
       seq_no: String(seq),
     });
     for (let s = 0; s < ring.length; s++) {
@@ -684,7 +683,7 @@ function writeTexts(ctx: WriteCtx, drillNodes: Map<number,string>): void {
           ? [copperLayerId(text.copperLayer ?? 0, ctx.copper)]
           : [textLayerId(text)];
     if (!lids.length) continue;
-    if (use0 === "silk" && text.packagePin && heightMm <= 1.0) {
+    if (!text.filmMember16 && use0 === "silk" && text.packagePin && heightMm <= 1.0) {
       const place = text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
       lids.push(place, LayerType.PlacementAll);
     } else if (!text.filmMember16 && use0 === "assembly" && /PRELIMINARY/i.test(body) && body.length >= 4) {
@@ -692,6 +691,7 @@ function writeTexts(ctx: WriteCtx, drillNodes: Map<number,string>): void {
       lids.push(text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop);
     }
     for (const lid of lids) {
+      if (text.auxiliaryOnly && lid === lids[0]) continue;
       if (ctx.src.explicitPlacementTop && lid === LayerType.PlacementTop && text.use !== "placement") continue;
       // FontDef StrokeWidth=0 → 扫描侧 0.116×h；装配金标小字常 6 mil。
       // 凡 assembly+strokeFromZero 抬 6 mil（ASB 2.36→0.51 / AST 1.59→1.42）。
@@ -790,7 +790,7 @@ export function writeGfx(ctx: WriteCtx): void {
   for (const gfx of ctx.src.gfx) {
     const use = gfx.use || "silk";
     if (use === "keepout") continue;
-    if (gfx.drillGroup) writeStrokedOnLid(ctx,gfx,fabricationLayer(gfx.fabSheet),drillNodes);
+    if (gfx.drillGroup) writeStrokedOnLid(ctx,gfx,gfx.use==="etch" ? copperLayerId(gfx.layerIndex,ctx.copper) : fabricationLayer(gfx.fabSheet),drillNodes);
     else if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }

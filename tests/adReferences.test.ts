@@ -13,6 +13,7 @@ import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
 import { pushAltiumToBoard } from "../src/altium/write/push";
 import { matchLegacyReferences } from "../src/altium/legacyPreview";
 
+// Duplicate logical names, swapped instance names and conflicting text belong to different cases.
 function sample() {
   const board = emptyAltiumBoard();
   board.comps = ["D1","D1","U1","U2","R3","R4"].map((refdes,xMm) => ({
@@ -30,12 +31,30 @@ test("physical designators apply by component index before special texts, includ
   const board = sample();
   applyPhysicalDesignators(board);
   assert.deepEqual(board.comps.map(c=>c.refdes), ["D5","D6","U2","U1","R3","R4"]);
+  // Remove synthetic sparse text records before testing component persistence.
   const edit = new BoardEdit(buildEmptyHqpcbx(2));
   board.texts = [];
   pushAltiumToBoard(board,edit);
   assert.deepEqual(edit.rows("component_instance").map(r=>r.instance_name), ["D5","D6","U2","U1","R3","R4"]);
 });
 
+test("logical display shares labels but keeps distinct PCB instances", () => {
+  const board = sample();
+  // Explicit source labels need not be prefixes of the physical identifiers.
+  ["D1","D1","*","","X","R0"].forEach((label,i) => { board.comps[i].logicalRefdes = label; });
+  board.texts.push({...board.texts[0], isDesignator:false, text:"D5"});
+  applyPhysicalDesignators(board, true);
+  assert.deepEqual(board.comps.map(c=>c.refdes), ["D5","D6","U2","U1","R3","R4"]);
+  // Leave missing or unlinked names, expressions, ambiguous labels and artwork untouched.
+  assert.deepEqual(board.texts.map(t=>t.text), ["D1","D1","U2","U1",".Designator","R8","R9","BAD","D5"]);
+  // Default display retains both physical strings even when a logical name exists.
+  const physical = sample();
+  physical.comps[0].logicalRefdes = "D1";
+  applyPhysicalDesignators(physical);
+  assert.equal(physical.texts[0].text, "D5");
+});
+
+// Board persistence must not merge padless artwork with named electrical components.
 test("padless AD artwork retains a readable zero-pin footprint after reloading", () => {
   const source = sample();
   source.comps = [{ ...source.comps[0], refdes: "LOGO1", pattern: "BoardLogo" }];
@@ -50,6 +69,7 @@ test("padless AD artwork retains a readable zero-pin footprint after reloading",
   assert.deepEqual(footprint.padstacks, []);
 });
 
+// Old scenes may use source names, so placement and connectivity must disambiguate them.
 test("legacy mapping requires exact component placement, pin nets and unambiguous physical refs", () => {
   const board = sample();
   board.comps.length=2;

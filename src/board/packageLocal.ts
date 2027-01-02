@@ -42,6 +42,13 @@ function endpointBBox(segs: PackageSeg[]) {
 export function packageSegsAreLocal(fig: PackageFig, segs: PackageSeg[]): boolean {
   if (fig.figure_type !== 5 || !segs.length) return false;
   const b = endpointBBox(segs);
+  // V5 将器件体端点逐一减去左下角，整环的最小端点为零，最大端点就是存储宽高。
+  // 这种完整匹配比下方的近似容差可靠，尤其是距板原点不足 2 mm 的器件体。
+  // Lite 的世界坐标已包含原点，原点本身为零时维持旧逻辑，避免重复旋转。
+  if ((fig.ox !== 0 || fig.oy !== 0) && fig.width > 0 && fig.height > 0 &&
+      b.minX === 0 && b.minY === 0 && b.maxX === fig.width && b.maxY === fig.height) {
+    return true;
+  }
   const span = Math.max(b.maxX - b.minX, b.maxY - b.minY, Math.abs(fig.width), Math.abs(fig.height), 1);
   const slack = span + 2_000_000;
   const nearZero =

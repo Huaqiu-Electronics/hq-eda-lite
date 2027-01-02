@@ -1,6 +1,7 @@
 /** Allegro string table (AllegroStrings.cpp). Sparse ids, 4-byte aligned records. */
 
 import { u32 } from "./buf.js";
+import { isLayout142 } from "./layout25.js";
 
 const kStringOff = 0x1200;
 
@@ -19,7 +20,7 @@ export function readStringTable(data: Buffer): {
   if (countAt + 4 > data.length) return fail();
   const count = u32(data, countAt);
   if (
-    magic < 0x00120000 ||
+    (!isLayout142(magic) && magic < 0x00120000) ||
     magic > 0x00160100 ||
     count > Math.floor((data.length - pos) / 8)
   ) {

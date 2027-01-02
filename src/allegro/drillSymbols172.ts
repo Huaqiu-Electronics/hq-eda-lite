@@ -1,16 +1,20 @@
 import { listShift } from "./layout25.js";
 import { i32, u32 } from "./buf.js";
-import { drillProjector } from "./drillSymbols16.js";
+import { drillProjector, slotSin } from "./drillSymbols16.js";
 import { chain, type OutlineFilm16 } from "./silkFilm16.js";
 import type { AllegroBoard } from "./types.js";
 
 /** 17.2 孔栈与 NC 图例都使用分离的样式和工具号，坐标取自放置实例。 */
 export function readDrillSymbols172(data: Buffer, start: number, board: AllegroBoard, members: ReadonlySet<number>,
-                                    width: number, {drillSpan,fabSheet}: Pick<OutlineFilm16,"drillSpan"|"fabSheet">={}) {
-  if (!(width>0) || data.length<0xc4) return;
+                                    width: number, {drillSpan,fabSheet,copperLayer}: Pick<OutlineFilm16,"drillSpan"|"fabSheet"|"copperLayer">={}) {
+  if (data.length<0xc4) return;
+  // 复合铜片只从正式制造子类取实例标记，不继承独立制板图的图例或文字。
+  const copper=copperLayer!==undefined;
+  if (copper ? width!==0 || u32(data,0)!==0x140400 || ![...members].some(c=>
+    (c&255)===7 && board.manufacturingSubNames?.[c>>>8]==="NCLEGEND-SLOTS") : !(width>0)) return;
   const header = listShift(u32(data,0));
   if (data.length < header + 0xc4) return;
-  const {add,result} = drillProjector(board,width,fabSheet);
+  const {add,result} = drillProjector(board,width,fabSheet,copperLayer);
   const w = (at: number) => u32(data,at);
   const stacks = new Map<number,number>(), pins = new Map<number,number>(), legends = new Map<number,number>();
   const viaKeys = new Map<number,number>();
@@ -27,8 +31,22 @@ export function readDrillSymbols172(data: Buffer, start: number, board: AllegroB
     const at=stacks.get(id) ?? -1;
     if (at<0 || !w(at+64)) return;
     // 0x1c 孔型字高半字 0x24 表示矩形孔。只旋转孔框，工具号仍水平排版。
-    const rectangular=(w(at+28)>>>16)===0x24;
-    add(x,y,i32(data,at+92),i32(data,at+96),w(at+104),w(at+100),angle,rectangular);
+    const kind=w(at+28)>>>16;
+    const put=(px:number,py:number)=>add(px,py,i32(data,at+92),i32(data,at+96),w(at+104),w(at+100),angle,kind===0x24);
+    if (!copper) return put(x,y);
+    if (w(at+104) || w(at+48) || w(at+52)) return;
+    const counts=w(at+40);
+    if (counts===0x10001 && kind!==0x29) return put(x,y);
+    // 两行一列的圆孔阵列以栈心对称排布。行距取钻径和纵向净距，不取符号外径。
+    if (kind!==0x29 || counts!==0x10002 || w(at+56)!==w(at+60)) return;
+    const pitch=i32(data,at+64)+i32(data,at+60);
+    if (!(pitch>0)) return;
+    const dx=-slotSin(angle)*pitch/2, dy=slotSin(90000-angle)*pitch/2;
+    // 必须能同时发布两个合法的有符号板格坐标。
+    if (x-Math.abs(dx)<-2147483648 || x+Math.abs(dx)>2147483647 ||
+        y-Math.abs(dy)<-2147483648 || y+Math.abs(dy)>2147483647) return;
+    put(x-dx,y-dy);
+    put(x+dx,y+dy);
   }
   for (const via of board.vias) {
     if (drillSpan && (via.layerFromIndex !== drillSpan[0] || via.layerToIndex !== drillSpan[1])) continue;
@@ -54,6 +72,7 @@ export function readDrillSymbols172(data: Buffer, start: number, board: AllegroB
     }
     stack(w(def+24),raw(x),raw(y),Math.round(angle*1000));
   }
+  if (copper) return;
   // 与 16.x 共用链头，17.2 孔心和尺寸相对旧图例后移两个字。
   for (const at of chain(data,legends,w(header+0xbc),w(header+0xc0))) {
     if (!members.has(w(at)>>>16)) continue;

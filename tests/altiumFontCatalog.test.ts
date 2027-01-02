@@ -3,7 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveAltiumBoldBase, resolveProjectFontFile } from "../src/export/cjkFont";
+import { resolveAltiumBoldBase, resolveAltiumRegular, resolveProjectFontFile } from "../src/export/cjkFont";
 
 test("AD font catalogs keep a family together and reject partial matches", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-fonts-"));
@@ -24,9 +24,15 @@ test("AD font catalogs keep a family together and reject partial matches", t => 
   for (const face of ["Catalog Test Narrow", "Catalog Test Bold Italic"]) {
     fs.writeFileSync(path.join(dir, face + ".ttf"), "test");
   }
+  // A longer script-specific family must not hide a missing regular face.
+  fs.writeFileSync(path.join(dir, "CatalogTestAdlam-Regular.ttf"), "test");
+  assert.equal(resolveAltiumRegular(family), null);
+  assert.equal(resolveAltiumRegular("Catalog"), null);
   assert.equal(resolveAltiumBoldBase(project, family), null);
   const regular = path.join(dir, family + " Regular.ttf");
   fs.writeFileSync(regular, "test");
+  assert.equal(resolveAltiumRegular(family), regular);
+  assert.equal(resolveAltiumRegular(regular), regular);
   assert.equal(resolveAltiumBoldBase(project, family), regular);
 
   // A real project Regular wins over an external Regular. A configured

@@ -193,6 +193,8 @@ export interface AllegroPoly {
 }
 
 export interface AllegroGfx {
+  /** 复合铜片的其余实填轮廓。与首环共用同一曝光次序，所有开窗紧随实填轮廓。 */
+  filmOuters?: AllegroPt[][];
   /** LINE 所属的放置实例已经通过父键校验，不能按装配层的相似笔画删除。 */
   placedLine?: boolean;
   /** Verified SHAPE contours. Inner rings belong only to this figure. */
@@ -223,6 +225,8 @@ export interface AllegroGfx {
   drillXMm?: number;
   drillYMm?: number;
   filmMember16?: boolean;
+  /** 制造丝印已接管主层，原封装图形或针号仅供已有的辅助层复用。 */
+  auxiliaryOnly?: boolean;
   fabSheet?: number;
   placementAll?: boolean;
   placeWith?: "film" | "side" | "side+all" | "all3";
@@ -232,6 +236,8 @@ export interface AllegroText {
   drillLetter?: boolean;
   drillGroup?: number;
   filmMember16?: boolean;
+  /** 制造丝印已接管主层，原封装图形或针号仅供已有的辅助层复用。 */
+  auxiliaryOnly?: boolean;
   fabSheet?: number;
   placementAll?: boolean;
   strokeGridMm?: number;

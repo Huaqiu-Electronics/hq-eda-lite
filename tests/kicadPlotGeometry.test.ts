@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { isKicadModelBody } from "../src/export/gerbvShapeGeometry";
 import { loadProject } from "../orm";
-import { convertKicadForGerber } from "../src/kicad/convert";
+import { convertKicadForGerber, convertKicadPcbToHqpcbx } from "../src/kicad/convert";
 import { projectToGerberFiles } from "../src/export/toGerbv";
 
 // 两个同号焊盘属于不同封装。标题栏注释乱序、缺号，不可按文件中出现次序取值。
@@ -29,6 +30,20 @@ const source = `(kicad_pcb (version 20241229) (generator "pcbnew")
     (pad "01" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 2 "GND")))
   (gr_text "X" (at 30 20) (layer "F.SilkS")
     (effects (font (size -0.003 -0.002) (thickness 0.05)))))`;
+
+// 编辑导入与制造导入走不同入口。源起点落在右上角时不能从包围盒左端开始画。
+test("KiCad 编辑导入按旋转后的原始角点展开虚线", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-edit-dash-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const kicadPath = path.join(dir, "board.kicad_pcb");
+  const hqpcbxPath = path.join(dir, "board.hqpcbx");
+  fs.writeFileSync(kicadPath, source);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const segments = loadProject(hqpcbxPath).rows("graphic_path_segment");
+  // 旋转 -90 度后首边从右向左，0.1 mm 笔宽下首段长度为 1.1 mm。
+  assert.ok(segments.some(s => Number(s.x1_mm) === 21000000 && Number(s.y1_mm) === -8000000 &&
+    Number(s.x2_mm) === 19900000 && Number(s.y2_mm) === -8000000));
+});
 
 for (const mode of ["lite", "v5"]) {
   const cli = process.env.HQPCB_CLI;
@@ -137,3 +152,38 @@ for (const mode of ["lite", "v5"]) {
     }
   });
 }
+
+test("KiCad 估算器件体与原始 CrtYd 占位图形分开处理", () => {
+  // 模型高度存放在直径字段，仅有层号或图形类型不能证明是三维体。
+  const row = { layer_id: "2000", corner_usage: "top", figure_type: "5", geometry_type: "4",
+    is_filled: "1", diameter_mm: "875000", usage_raw: "" };
+  assert.ok(isKicadModelBody(row));
+  assert.ok(isKicadModelBody({ ...row, layer_id: "2001", corner_usage: "bottom" }));
+  // 保留有源用途、不同板面、实心铜图形以及未填充的占位线。
+  for (const change of [{ usage_raw: "F.CrtYd" }, { corner_usage: "bottom" }, { layer_id: "0" },
+    { is_filled: "0" }, { diameter_mm: "0" }, { figure_type: "2" }]) {
+    assert.equal(isKicadModelBody({ ...row, ...change }), false);
+  }
+});
+
+test("KiCad 编辑导入保留丝印圆内交叉网格并与制片几何一致", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-hatch-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const kicadPath = path.join(dir, "board.kicad_pcb");
+  const hqpcbxPath = path.join(dir, "board.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator "pcbnew")
+    (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user))
+    (setup) (net 0 "")
+    (gr_circle (center 10 5) (end 12 5) (stroke (width 0.1) (type solid))
+      (fill cross_hatch) (layer "F.SilkS")))`);
+  const render = () => {
+    const project = loadProject(hqpcbxPath);
+    // 圆边单独存放。只画边框或误填整个圆都不会生成网格孔。
+    assert.ok(project.rows("area_figure_contour").some(row => Number(row.contour_type) === 2));
+    return projectToGerberFiles(project).files.find(f => f.name === "SilkTop.GTO")!.data.toString();
+  };
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const edit = render();
+  convertKicadForGerber({ kicadPath, hqpcbxPath, overwrite: true });
+  assert.equal(render(), edit);
+});

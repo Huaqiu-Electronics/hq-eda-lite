@@ -103,7 +103,9 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         }
         continue;
       }
-      if ((type === 0x0e || type === 0x20e) && filled && (use === "placement" || film.process)) {
+      // 原生丝印的填充矩形与贴装片共用 0x0e，不能沿用空心 RECT 的描边路径。
+      const silkRect = !v17 && use === "silk" && type === 0x0e;
+      if ((type === 0x0e || type === 0x20e) && filled && (use === "placement" || film.process || silkRect)) {
         // 与 ETCH FRECT 共用 17.2 布局，角度是末尾的有符号毫度字。
         const native172=(u32(data,0)&0xffffff00)===0x140400;
         if (at + (native172 ? 68 : v17 ? 52 : 60) > data.length) return;
@@ -194,4 +196,24 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
     list(id,u32(data,at+52+shift*2),true,true);
   }
   return result;
+}
+
+/** 无本面制片声明时，读取放置实例填充链中以弧起笔的阻焊开窗。
+ * 通用直段索引不能从 ARC 键起步。复用原生闭链和孔验证，不从相邻禁布图形推算开窗。
+ */
+export function placedMaskArcs16(data: Buffer, start: number, board: Pick<AllegroBoard,"units">,
+                                 film: ReturnType<typeof import("./silkFilm16.js").silkFilm16>): AllegroGfx[] {
+  if (!film.placed.size) return [];
+  const layers = new Map<number, import("./silkFilm16.js").OutlineFilm16>();
+  for (const onBottom of [false,true]) {
+    const code = onBottom ? 0xf309 : 0xf409;
+    const key = ["soldermask",onBottom,undefined,undefined].join("/");
+    // 已选工艺片有独立的成员、孔和面别规则。歧义胶片也不应绕过其排除条件。
+    if (film.drawingFilms.has(code) || film.processFilms?.has(key)) continue;
+    if (data.indexOf(Buffer.from([0x28,0,9,code >>> 8]),start) < 0) continue;
+    layers.set(code, { use:"soldermask", onBottom, widthMm:0 });
+  }
+  // 非工艺片模式只接受 PACKAGE 实例，首点携带从末点到首点的原生闭合边。
+  const paths = drawingShapes16(data,start,board,film.placed,layers,film.compKeys);
+  return paths.filter(g => g.filled && g.closed && g.pts.length > 1 && g.pts[0]!.isArc);
 }

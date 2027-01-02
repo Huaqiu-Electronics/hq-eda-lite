@@ -541,12 +541,16 @@ export function commitAsciiPad(
       }
     }
   }
-  // 有分面声明时仅按各面解析，旧格式 TENTING 单独出现才同时盖住两面。
-  const splitTent = props.has("TENTINGTOP") || props.has("TENTINGBOTTOM");
-  pad.tentSolderTop = asciiBool(props.get(splitTent ? "TENTINGTOP" : "TENTING") ?? "");
-  pad.tentSolderBot = asciiBool(props.get(splitTent ? "TENTINGBOTTOM" : "TENTING") ?? "");
+  [pad.tentSolderTop, pad.tentSolderBot] = asciiTenting(props);
   pads.push(pad);
   return true;
+}
+
+/** 焊盘和过孔的分面标志使用同一语义。两侧键均缺失时才采用旧式 TENTING。 */
+function asciiTenting(props: PropMap): [boolean, boolean] {
+  const split = props.has("TENTINGTOP") || props.has("TENTINGBOTTOM");
+  return [asciiBool(props.get(split ? "TENTINGTOP" : "TENTING") ?? ""),
+    asciiBool(props.get(split ? "TENTINGBOTTOM" : "TENTING") ?? "")];
 }
 
 export function commitAsciiVia(
@@ -554,30 +558,18 @@ export function commitAsciiVia(
   netNames: string[],
   vias: AltiumVia[],
 ): boolean {
+  const [tentTop, tentBot] = asciiTenting(props);
   const via: AltiumVia = {
     xMm: asciiCoordMmFlash(props, "X"),
     yMm: asciiCoordMmFlash(props, "Y"),
     sizeMm: asciiLenMmDia(props.get("DIAMETER") ?? ""),
     drillMm: asciiLenMm(props.get("HOLESIZE") ?? ""),
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
-    tentTop: false,
-    tentBot: false,
+    locked: asciiBool(props.get("LOCKED") ?? ""),
+    tentTop, tentBot,
   };
   if (via.sizeMm <= 0) via.sizeMm = Math.max(via.drillMm * 1.6, 0.45);
   if (via.drillMm <= 0) via.drillMm = Math.max(via.sizeMm * 0.4, 0.2);
-  // TENTINGTOP/BOTTOM 优先（与二进制 flags1 bit5/6 分面一致）；仅当两侧键皆无时 TENTING 双侧。
-  {
-    const tentAll = asciiBool(props.get("TENTING") ?? "");
-    const hasTop = props.has("TENTINGTOP");
-    const hasBot = props.has("TENTINGBOTTOM");
-    if (hasTop || hasBot) {
-      via.tentTop = asciiBool(props.get("TENTINGTOP") ?? "");
-      via.tentBot = asciiBool(props.get("TENTINGBOTTOM") ?? "");
-    } else {
-      via.tentTop = tentAll;
-      via.tentBot = tentAll;
-    }
-  }
   // Via REMOVEDPADS（与 Pad 同口径；AD046 In* 金标少闪 ~2212×C0.4）。
   {
     const um = parseRemovedPadsUm(props.get("REMOVEDPADS") ?? "");

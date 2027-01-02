@@ -27,6 +27,7 @@ import {
   SILK_LAYER_BOTTOM,
 } from "./gerbvCommon";
 import {
+  isKicadModelBody,
   segFromRow,
   axisAlignedRectMmFromSegs,
   fillRegionWithHoleSegs,
@@ -35,6 +36,7 @@ import {
   fillRegionWithHoles,
 } from "./gerbvShapeGeometry";
 import type { GerbvSession } from "./gerbvSession";
+import { isCompositeEtch } from "./gerbvCompositeEtch";
 import { isAllegroPhotoplotOutline } from "./gerbvPhotoplot";
 import type { GerbvCopperState } from "./gerbvCopperPours";
 import type { GerbvPadState } from "./gerbvPadState";
@@ -176,7 +178,8 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
   const areaFigs = new Map<string, AreaFig>();
   for (const row of proj.rows("area_figure")) {
     // Plot Outline is consumed by negative copper films rather than exported as a separate artwork file.
-    if (isAllegroPhotoplotOutline(row)) continue;
+    if (isAllegroPhotoplotOutline(row) || isCompositeEtch(context,row)) continue;
+    if (fromKicad && isKicadModelBody(row)) continue;
     const fid = String(row.id || "").trim();
     if (!fid || fid === "0" || isUnplacedOwned(pins.owners, fid)) continue;
     const rawLid = String(row.layer_id ?? "").trim();
@@ -286,6 +289,9 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     if (holesA !== holesB) return holesB - holesA;
     return figSortArea(idB, b) - figSortArea(idA, a);
   });
+  // Allegro 独立板框使用原始 OUTLINE 笔画，负片所用的辅助外环不能重复曝光。
+  const hasFilmProfile = areaFigOrder.some(([id, f]) => f.layer_id === 3000 && f.usage === "board_geometry"
+    && f.name.startsWith("allegro_film_outline_") && contoursByFig.get(id)?.some(c => c.segs.length));
   // render_cache：face 仍可解析时画文件 cache。KiCad ResolveFont 后 GetRenderCache
   // 在缺字替换（Microdigital→Verdana）时重建字形，金标不含文件 cache 顶点（0586/0684）。
   for (const [figId, fig] of areaFigOrder) {
@@ -330,6 +336,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     // 有 Edge 源笔画时跳过拼装外框 BoardOutline；保留 fill yes 的 Edge 开槽（G36）。
     // 板框源笔画携带实际线宽。负片暗底的辅助外框不再重复画到独立板框片上。
     const boardProfile = lid === 3000 && fig.usage === "board_geometry";
+    if (boardProfile && hasFilmProfile && !fig.is_filled && fig.name.startsWith("allegro_board_outline_")) continue;
     if ((kicadProfile || boardProfile) && hasProfileStrokes && !fig.is_filled) continue;
     const img = ensure(lid);
     let strokeOnly = !fig.is_filled || fig.figure_type === 3;

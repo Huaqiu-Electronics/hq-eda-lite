@@ -1,3 +1,4 @@
+import { padRuleMatches } from "./padRuleScope.js";
 import { writeInnerContour } from "../innerPad.js";
 import { openingKey, planeOpenings, writeOpenings } from "../planeContact.js";
 import type { AltiumBoard, AltiumPad, AltiumRegion, AltiumRule, AltiumStackCu } from "../types.js";
@@ -48,31 +49,24 @@ export function boardSolderExpandMm(board: AltiumBoard): number {
   return ruleExpandMm(board.rules, "SOLDERMASKEXPANSION");
 }
 
-// 仅匹配完整的位号或器件类谓词。复合条件和 IsVia 不能扩大为全板规则。
-function padExpandMm(board: AltiumBoard, pad: AltiumPad, solder: boolean): number {
+// 仅在焊盘上应用能完整解析且命中的工艺作用域。
+function padExpansion(board: AltiumBoard, pad: AltiumPad, solder: boolean) {
   const stored = solder ? pad.solderExpMm : pad.pasteExpMm;
-  if (!(solder ? pad.solderFromRule : pad.pasteFromRule)) return stored;
-  const ref = board.comps[pad.compIndex]?.refdes.trim().toUpperCase();
+  const local = { mm: stored, fromHole: solder && pad.solderFromHoleEdge };
+  if (!(solder ? pad.solderFromRule : pad.pasteFromRule)) return local;
   const kind = solder ? "SOLDERMASKEXPANSION" : "PASTEMASKEXPANSION";
   let selected: AltiumRule | undefined;
   for (const rule of board.rules) {
     if (!rule.enabled || rule.kind.toUpperCase() !== kind) continue;
     if (selected && rule.priority >= selected.priority) continue;
-    if (!rule.scopeAll) {
-      let scope = rule.scope1.trim();
-      // 去掉外层括号后仍要求单一谓词完整匹配，类名中允许成对转义的单引号。
-      while (scope.startsWith("(") && scope.endsWith(")")) scope = scope.slice(1,-1).trim();
-      const m = /^InComponent(Class)?\s*\(\s*'((?:[^']|'')+)'\s*\)$/i.exec(scope);
-      if (!ref || !m) continue;
-      const name = m[2]!.replace(/''/g, "'").toUpperCase();
-      if (m[1] ? !board.componentClasses?.get(name)?.has(ref) : name !== ref) continue;
-    }
+    if (!rule.scopeAll && !padRuleMatches(board, pad, rule.scope1)) continue;
     selected = rule;
   }
-  if (!solder && selected?.pastePercent) {
-    return selected.gapMm + pasteAreaGap(pad.sizeXMm, pad.sizeYMm, selected.pastePercent);
-  }
-  return selected?.gapMm ?? stored;
+  // 命中的阻焊规则同时决定单边增量和基准，不能混用焊盘的手动孔边标志。
+  if (!selected) return local;
+  if (solder) return { mm: selected.gapMm, fromHole: !!selected.solderFromHole };
+  const gap = selected.pastePercent ? pasteAreaGap(pad.sizeXMm, pad.sizeYMm, selected.pastePercent) : 0;
+  return { mm: selected.gapMm + gap, fromHole: false };
 }
 
 /** 等距改变两轴，解 (w + 2g)(h + 2g) = wh(1 + p/100)，收缩至零时取消开窗。 */
@@ -327,13 +321,14 @@ function ensureStack(
   }
   const maskLayer = solderLayer(pad.altiumLayer);
   // 工艺层自身就是开窗尺寸。其它焊盘先求值再复用，避免相同铜盘共享不同开窗。
-  const maskExpTop = maskLayer == null ? padExpandMm(ctx.src, pad, true) : 0;
-  const pasteExp = maskLayer == null ? padExpandMm(ctx.src, pad, false) : 0;
+  const { mm: maskExpTop, fromHole } = maskLayer == null
+    ? padExpansion(ctx.src, pad, true) : { mm: 0, fromHole: false };
+  const pasteExp = maskLayer == null ? padExpansion(ctx.src, pad, false).mm : 0;
   // 栈缓存要区分由区域负责的工艺层，防止同尺寸普通焊盘丢失开窗。
   const variant = (regions?.top ? "_rt" : "") + (regions?.bottom ? "_rb" : "") +
     (regions?.paste ? "_rp" : "") +
     (pad.innerContours ? "_contour" + Array.from(pad.innerContours.values(), r => r.source).join("_") : "");
-  const base = stackKey({ ...pad, solderExpMm: maskExpTop, pasteExpMm: pasteExp },
+  const base = stackKey({ ...pad, solderExpMm: maskExpTop, solderFromHoleEdge: fromHole, pasteExpMm: pasteExp },
     ctx.src.stack.copper) + (maskLayer == null ? "" : "_solder" + maskLayer) + variant;
   // 层圆角仅参与本次导入的栈去重，导出直接读取 pad_geometry。
   const corners = pad.layerCorners
@@ -518,7 +513,7 @@ function ensureStack(
     : axisPair(pad.sizeBotXMm, pad.sizeBotYMm) ??
       axisPair(pad.sizeMidXMm, pad.sizeMidYMm) ?? { x: 0, y: 0 };
   // FROMHOLEEDGE：基径=孔径（槽孔=槽长×孔径），再加外扩（AD014 3.45 铜→3.0 开窗）。
-  if (pad.solderFromHoleEdge && pad.drillMm > 1e-9) {
+  if (fromHole && pad.drillMm > 1e-9) {
     const hx = pad.slotLenMm > 1e-9 ? pad.slotLenMm : pad.drillMm;
     const hy = pad.drillMm;
     topMask = { x: hx, y: hy };

@@ -312,8 +312,12 @@ function collectRefdesTexts(
   units: AllegroUnits,
   magic: number,
   fonts: Map<number, FontBlock>,
+  defKeys?: ReadonlySet<number>,
 ): AllegroText[] {
   const layout = layoutOf(magic);
+  // 早期 17.x 的 STR_WRAP +12 是父键，16.x 同一位置是正文指针。
+  // 封装定义的局部坐标不能当板坐标，也不能参与实例数字预统计。
+  const isDefinition = (at: number) => layout.ptrOff === 28 && defKeys?.has(u32(data, at + 12));
   const by31 = new Map<number, number>();
   for (let i = 0; i + kSGraphicSize <= data.length; i++) {
     if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
@@ -327,7 +331,7 @@ function collectRefdesTexts(
   // 预扫 PACKAGE F7/F6 板级数字字数量，防样板 01 类洪水。
   let pkgSilkDigitN = 0;
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
-    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
+    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0 || isDefinition(i)) continue;
     if (data[i + 2] !== kClassPackage) continue;
     const sub = data[i + 3]!;
     if (sub !== kSubPkgSilkT && sub !== kSubPkgSilkB) continue;
@@ -346,7 +350,7 @@ function collectRefdesTexts(
   const seen = new Set<string>();
   const out: AllegroText[] = [];
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
-    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
+    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0 || isDefinition(i)) continue;
     const cls = data[i + 2]!;
     const sub = data[i + 3]!;
     let kind: { use: NonNullable<AllegroText["use"]>; onBottom: boolean } | null = null;
@@ -682,7 +686,7 @@ function collectEtchTexts(
 export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: ReadonlyMap<string, number> = new Map()): void {
   const dimAll = collectDimTexts(data, board.units, board.magic);
   const fonts = readFontBlocks(data, board.units, board.magic);
-  const refs = collectRefdesTexts(filmWidths, data, board.units, board.magic, fonts);
+  const refs = collectRefdesTexts(filmWidths, data, board.units, board.magic, fonts, board.fpDefKeys);
   const tooling = collectToolingTexts(data, board.units, board.magic, fonts);
   // BOARD 字只由各版本的制片链投影，子类名称与 ETCH 重名不产生制片关系。
   const etchTexts = collectEtchTexts(

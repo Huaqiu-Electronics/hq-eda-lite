@@ -55,6 +55,7 @@ export function renderGraphicPaths(
   // （AD001 丝印圆 arc.cx/cy 与此一致；误用 origin 当圆心会整圈偏 -r，如 +5V 旁圆环）。
   // 勿把线宽抬到 ≥0.05：KiCad 填充 fp_poly 常带 width≈0.002 的“描边”，
   // 抬高后会在 area_figure 外包一圈假墨（jetson logo/OSHW F.Mask XOR）。
+  const nc = "allegro_drill_stroke";
   const pathMeta = new Map<
     string,
     {
@@ -94,7 +95,7 @@ export function renderGraphicPaths(
     pathMeta.set(id, {
       layer,
       // Altium 正式表里的零线宽就是零孔径，不能套用缺省笔宽。
-      width: usage.includes("altium") ? Math.max(0, rawW) : defaultGraphicStrokeMm(layer, rawW),
+      width: usage===nc ? rawW : usage.includes("altium") ? Math.max(0, rawW) : defaultGraphicStrokeMm(layer, rawW),
       shape,
       ox,
       oy,
@@ -244,7 +245,6 @@ export function renderGraphicPaths(
   }
   // 只处理导入器显式声明的孔标树。同心、相交或同层的其他图元均独立绘制。
   const grouped = new Set<string>();
-  const nc = "allegro_drill_stroke";
   if (!opts?.skipDrillSymbols && [...pathMeta.values()].some(m => m.usage === nc)) {
     const rows = proj.rows("object_node");
     const roots = new Map<string,string>();
@@ -266,7 +266,7 @@ export function renderGraphicPaths(
   // 先完整验证，再一次性标记已画对象。编辑后不满足条件时仍走普通图元流程。
   function flashGroup(root: string, children: string[]) {
     const m = pathMeta.get(root)!;
-    if (!(m.width > 0)) return;
+    if (!(m.width >= 0)) return;
     const paths: number[][][] = [];
     let labelId: string | undefined;
     let label: { text: string; x: number; y: number; size: number } | undefined;
@@ -307,9 +307,13 @@ export function renderGraphicPaths(
   for (const [pid, m] of pathMeta) {
     if (!allowStrokeLayer(m.layer)) continue;
     if (grouped.has(pid) || isUnplacedOwned(pins.owners, pid)) continue;
+    // 失去完整对象树的零宽 NC 图元不能回退成有宽度的铜线。
+    if (m.usage===nc && !(m.width>0)) continue;
     // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
     // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
-    if (m.closed && !(m.width > 1e-9)) continue;
+    // Altium 整圆的显式零宽是零孔径走刀。V5 标记闭合，Lite 用圆形类型表示闭合。
+    const altiumCircle = m.shape === PATH_SHAPE_CIRCLE && m.usage === "altium_arc" && m.diam > 0;
+    if (m.closed && !altiumCircle && !(m.width > 1e-9)) continue;
     // BOARD_GEOMETRY 的 graphic_path 已经给出中心线及正式笔宽，圆与折线须使用同一支笔。
     const boardStroke = m.usage === "board_geometry";
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {

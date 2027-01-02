@@ -2,11 +2,11 @@ import { u32, i32 } from "./buf.js";
 import { isNative16Family } from "./layout25.js";
 import { readRing16 } from "./ring16.js";
 import { kSubOutline, kSubDesignOut } from "./scanLimits.js";
-import { emptyPt, type AllegroPoly } from "./types.js";
+import { emptyPt, type AllegroPoly, type AllegroPt, type AllegroText } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
 /** RECT、FRECT 和 SHAPE 共享头部链。父键和末项 next 都必须回到同一哨兵。 */
-function outlines(data: Buffer, start: number): number[] {
+function outlines(data: Buffer, start: number, plot: boolean): number[] {
   const owner = u32(data, 0x74);
   let key = u32(data, 0x78);
   if (!owner || !key) return [];
@@ -25,8 +25,9 @@ function outlines(data: Buffer, start: number): number[] {
     seen.add(key);
     // 板级链中其它类和填充矩形只用于验证 next，不作为轮廓描边。
     const sub = data[at + 3];
-    if (data[at + 2] === 1 && data[at + 1] === 0 && (sub === kSubOutline || sub === kSubDesignOut)
-        && (data[at] === 0x28 || data[at] === 0x24)) result.push(at);
+    const selected = plot ? data[at + 2] === 7 && sub === 0xfd
+      : data[at + 2] === 1 && (sub === kSubOutline || sub === kSubDesignOut);
+    if (selected && data[at + 1] === 0 && (data[at] === 0x28 || data[at] === 0x24)) result.push(at);
     key = u32(data, at + 8);
   }
   return result;
@@ -45,8 +46,14 @@ export function rectangle(data: Buffer, at: number, units: AllegroUnits, drawing
 
 /** 独立保留每个板级胶片轮廓。机械板框选取、负片暗底及 ACTUAL 材料均不在此生成。 */
 export function readFilmShapes16(data: Buffer, start: number, units: AllegroUnits): AllegroPoly[] {
-  if (start < 0 || !isNative16Family(u32(data, 0))) return [];
-  const shapes = outlines(data, start);
+  return readShapes(data,start,units,false);
+}
+
+/** 出片框只读板级链中的唯一 PHOTOPLOT_OUTLINE，不能用机械板框代替。 */
+function readShapes(data: Buffer, start: number, units: AllegroUnits, plot: boolean): AllegroPoly[] {
+  if (start < 0 || data.length < 0x7c || !isNative16Family(u32(data, 0))) return [];
+  const shapes = outlines(data, start, plot);
+  if (plot && shapes.length !== 1) return [];
   const parents = new Set(shapes.filter(at => data[at] === 0x28).map(at => u32(data, at + 4)));
   const edges = new Map<number, number>();
   for (let i = start; parents.size && i + 40 <= data.length; i += 4) {
@@ -62,6 +69,12 @@ export function readFilmShapes16(data: Buffer, start: number, units: AllegroUnit
     const pts = data[at] === 0x24 ? rectangle(data, at, units)
       : readRing16(data, units, edges, u32(data, at + 4), u32(data, at + 32));
     if (!pts) return [];
+    // 含圆角的图框也须达到记录的四个极值。弧顶越过端点时不猜测可见范围。
+    if (plot && data[at] === 0x28) {
+      if (at + 68 > data.length) return [];
+      const b = extents(pts);
+      if ([b.left,b.bottom,b.right,b.top].some((v,i) => v !== units.rawToMm(i32(data,at+52+i*4)))) return [];
+    }
     result.push({ layerIndex: data[at + 3]!, netName: "", holes: [], pts, lineWidthMm: 0 });
   }
   return result;
@@ -97,4 +110,47 @@ export function placedBoardRects16(data: Buffer, units: AllegroUnits) {
     if (pts) result.push(pts.slice(0, -1)); // 闭合边由 graphic_path 表达。
   }
   return result;
+}
+
+/** 出片时仅剔除完全位于范围外的图签图元，不截断边缘文字或改变线弧。 */
+export type PlotBox16 = {left:number; bottom:number; right:number; top:number};
+
+function extents(pts: readonly AllegroPt[]): PlotBox16 {
+  const box = {left:Infinity,bottom:Infinity,right:-Infinity,top:-Infinity};
+  for (const p of pts) {
+    box.left = Math.min(box.left,p.xMm);
+    box.bottom = Math.min(box.bottom,p.yMm);
+    box.right = Math.max(box.right,p.xMm);
+    box.top = Math.max(box.top,p.yMm);
+  }
+  return box;
+}
+
+export function drawingPlot16(data:Buffer, start:number, units:AllegroUnits): PlotBox16 | undefined {
+  if (data.length < 4 || (u32(data,0) >>> 16) !== 0x13) return;
+  const shape = readShapes(data,start,units,true)[0];
+  if (!shape) return;
+  const b = extents(shape.pts);
+  return b.left < b.right && b.bottom < b.top ? b : undefined;
+}
+
+// 判定单位为毫米。包含笔宽的外包框触边时也保留原始图元。
+function overlaps(b:PlotBox16, x:number, y:number, dx:number, dy:number, w:number) {
+  return x+dx+w >= b.left && x-dx-w <= b.right && y+dy+w >= b.bottom && y-dy-w <= b.top;
+}
+
+export function plotLine16(box:PlotBox16, a:AllegroPt, b:AllegroPt, width:number) {
+  // 弧形使用保守的整圆包围盒，端点在同一侧不等于整条弧在框外。
+  if (b.isArc) return overlaps(box,b.cxMm,b.cyMm,b.radiusMm,b.radiusMm,width/2);
+  return overlaps(box,(a.xMm+b.xMm)/2,(a.yMm+b.yMm)/2,
+    Math.abs(a.xMm-b.xMm)/2,Math.abs(a.yMm-b.yMm)/2,width/2);
+}
+
+export function plotText16(box:PlotBox16, t:AllegroText) {
+  const angle = t.angleDeg*Math.PI/180, c = Math.cos(angle), s = Math.sin(angle);
+  const w = (t.advanceMm ?? t.charWidthMm ?? t.heightMm)*t.text.length/2, h = t.heightMm/2;
+  const u = (t.align === "center" ? 0 : t.align === "right" ? -w : w)*(t.mirror ? -1 : 1);
+  // 按整串的基线、镜像、对齐和旋转定位。重叠图签不能只按文字锚点裁剪。
+  return overlaps(box,t.xMm+c*u-s*h,t.yMm+s*u+c*h,
+    Math.abs(c)*w+Math.abs(s)*h,Math.abs(s)*w+Math.abs(c)*h,(t.strokeMm ?? 0)/2);
 }

@@ -3,7 +3,7 @@ import { isLayout25 } from "./layout25.js";
 /** 17.x padstack geometry (AllegroPadGeom.cpp, kCuBaseOld=0x3fc, stride 0x90). */
 
 import { i32, u32 } from "./buf.js";
-import type { AllegroPadGeom, AllegroPadLayer, AllegroPt } from "./types.js";
+import type { AllegroBoard, AllegroPadGeom, AllegroPadLayer, AllegroPt } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
 const kCuBase = 0x3fc;
@@ -128,14 +128,16 @@ function readSlot(
   const base = padOff + slot;
   if (base < 0 || base + 16 > data.length) return null;
   const rawType = i32(data, base);
-  // 角位只在完整的 17.2 固定导体槽内解释，工艺槽及其他布局不受影响。
-  const fixedRegular = u32(data, 0) === 0x140400 && (u32(data, padOff) & 65535) === 0x1c &&
-    slot >= kCuBase && (slot - kCuBase) % kCuStride === 0 && base + 36 <= data.length &&
+  // 17.2 固定导体与工艺槽共用角位布局。排除相邻的负片和热焊盘子槽。
+  const techRole = (slot - kTechBaseOld) / kTechStride - 14;
+  const regular = slot >= kCuBase && (slot - kCuBase) % kCuStride === 0;
+  const fixedSlot = u32(data, 0) === 0x140400 && (u32(data, padOff) & 65535) === 0x1c &&
+    (regular || (Number.isInteger(techRole) && techRole >= 0 && techRole < 4)) && base + 36 <= data.length &&
     !u32(data, base + 4) && i32(data, base + 8) > 0 && i32(data, base + 12) > 0;
   // 带四角位的类型 6 仍为直角。27 为圆角，28 为等距直倒角。
-  const type = fixedRegular && rawType === 0x000f0006 ? 6 : rawType;
+  const type = fixedSlot && rawType === 0x000f0006 ? 6 : rawType;
   const fig = type & 65535, mask = type >>> 16;
-  const corners = fixedRegular && (fig===27 || fig===28) && mask>0 && mask<=15 && i32(data,base+16)>0;
+  const corners = fixedSlot && (fig===27 || fig===28) && mask>0 && mask<=15 && i32(data,base+16)>0;
   if (!isCopperFig(type) && !corners) return null;
   if (fig===28) {
     // 同一条边被两端切角时需容纳两份切边长度。非法值不缩短、不补角。
@@ -173,6 +175,15 @@ function readSlot(
     offsetX: hasOffset ? i32(data, base + 20) : 0,
     offsetY: hasOffset ? i32(data, base + 24) : 0,
   };
+}
+
+/** 各层独立读取半径和角位，圆角半边在源网格上截断，直倒角向外取整。 */
+function applyCorners(layer:AllegroPadLayer, slot:NonNullable<ReturnType<typeof readSlot>>,
+                      data:Buffer, at:number, units:AllegroUnits): void {
+  const kind = slot.figType & 65535;
+  if (kind !== 27 && kind !== 28) return;
+  const half = (size:number) => units.rawToMm(kind === 27 ? Math.floor(size/2) : Math.ceil(size/2));
+  cornerSlot(layer,slot.figType>>>16,units.rawToMm(i32(data,at+16)),kind,half(slot.w),half(slot.h));
 }
 
 export function copperBaseForMagic(magic: number): number {
@@ -265,13 +276,7 @@ export function readPadGeom17(
       layer.figType = kFigOblong2;
     }
     const layerOff = copperBase + layerIndex * kCuStride;
-    const kind=slot.figType & 65535;
-    if (kind===27 || kind===28) {
-      // 圆角直边在源整数网格上先取半宽，奇数尺寸的半个 DBU 不随单位转换放大。
-      // 名义尺寸仍完整保存。直倒角的半边按源网格向外取整。
-      const half=(size:number)=>units.rawToMm(kind===27 ? Math.floor(size/2) : Math.ceil(size/2));
-      cornerSlot(layer,slot.figType>>>16,units.rawToMm(i32(data,padOff+layerOff+16)),kind,half(slot.w),half(slot.h));
-    }
+    applyCorners(layer,slot,data,padOff+layerOff,units);
     normalizeDonutLayer(data, padOff + layerOff, units, layer);
     // 17.2 每层四槽依次为 AntiPad、Thermal、Regular、保留槽。
     // AntiPad 与 Thermal 位于本层 Regular 之前，+0x48 已是下一层的 AntiPad。
@@ -332,7 +337,8 @@ export function readPadGeom17(
   const techBase = (magic & kMagicMask) >= kPadLayout15 ? kTechBaseNew : kTechBaseOld;
   for (let role = 0; role < 4; role++) {
     // Tech openings may be as small as ~0.025 mm; copper still uses 0.05 mm.
-    const slot = readSlot(data, padOff, techBase + (14 + role) * kTechStride, units, 0.001);
+    const offset = techBase + (14 + role) * kTechStride;
+    const slot = readSlot(data, padOff, offset, units, 0.001);
     if (!slot) continue;
     const techLayer: AllegroPadLayer = {
       layerIndex: -role - 1,
@@ -344,7 +350,8 @@ export function readPadGeom17(
       offsetYMm: units.rawToMm(slot.offsetY),
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     };
-    normalizeDonutLayer(data, padOff + techBase + (14 + role) * kTechStride, units, techLayer);
+    applyCorners(techLayer,slot,data,padOff+offset,units);
+    normalizeDonutLayer(data, padOff + offset, units, techLayer);
     layers.push(techLayer);
   }
   const hasCopper = layers.some((layer) => layer.layerIndex >= 0);
@@ -367,6 +374,36 @@ export function indexPadstackOffsets(data: Buffer): Map<number, number> {
     if (key !== 0 && key <= 0xffffffff && !map.has(key)) map.set(key, i);
   }
   return map;
+}
+
+/** 17.2 底面背钻由实例栈的起止层和本板 NCBACKDRILL 成员共同确认。
+ * 第九号技术槽给出背钻开窗。仅接受同心的圆槽，普通栈或其他层跨沿用原槽。
+ */
+export function bottomDrillMask172(data:Buffer, board:AllegroBoard, ref:number, pad:number, owner:number):number {
+  if (board.magic!==0x140400 || ref<0 || ref+28>data.length || pad<0 || !owner ||
+      u32(data,ref)!==0x2f || u32(data,ref+12)!==owner || u32(data,ref+16)!==board.copperCount ||
+      u32(data,ref+20)!==0 || u32(data,pad)!==0x1c || u32(data,pad+4)!==u32(data,ref+8)) return 0;
+  const span = u32(data,ref+24)/256;
+  if (!Number.isInteger(span) || span<1 || span>=board.copperCount ||
+      !board.manufacturingSubNames?.includes(`NCBACKDRILL-${board.copperCount}-${board.copperCount+1-span}`)) return 0;
+  const at=pad+kTechBaseOld+9*kTechStride;
+  if (at+kTechStride>data.length || u32(data,at)!==2 || i32(data,at+8)<=0 ||
+      i32(data,at+8)!==i32(data,at+12) || data.subarray(at+16,at+kTechStride).some(Boolean)) return 0;
+  return board.units.rawToMm(i32(data,at+8));
+}
+
+/** 只改实例副本。背钻引脚保留另一面的普通开窗，过孔的开窗仍受制片成员限制。 */
+export function drillMaskLayers172(layers:AllegroPadLayer[], diameter:number, pinBottom?:boolean):AllegroPadLayer[] {
+  if (!(diameter>0) || layers.some(g=>g.layerIndex===-1)) return layers;
+  const stock=layers.filter(g=>g.layerIndex===-2);
+  if (stock.length!==1 || stock[0]!.figType!==2 || stock[0]!.offsetXMm || stock[0]!.offsetYMm) return layers;
+  const source=stock[0]!;
+  const mask={...source,layerIndex:pinBottom ? -1 : -2,sizeXMm:diameter,sizeYMm:diameter};
+  // 孔栈保留局部坐标，底面通孔引脚稍后仍由放置变换进行一次换面。
+  const out=layers.filter(g=>g.layerIndex!==-2);
+  if (pinBottom!==undefined) out.push({...source,layerIndex:pinBottom ? -2 : -1});
+  out.push(mask);
+  return out;
 }
 
 /** 0x2f 把实例键回指到过孔，并把 +8 指向真正的 0x1c 焊盘栈。 */

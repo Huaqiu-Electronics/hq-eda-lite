@@ -11,6 +11,7 @@ import { applyAllegroColorsToEdit, buildAllegroLayerColors } from "./colors.js";
 import { buildNetMaps } from "./write/context.js";
 import { isAllegroBrdFile, loadAllegroBoard } from "./scan.js";
 import { loadPair172 } from "./pair172.js";
+import { writeModels } from "./write/models.js";
 import { pushAllegroToBoard } from "./write/push.js";
 
 export type ConvertAllegroOpts = {
@@ -46,6 +47,8 @@ export function convertAllegroBrdToHqpcbx(options: ConvertAllegroOpts): ImportSt
     board.notes.push("allegro colors: palette missing; kept skeleton defaults");
   }
   const stats = pushAllegroToBoard(board, edit);
+  // 与源板的封装名称匹配，绝不改写 2D 所用的封装名。
+  writeModels(edit, brdBytes);
   // 超大板（AR0477 52MB brd → 740MB 文本）超出 V8 单字符串上限，逐块写入。
   const sections = edit.toSections();
 

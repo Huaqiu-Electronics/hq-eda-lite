@@ -4,6 +4,7 @@
  * com_def_id / pick_id 必须是字符串（雪花 ID）。
  */
 import * as THREE from 'three'
+import { assemblyMesh } from './stepAssembly.js'
 
 let occtPromise = null
 
@@ -194,6 +195,23 @@ export function buildStepGroup(result) {
   return group
 }
 
+/** 部分开壳样条按整体包围盒离散时会丢失小面。只对空索引网格尝试毫米级绝对精度。 */
+export function readOcctMesh(occt, bytes) {
+  const result = occt.ReadStepFile(bytes, null)
+  const meshes = result?.meshes || []
+  if (!meshes.some(m => m.index?.array?.length === 0)) return result
+  const count = list => list.filter(m => (m.index?.array?.length ?? m.attributes?.position?.array?.length ?? 0) > 0).length
+  try {
+    const finer = occt.ReadStepFile(bytes, {
+      linearDeflectionType: 'absolute_value', linearDeflection: 0.01, angularDeflection: 0.25,
+    })
+    if (finer?.success && count(finer.meshes || []) > count(meshes)) return finer
+  } catch {
+    // 若细分失败，仍使用原有的可用面。
+  }
+  return result
+}
+
 /** HQPCB x_mm 偶发未换算 DBU；|v|≥1e4 时按 nm→mm（与后端 toMM 对齐）。 */
 export function sceneMm(v) {
   const n = Number(v) || 0
@@ -247,7 +265,7 @@ function seatDeltaZ(zs, minZ) {
 
 /**
  * 本地定向：对齐 V5 orientModel / orientSeat。
- * 顺序：欧拉 → 单位归一 → dx/dy → z_shift → 条件落座（勿对绝对 minZ 强制贴地）。
+ * 顺序：模型局部缩放 → 欧拉 → 单位归一 → dx/dy → z_shift → 条件落座（勿对绝对 minZ 强制贴地）。
  */
 export function orientLocal(obj, step) {
   const rx = step.rx || 0
@@ -255,13 +273,18 @@ export function orientLocal(obj, step) {
   const rz = step.rz || 0
   const hasModelRot = Math.abs(rx) + Math.abs(ry) + Math.abs(rz) > 1e-6
 
-  obj.rotation.set((rx * Math.PI) / 180, (ry * Math.PI) / 180, (rz * Math.PI) / 180, 'XYZ')
+  obj.rotation.set((rx * Math.PI) / 180, (ry * Math.PI) / 180, (rz * Math.PI) / 180, 'ZYX')
   obj.updateMatrixWorld(true)
 
   let ext = sampleLocalExtents(obj)
   // V5：边长 <0.05 视为米→毫米；过大按 µm/inch 收缩
   if (ext.maxDim < 0.05) obj.scale.multiplyScalar(1000)
   else if (ext.maxDim > 800) obj.scale.multiplyScalar(ext.maxDim > 8000 ? 0.001 : 0.0254)
+  // Three 按 T·R·S 组合，缩放在模型局部轴上生效，偏移与共用网格不变。
+  const scale = step.model_scale
+  if (Array.isArray(scale) && scale.length === 3 && scale.every(v => Number.isFinite(v) && v > 0)) {
+    obj.scale.multiply(new THREE.Vector3(...scale))
+  }
   obj.updateMatrixWorld(true)
 
   obj.position.x += sceneMm(step.dx)
@@ -271,7 +294,7 @@ export function orientLocal(obj, step) {
 
   // 有 MODEL.3D 欧拉时 V5 信任 STEP 贴装面 z=0（centerFloor seatZ=false）；
   // 无旋转元数据时才按分位落座，避免插针负Z把壳体抬上天。
-  if (!hasModelRot) {
+  if (!hasModelRot && !step.has_standoff) {
     ext = sampleLocalExtents(obj)
     obj.position.z += seatDeltaZ(ext.zs, ext.minZ)
     obj.updateMatrixWorld(true)
@@ -603,12 +626,12 @@ export function placeOnBoard(local, step, boardThick, padsAbs) {
   const onBot = !!step.mirrored || !!step.on_bot
   const thick = boardThick || 1.6
   if (onBot) {
-    local.scale.y *= -1
-    local.scale.z *= -1
+    // 在欧拉角和局部偏移外层翻面，使偏移、法线和顶点一起变换。
+    root.scale.set(1, -1, -1)
   }
   // XY/旋转以数据库实例为准（x/y/angle_deg），不做焊盘质心平移
   let yaw = Number(step.angle) || 0
-  if (padsAbs?.length) {
+  if (!step.has_standoff && padsAbs?.length) {
     const align = bestYawAlign(local, step, padsAbs)
     yaw = align.yaw
     if (align.flipY) local.scale.y *= -1
@@ -620,7 +643,7 @@ export function placeOnBoard(local, step, boardThick, padsAbs) {
   root.updateMatrixWorld(true)
 
   // 底面始终贴板底；顶面通孔（真穿板）不强制贴顶，避免壳体被拽到板面
-  if (onBot || !isThruHoleMount(step)) {
+  if (!step.has_standoff && (onBot || !isThruHoleMount(step))) {
     const zs = sampleZsRelativeToRoot(root)
     const seat = seatLocalZ(zs, onBot)
     if (Number.isFinite(seat)) root.position.z = zBase - seat
@@ -719,7 +742,7 @@ export async function loadStepInstances(opts) {
     onError,
     padsByPick,
     firstWaveDefs = 12,
-    maxDefs = 48,
+    maxDefs = Infinity,
     concurrencyDownload = 4,
     signal,
   } = opts
@@ -834,12 +857,9 @@ export async function loadStepInstances(opts) {
   }
 
   report('首波下载')
-  // occt WASM 与首波下载并行启动，减少冷启动等待
-  const occtP = loadOcct()
   await downloadMany(wave1)
   if (signal?.aborted) return { placed: 0, failDefs, totalDefs }
 
-  const occt = await occtP
   report('首波解析')
 
   async function tessAndPlace(d) {
@@ -867,7 +887,8 @@ export async function loadStepInstances(opts) {
       // 让出主线程一帧，避免连续 ReadStepFile 卡死旋转/点击
       await new Promise((r) => setTimeout(r, 0))
       if (signal?.aborted) return
-      const result = occt.ReadStepFile(buf, null)
+      // XML 壳体已经离散，单独显示时无需依赖 OCCT 或 WASM。
+      const result = assemblyMesh(buf) ?? readOcctMesh(await loadOcct(), buf)
       if (!result || result.success === false) throw new Error('parse fail')
       await placeFromResult(d, result)
     } catch (e) {
@@ -885,18 +906,17 @@ export async function loadStepInstances(opts) {
     await tessAndPlace(d)
   }
 
-  // 第二波：下载与三角化流水线（边下边解）
-  if (wave2.length && !signal?.aborted) {
-    report('续载下载')
-    const dl2 = downloadMany(wave2)
-    // 等首个第二波 blob 有机会到位后再开始串行 tess
-    await Promise.race([dl2, new Promise((r) => setTimeout(r, 80))])
-    for (const d of wave2) {
+  // 后续模型分批下载和释放，避免固定上限遗漏器件或并发重复请求。
+  blobs.clear()
+  const batch = Math.max(1, concurrencyDownload * 2)
+  for (let i = 0; i < wave2.length && !signal?.aborted; i += batch) {
+    const chunk = wave2.slice(i, i + batch)
+    await downloadMany(chunk)
+    for (const d of chunk) {
       if (signal?.aborted) break
-      if (!blobs.has(d.id)) await downloadOne(d)
       await tessAndPlace(d)
+      blobs.delete(d.id)
     }
-    await dl2
   }
 
   onProgress?.(

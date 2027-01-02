@@ -5529,11 +5529,6 @@ void main() {
     const conductorIds = (sc2d.layers || []).filter((l) => String(l.group || "").toLowerCase() === "conductor").map((l) => l.id);
     const topLayerId = conductorIds.length ? Math.min(...conductorIds) : -1;
     const botLayerId = conductorIds.length ? Math.max(...conductorIds) : -1;
-    const stepDefIdsEarly = opts.stepDefIds instanceof Set ? opts.stepDefIds : new Set([
-      ...Object.keys(globalThis.__PCBVIEW__?.stepByDefGzip || {}),
-      ...Object.keys(globalThis.__PCBVIEW__?.stepByDef || {})
-    ].map(String));
-    const preferStepBodies = stepDefIdsEarly.size > 0;
     const bodyH = Math.max(0.6, Math.min(2.4, thick * 0.55));
     const padsByRoot = /* @__PURE__ */ new Map();
     for (const p of sc2d.pads || []) {
@@ -5543,30 +5538,43 @@ void main() {
       padsByRoot.get(key).push(p);
     }
     let bodyN = 0;
-    const maxBody = preferStepBodies ? 0 : opts.maxBodies ?? 800;
+    const maxBody = opts.maxBodies ?? Infinity;
     for (const c of sc2d.components || []) {
       if (bodyN >= maxBody) break;
-      if (c.placed === false) continue;
+      if (c.placed === false || c.refdes === "*AD_PADS*" || c.package === "AD_FREE_PADS") continue;
+      if (/^fid/i.test(c.refdes || "") && /^fid/i.test(c.package || "")) continue;
       const key = c.id != null ? String(c.id) : c.refdes ? String(c.refdes) : "";
       const pads = key && padsByRoot.get(key) || [];
+      if (c.pin_bounds === null && !pads.length && !c.body_contours?.length && !c.com_def_id && !c.has_step) continue;
+      const pins = !pads.length && Array.isArray(c.pin_bounds) && c.pin_bounds.length === 4 ? c.pin_bounds : null;
+      const angle = pins ? 0 : (Number(c.angle) || 0) * Math.PI / 180;
+      const ca = Math.cos(angle), sa = Math.sin(angle);
+      const ox = Number(c.x) || 0, oy = Number(c.y) || 0;
       let minBx = Infinity;
       let minBy = Infinity;
       let maxBx = -Infinity;
       let maxBy = -Infinity;
       for (const p2 of pads) {
-        const hw = Math.max(0.15, (Number(p2.w) || 0.4) * 0.5);
-        const hh = Math.max(0.15, (Number(p2.h) || 0.4) * 0.5);
-        minBx = Math.min(minBx, p2.x - hw);
-        minBy = Math.min(minBy, p2.y - hh);
-        maxBx = Math.max(maxBx, p2.x + hw);
-        maxBy = Math.max(maxBy, p2.y + hh);
+        const x = (p2.x - ox) * ca + (p2.y - oy) * sa;
+        const y = (p2.y - oy) * ca - (p2.x - ox) * sa;
+        const r = (Number(p2.rot) || 0) * Math.PI / 180 - angle;
+        const w = Number(p2.w) || 0.4, h = Number(p2.h) || 0.4;
+        const hw = Math.max(0.1, (w * Math.abs(Math.cos(r)) + h * Math.abs(Math.sin(r))) / 2);
+        const hh = Math.max(0.1, (h * Math.abs(Math.cos(r)) + w * Math.abs(Math.sin(r))) / 2);
+        minBx = Math.min(minBx, x - hw);
+        minBy = Math.min(minBy, y - hh);
+        maxBx = Math.max(maxBx, x + hw);
+        maxBy = Math.max(maxBy, y + hh);
+      }
+      if (pins && pins.every(Number.isFinite)) {
+        minBx = pins[0] - ox - 0.25;
+        minBy = pins[1] - oy - 0.25;
+        maxBx = pins[2] - ox + 0.25;
+        maxBy = pins[3] - oy + 0.25;
       }
       if (!(maxBx > minBx && maxBy > minBy)) {
-        const s = 0.8;
-        minBx = (c.x || 0) - s;
-        minBy = (c.y || 0) - s;
-        maxBx = (c.x || 0) + s;
-        maxBy = (c.y || 0) + s;
+        minBx = minBy = -0.8;
+        maxBx = maxBy = 0.8;
       }
       const pad = 0.05;
       minBx += pad;
@@ -5582,9 +5590,13 @@ void main() {
         [maxBx, minBy],
         [maxBx, maxBy],
         [minBx, maxBy]
-      ];
+      ].map(([x, y]) => [ox + x * ca - y * sa, oy + y * ca + x * sa]);
       const verts = [];
-      if (!appendConvexPrism(rect, z0, z1, verts)) continue;
+      for (const body of c.body_contours || []) {
+        const start = onBot ? -0.03 - body.height : thick + 0.03;
+        appendPrism(body.ring, [], start, start + body.height, verts);
+      }
+      if (!verts.length && !appendConvexPrism(rect, z0, z1, verts)) continue;
       const p = packPart(
         `body_${c.refdes || c.id || bodyN}`,
         "body",
@@ -5608,26 +5620,40 @@ void main() {
     const steps = [];
     let stepOk = 0;
     for (const c of sc2d.components || []) {
-      if (c.placed === false) continue;
-      const defId = c.com_def_id != null && c.com_def_id !== "" ? String(c.com_def_id) : "";
-      if (!defId || defId === "0") continue;
-      const onBot = !!c.mirrored || conductorIds.length >= 2 && c.layer_id === botLayerId && c.layer_id !== topLayerId;
-      const has = !!c.has_step || stepDefIds.has(defId) || liveStep && !!defId;
-      if (has) stepOk++;
-      steps.push({
-        pick_id: String(c.id),
-        com_def_id: defId,
-        refdes: c.refdes || "",
-        package: c.package || "",
-        x: c.x,
-        y: c.y,
-        angle: c.angle || 0,
-        mirrored: onBot,
-        on_bot: onBot,
-        layer_id: c.layer_id || 0,
-        has_step: has,
-        step_bytes: has ? 1 : 0
-      });
+      if (c.placed === false || c.refdes === "*AD_PADS*" || c.package === "AD_FREE_PADS") continue;
+      const poses = Array.isArray(c.model_parts) ? [c, ...c.model_parts] : [c];
+      for (const pose of poses) {
+        const defId = pose.com_def_id != null && pose.com_def_id !== "" ? String(pose.com_def_id) : "";
+        if (!defId || defId === "0") continue;
+        const onBot = !!c.mirrored || conductorIds.length >= 2 && c.layer_id === botLayerId && c.layer_id !== topLayerId;
+        const has = !!pose.has_step || stepDefIds.has(defId) || liveStep && pose.has_step == null;
+        if (has) stepOk++;
+        steps.push({
+          pick_id: String(c.id),
+          com_def_id: defId,
+          refdes: c.refdes || "",
+          package: c.package || "",
+          x: c.x,
+          y: c.y,
+          angle: c.angle || 0,
+          mirrored: onBot,
+          on_bot: onBot,
+          layer_id: c.layer_id || 0,
+          has_step: has,
+          step_bytes: has ? 1 : 0,
+          rx: pose.rx,
+          ry: pose.ry,
+          rz: pose.rz,
+          dx: pose.dx,
+          dy: pose.dy,
+          // AD 反向投影从另一板面计算 DZ，封装拾取与翻面保持不变。
+          dz: pose.dz,
+          z_shift: pose.model_opposite ? pose.z_shift - 2 * pose.dz - thick : pose.z_shift,
+          standoff: pose.standoff,
+          has_standoff: pose.has_standoff,
+          model_scale: pose.model_scale
+        });
+      }
     }
     if (boardBounds) ({ minX, minY, maxX, maxY } = boardBounds);
     const have = Number.isFinite(minX);
@@ -34102,6 +34128,93 @@ void main() {
     }
   }
 
+  // webview/stepAssembly.js
+  function placements(text) {
+    const header = text.slice(0, text.indexOf("<shell"));
+    const products = /* @__PURE__ */ new Map(), shapes = /* @__PURE__ */ new Map(), instances = /* @__PURE__ */ new Map();
+    let root, shape;
+    for (const [, tag, fields] of header.matchAll(/<(step-assembly|product|shape|child)\b([^>]*)>/g)) {
+      const a = Object.fromEntries([...fields.matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+      if (tag === "step-assembly") root = a.root;
+      if (tag === "product") products.set(a.id, a.shape);
+      if (tag === "shape") {
+        shape = { shells: a.shell?.trim().split(/\s+/) ?? [], children: [], inch: /^in\b/i.test(a.unit) };
+        shapes.set(a.id, shape);
+      }
+      if (tag === "child" && shape) {
+        const m = new Matrix4();
+        if (a.xform) {
+          const values = a.xform.trim().split(/\s+/).map(Number);
+          if (values.length !== 16 || !values.every(Number.isFinite)) throw Error("Invalid assembly transform");
+          m.fromArray(values);
+        }
+        shape.children.push([a.ref, m]);
+      }
+    }
+    const first = shapes.get(products.get(root) ?? root);
+    if (!first) return null;
+    let budget = 1e5;
+    const path = /* @__PURE__ */ new Set();
+    function visit(node, matrix) {
+      if (!node || path.has(node) || path.size >= 128 || --budget < 0) throw Error("Invalid assembly tree");
+      path.add(node);
+      for (const id of node.shells) {
+        if (!instances.has(id)) instances.set(id, []);
+        instances.get(id).push(matrix);
+      }
+      for (const [ref, m] of node.children) visit(shapes.get(ref), matrix.clone().multiply(m));
+      path.delete(node);
+    }
+    const unit = first.inch ? 25.4 : 1;
+    visit(first, new Matrix4().makeScale(unit, unit, unit));
+    return instances;
+  }
+  function assemblyMesh(bytes) {
+    const decoder = new TextDecoder();
+    if (!decoder.decode(bytes.subarray(0, 8192)).includes("<step-assembly")) return null;
+    const text = decoder.decode(bytes);
+    const instances = placements(text);
+    const meshes = [];
+    for (const [, attrs, shell] of text.matchAll(/<shell\b([^>]*)>([\s\S]*?)<\/shell>/gi)) {
+      const pos = [], idx = [];
+      for (const [, point] of shell.matchAll(/<v\s+p="([^"]+)"/gi)) {
+        const xyz = point.trim().split(/\s+/).map(Number);
+        if (xyz.length !== 3 || !xyz.every(Number.isFinite)) throw Error("Invalid assembly vertex");
+        pos.push(...xyz);
+      }
+      const rgb = (fields) => fields.match(/\bcolor="([0-9a-f]{6})"/i)?.[1];
+      const decode = (hex2) => hex2?.match(/../g).map((v2) => parseInt(v2, 16) / 255);
+      const base = rgb(attrs);
+      let active = base;
+      const ranges = [];
+      for (const [, face, facets] of shell.matchAll(/<f\s+v="([^"]+)"|(<\/?facets\b[^>]*>)/gi)) {
+        if (facets) {
+          active = rgb(facets) ?? base;
+          continue;
+        }
+        const ids = face.trim().split(/\s+/).map(Number);
+        if (ids.length < 3 || !ids.every((i) => Number.isInteger(i) && i >= 0 && i < pos.length / 3)) continue;
+        const first = idx.length / 3;
+        for (let i = 2; i < ids.length; ++i) idx.push(ids[0], ids[i - 1], ids[i]);
+        const last = idx.length / 3 - 1;
+        const prev = ranges[ranges.length - 1];
+        if (prev && prev.hex === active) prev.last = last;
+        else ranges.push({ first, last, hex: active });
+      }
+      if (!idx.length) continue;
+      const color = decode(ranges.length === 1 ? ranges[0].hex : base);
+      const brep_faces = ranges.length <= 1 ? void 0 : ranges.map(({ first, last, hex: hex2 }) => ({ first, last, color: decode(hex2) }));
+      const id = attrs.match(/\bid="([^"]+)"/)?.[1];
+      const v = new Vector3();
+      for (const matrix of instances?.get(id) ?? (instances ? [] : [new Matrix4()])) {
+        const array = new Array(pos.length);
+        for (let i = 0; i < pos.length; i += 3) v.fromArray(pos, i).applyMatrix4(matrix).toArray(array, i);
+        meshes.push({ color, brep_faces, attributes: { position: { array } }, index: { array: idx } });
+      }
+    }
+    return { success: meshes.length > 0, meshes };
+  }
+
   // webview/board3dStep.js
   var import_meta2 = {};
   var occtPromise = null;
@@ -34257,6 +34370,22 @@ void main() {
     }
     return group;
   }
+  function readOcctMesh(occt, bytes) {
+    const result = occt.ReadStepFile(bytes, null);
+    const meshes = result?.meshes || [];
+    if (!meshes.some((m) => m.index?.array?.length === 0)) return result;
+    const count = (list) => list.filter((m) => (m.index?.array?.length ?? m.attributes?.position?.array?.length ?? 0) > 0).length;
+    try {
+      const finer = occt.ReadStepFile(bytes, {
+        linearDeflectionType: "absolute_value",
+        linearDeflection: 0.01,
+        angularDeflection: 0.25
+      });
+      if (finer?.success && count(finer.meshes || []) > count(meshes)) return finer;
+    } catch {
+    }
+    return result;
+  }
   function sceneMm(v) {
     const n = Number(v) || 0;
     return Math.abs(n) >= 1e4 ? n / 1e6 : n;
@@ -34303,17 +34432,21 @@ void main() {
     const ry = step.ry || 0;
     const rz = step.rz || 0;
     const hasModelRot = Math.abs(rx) + Math.abs(ry) + Math.abs(rz) > 1e-6;
-    obj.rotation.set(rx * Math.PI / 180, ry * Math.PI / 180, rz * Math.PI / 180, "XYZ");
+    obj.rotation.set(rx * Math.PI / 180, ry * Math.PI / 180, rz * Math.PI / 180, "ZYX");
     obj.updateMatrixWorld(true);
     let ext = sampleLocalExtents(obj);
     if (ext.maxDim < 0.05) obj.scale.multiplyScalar(1e3);
     else if (ext.maxDim > 800) obj.scale.multiplyScalar(ext.maxDim > 8e3 ? 1e-3 : 0.0254);
+    const scale = step.model_scale;
+    if (Array.isArray(scale) && scale.length === 3 && scale.every((v) => Number.isFinite(v) && v > 0)) {
+      obj.scale.multiply(new Vector3(...scale));
+    }
     obj.updateMatrixWorld(true);
     obj.position.x += sceneMm(step.dx);
     obj.position.y += sceneMm(step.dy);
     obj.position.z += sceneMm(step.z_shift);
     obj.updateMatrixWorld(true);
-    if (!hasModelRot) {
+    if (!hasModelRot && !step.has_standoff) {
       ext = sampleLocalExtents(obj);
       obj.position.z += seatDeltaZ(ext.zs, ext.minZ);
       obj.updateMatrixWorld(true);
@@ -34568,11 +34701,10 @@ void main() {
     const onBot = !!step.mirrored || !!step.on_bot;
     const thick = boardThick || 1.6;
     if (onBot) {
-      local.scale.y *= -1;
-      local.scale.z *= -1;
+      root.scale.set(1, -1, -1);
     }
     let yaw = Number(step.angle) || 0;
-    if (padsAbs?.length) {
+    if (!step.has_standoff && padsAbs?.length) {
       const align = bestYawAlign(local, step, padsAbs);
       yaw = align.yaw;
       if (align.flipY) local.scale.y *= -1;
@@ -34581,7 +34713,7 @@ void main() {
     root.position.set(sceneMm(step.x), sceneMm(step.y), zBase);
     root.rotation.z = yaw * Math.PI / 180;
     root.updateMatrixWorld(true);
-    if (onBot || !isThruHoleMount(step)) {
+    if (!step.has_standoff && (onBot || !isThruHoleMount(step))) {
       const zs = sampleZsRelativeToRoot(root);
       const seat = seatLocalZ(zs, onBot);
       if (Number.isFinite(seat)) root.position.z = zBase - seat;
@@ -34665,7 +34797,7 @@ void main() {
       onError,
       padsByPick,
       firstWaveDefs = 12,
-      maxDefs = 48,
+      maxDefs = Infinity,
       concurrencyDownload = 4,
       signal
     } = opts;
@@ -34759,10 +34891,8 @@ void main() {
       await Promise.all(Array.from({ length: n }, () => worker()));
     }
     report("\u9996\u6CE2\u4E0B\u8F7D");
-    const occtP = loadOcct();
     await downloadMany(wave1);
     if (signal?.aborted) return { placed: 0, failDefs, totalDefs };
-    const occt = await occtP;
     report("\u9996\u6CE2\u89E3\u6790");
     async function tessAndPlace(d) {
       const baked = await meshResultFromCfg(d.id);
@@ -34788,7 +34918,7 @@ void main() {
       try {
         await new Promise((r) => setTimeout(r, 0));
         if (signal?.aborted) return;
-        const result = occt.ReadStepFile(buf, null);
+        const result = assemblyMesh(buf) ?? readOcctMesh(await loadOcct(), buf);
         if (!result || result.success === false) throw new Error("parse fail");
         await placeFromResult(d, result);
       } catch (e) {
@@ -34804,16 +34934,16 @@ void main() {
       if (signal?.aborted) break;
       await tessAndPlace(d);
     }
-    if (wave2.length && !signal?.aborted) {
-      report("\u7EED\u8F7D\u4E0B\u8F7D");
-      const dl2 = downloadMany(wave2);
-      await Promise.race([dl2, new Promise((r) => setTimeout(r, 80))]);
-      for (const d of wave2) {
+    blobs.clear();
+    const batch = Math.max(1, concurrencyDownload * 2);
+    for (let i = 0; i < wave2.length && !signal?.aborted; i += batch) {
+      const chunk = wave2.slice(i, i + batch);
+      await downloadMany(chunk);
+      for (const d of chunk) {
         if (signal?.aborted) break;
-        if (!blobs.has(d.id)) await downloadOne(d);
         await tessAndPlace(d);
+        blobs.delete(d.id);
       }
-      await dl2;
     }
     onProgress?.(
       placed ? `STEP \u5B8C\u6210 ${placed} \u53EA` + (failDefs ? `\uFF08${failDefs} \u5C01\u88C5\u5931\u8D25\uFF09` : "") : failDefs ? `STEP \u5168\u90E8\u5931\u8D25\uFF08${failDefs}\uFF09` : "\u65E0 STEP"
@@ -34854,6 +34984,7 @@ void main() {
     lights.add(dirSide);
     scene.add(lights);
     let root = null;
+    const bodies = /* @__PURE__ */ new Map();
     const layerVis = /* @__PURE__ */ new Map();
     const kindVis = /* @__PURE__ */ new Map([
       ["board", true],
@@ -34863,8 +34994,8 @@ void main() {
       ["via", true],
       ["silk", true],
       ["drill", true],
-      ["body", false],
-      // 默认隐藏占位体；web 后端也不再输出 body
+      ["body", true],
+      // 未能加载模型的实例保留封装体
       ["step", true]
     ]);
     let selected = /* @__PURE__ */ new Set();
@@ -35025,6 +35156,7 @@ void main() {
       return n;
     }
     function clearRoot() {
+      bodies.clear();
       if (stepAbort) {
         stepAbort.abort();
         stepAbort = null;
@@ -35064,15 +35196,15 @@ void main() {
       g.setAttribute("normal", new BufferAttribute(nor, 3));
       return g;
     }
-    function applyVisibility() {
-      if (!root) return;
-      root.traverse((obj) => {
+    function applyVisibility(target = root) {
+      if (!target) return;
+      target.traverse((obj) => {
         if (!obj.userData?.part) return;
         if (!obj.isMesh && obj.type !== "Group") return;
         if (obj.type === "Group" && !obj.userData.part) return;
         const p = obj.userData.part;
         const kv = kindVis.get(p.kind);
-        const ignoreLayer = p.kind === "step" || p.kind === "board" || p.kind === "drill" || p.kind === "silk";
+        const ignoreLayer = p.kind === "body" || p.kind === "step" || p.kind === "board" || p.kind === "drill" || p.kind === "silk";
         const lv = !ignoreLayer && p.layer_id != null && layerVis.has(p.layer_id) ? layerVis.get(p.layer_id) : true;
         const on = kv !== false && lv !== false;
         if (obj.isMesh) {
@@ -35104,16 +35236,7 @@ void main() {
       root = new Group();
       root.name = "board3d";
       let meshN = 0;
-      const nStepBlob = (sceneJson.steps || []).filter((s) => s.has_step).length;
-      const hasBakedMesh = Object.keys(globalThis.__PCBVIEW__?.meshByDefGzip || {}).length > 0;
-      const showBodyPlaceholders = stepOpts.loadSteps === false || nStepBlob === 0 || !stepOpts.urlOf && !hasBakedMesh;
-      if (showBodyPlaceholders) {
-        kindVis.set("body", true);
-      } else {
-        kindVis.set("body", false);
-      }
       for (const part of sceneJson.parts) {
-        if (part.kind === "body" && !showBodyPlaceholders) continue;
         const verts = vertsOf(part);
         if (!verts || verts.length < 18) continue;
         const geom = geomFromVerts(verts);
@@ -35142,6 +35265,7 @@ void main() {
         const mesh = new Mesh(geom, mat);
         mesh.userData.part = part;
         mesh.renderOrder = isBoard ? 0 : isCu ? 2 : 1;
+        if (isBody && part.pick_id) bodies.set(String(part.pick_id), mesh);
         root.add(mesh);
         meshN++;
       }
@@ -35180,12 +35304,19 @@ void main() {
           onProgress,
           signal,
           firstWaveDefs: stepOpts.firstWaveDefs ?? 12,
-          maxDefs: stepOpts.maxDefs ?? 48,
+          maxDefs: stepOpts.maxDefs,
           concurrencyDownload: stepOpts.concurrencyDownload ?? 4,
           onInstance: (obj) => {
             if (signal.aborted || !root) return;
+            const key = String(obj.userData.part.pick_id);
+            const body = bodies.get(key);
+            if (body) {
+              root.remove(body);
+              disposeObject(body);
+              bodies.delete(key);
+            }
             root.add(obj);
-            applyVisibility();
+            applyVisibility(obj);
           },
           onError: (defId, err) => {
             if (!firstStepError) {
@@ -44646,10 +44777,8 @@ ${scopeBlock(inner)}
       }
     }
     async function stepUrlOf(defId) {
-      const path = boardPathOf();
-      if (path) {
-        return `/api/pcb/step?path=${encodeURIComponent(path)}&def=${encodeURIComponent(String(defId))}`;
-      }
+      const query = drcApiQuery();
+      if (query) return "/api/pcb/step?" + query + "&def=" + encodeURIComponent(String(defId));
       return stepBlobUrlOf(defId);
     }
     let rebuilding3d = null;
@@ -44673,7 +44802,7 @@ ${scopeBlock(inner)}
       setStatus("Building 3D from 2D\u2026");
       const cfgAll = window.__PCBVIEW__ || cfg;
       const hasBaked = Object.keys(cfgAll.meshByDefGzip || {}).length > 0;
-      const livePath = !!boardPathOf();
+      const livePath = !cfgAll.offlineEmbedded && !!drcApiQuery();
       if (!cfgAll.offlineEmbedded && (livePath || !hasBaked)) {
         try {
           await ensureOcctScript();

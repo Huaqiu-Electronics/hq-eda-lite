@@ -253,6 +253,9 @@ function commitMeta(
       dzMm: asciiLenMm(props.get("MODEL.3D.DZ") ?? ""),
       x2dMm: asciiLenMm(props.get("MODEL.2D.X") ?? ""),
       y2dMm: asciiLenMm(props.get("MODEL.2D.Y") ?? ""),
+      // ASCII 与二进制文件使用相同的器件体投影语义。
+      projection: /^[01]$/.test(props.get("BODYPROJECTION")?.trim() ?? "")
+        ? Number(props.get("BODYPROJECTION")) : undefined,
       rot2dDeg: Number.parseFloat(props.get("MODEL.2D.ROTATION") ?? "0"),
     };
     const comp = (props.get("COMPONENT") ?? "").trim();
@@ -353,7 +356,8 @@ function commitRecord(
     // 另存 ASCII 常无 SOURCEDESIGNATOR/DESIGNATOR/NAME（AD024/009/028）；
     // writeComponents 跳过空 refdes → 无 component_pin → Mask/Paste/Cu 千级 file1_only。
     // 与二进制 scan 一致：NAME 回退后再 U{n}，保证器件与焊盘索引可写出。
-    let refdes = (props.get("SOURCEDESIGNATOR") ?? "").trim();
+    const logicalRefdes = (props.get("SOURCEDESIGNATOR") ?? "").trim();
+    let refdes = logicalRefdes;
     if (refdes === "*") refdes = "";
     if (!refdes) refdes = (props.get("DESIGNATOR") ?? "").trim();
     if (refdes === "*") refdes = "";
@@ -362,6 +366,7 @@ function commitRecord(
     const idx = asciiSaveIndex(props, ctx.compsByIndex.length);
     if (!refdes) refdes = `U${idx + 1}`;
     const comp: AltiumComp = {
+      logicalRefdes,
       refdes,
       pattern: (props.get("PATTERN") ?? "").trim(),
       libRef: (props.get("SOURCELIBREFERENCE") ?? "").trim(),
@@ -565,7 +570,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   }
 
   board.comps = compsByIndex;
-  applyPhysicalDesignators(board);
+  applyPhysicalDesignators(board, boardProps.get("DESIGNATORDISPLAYMODE")?.trim() === "1");
   board.rules = [...rulesByKey.values()];
 
   parseAltiumStack(boardProps, board.stack, board.notes);

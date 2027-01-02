@@ -994,10 +994,9 @@ async function main() {
 
   /** 在线：/api/pcb/step；离线：cfg 内嵌 blob URL。 */
   async function stepUrlOf(defId) {
-    const path = boardPathOf()
-    if (path) {
-      return `/api/pcb/step?path=${encodeURIComponent(path)}&def=${encodeURIComponent(String(defId))}`
-    }
+    // 使用与当前 2D 场景相同的会话，支持仅有 session 的未保存工程。
+    const query = drcApiQuery()
+    if (query) return '/api/pcb/step?' + query + '&def=' + encodeURIComponent(String(defId))
     return stepBlobUrlOf(defId)
   }
 
@@ -1022,7 +1021,7 @@ async function main() {
     setStatus('Building 3D from 2D…')
     const cfgAll = window.__PCBVIEW__ || cfg
     const hasBaked = Object.keys(cfgAll.meshByDefGzip || {}).length > 0
-    const livePath = !!boardPathOf()
+    const livePath = !cfgAll.offlineEmbedded && !!drcApiQuery()
     // 在线 WebView：预拉 occt；有 path 即走真 STEP API。
     // 单文件预览只使用随 HTML 内嵌的资源，不从离线脚本 URL 加载 OCCT。
     if (!cfgAll.offlineEmbedded && (livePath || !hasBaked)) {

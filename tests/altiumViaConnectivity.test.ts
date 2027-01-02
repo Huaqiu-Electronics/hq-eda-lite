@@ -35,6 +35,8 @@ test("Vias6 separates the open face override from the length-prefixed hole-edge 
     parseVias(raw, [], dst.vias, [], 2);
     return dst.vias[0]!;
   };
+  assert.equal(read(209, 0, 0x08).locked, true);
+  assert.equal(read(209, 0, 0x0c).locked, false);
   // 老记录保留 CSEV=Rule。仅单面盖油时另一面由 CSE 指定。
   for (const flags of [0x20, 0x40]) {
     const via = read(209, 0, flags);
@@ -365,14 +367,33 @@ test("via PADMODE uses logical slots before writing the physical stack", () => {
   assert.deepEqual(diameters("1", "18mil", [1,39,5,32]), [32,30,18,34]);
 });
 
-test("REMOVEDPADS controls signal copper independently of drill, plane and mask", () => {
+test("outer via mask follows the physical land, with independent bottom and hole offsets", () => {
+  for (const hole of [false, true]) {
+    const src = emptyAltiumBoard();
+    const props = new Map(Object.entries({
+      X: "30mil", Y: "40mil", STARTLAYER: "TOP", ENDLAYER: "BOTTOM",
+      DIAMETER: "40mil", PADMODE: "1", TOPLAYERSIZE: "31mil", BOTTOMLAYERSIZE: "33mil",
+      HOLESIZE: "12mil", CSEV: "2", CSE: "1mil", CUSE: "TRUE", CSB: "2mil",
+      SOLDERMASKEXPANSIONFROMHOLEEDGE: String(hole),
+    }));
+    commitAsciiVia(props, [], src.vias);
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    // 孔边模式取钻孔直径。铜边模式用两面独立槽径，均保留底面 CSB。
+    const mask = saved.rows("pad_geometry").filter(r => r.pad_use_type === "2");
+    assert.deepEqual(mask.map(r => Number(r.diameter_mm) / 25400), hole ? [14, 16] : [33, 37]);
+  }
+});
+
+test("REMOVEDPADS removes the land but keeps the drill, plane and explicit mask expansion", () => {
   const src = emptyAltiumBoard();
   src.copperCount = 5;
   src.stack.copper = [1, 5, 39, 2, 32].map(altiumIndex =>
     ({ altiumIndex, isPlane: altiumIndex === 39 } as AltiumStackCu));
   const props = new Map(Object.entries({
     X: "10mil", Y: "20mil", STARTLAYER: "TOP", ENDLAYER: "BOTTOM",
-    DIAMETER: "30mil", HOLESIZE: "10mil",
+    DIAMETER: "30mil", HOLESIZE: "10mil", CSEV: "2", CSE: "1mil",
     REMOVEDPADS: "SerializeLayerHash.Version=2,ClassName=CustomLayerHash,16777217=1,16777221=1,16842751=1,16842753=1,",
   }));
   commitAsciiVia(props, [], src.vias);
@@ -382,7 +403,8 @@ test("REMOVEDPADS controls signal copper independently of drill, plane and mask"
   const g = saved.rows("pad_geometry");
   // 删除 Top、Mid4 和 Bottom。负片层和重新排序的 Mid1 仍在。
   assert.deepEqual(g.filter(x => x.pad_use_type === "1").map(x => Number(x.layer_id)), [2, 3]);
-  assert.equal(g.filter(x => x.pad_use_type === "2").length, 2);
+  // 两面没有铜环，仍各保留两倍单边外扩的开窗，不能套用未去盘的公称直径。
+  assert.deepEqual(g.filter(x => x.pad_use_type === "2").map(x => Number(x.diameter_mm)), [50800, 50800]);
   assert.equal(saved.rows("drill_geometry").length, 1);
   assert.equal(saved.rows("padstack_def").some(x => x.padstack_name.includes("_um")), false);
 });
@@ -446,5 +468,34 @@ test("a land on a negative physical layer supplies its own local aperture withou
   for (const row of windows) {
     assert.equal(row.shape_class, "rect");
     assert.deepEqual([Number(row.width_mm), Number(row.height_mm)], [3048000,2032000]);
+  }
+});
+
+test("via masks require a complete positive predicate and honor All priority", () => {
+  const src = board();
+  const add = (scope1: string, gapMm: number) => src.rules.push({
+    kind:"SOLDERMASKEXPANSION", name:"mask", style:"", scope1, scope2:"All", priority:src.rules.length + 1,
+    enabled:true, scopeAll:scope1 === "All", gapMm, widthMm:0, minWidthMm:0, maxWidthMm:0, drillMm:0,
+  });
+  add("not IsVia", 1);
+  add("IsVia And Unknown()", 2);
+  add("IsVia AND InNet('A''B')", 0.1);
+  add("IsVia And Not(Locked)", -1);
+  add("All", 0);
+  add("IsVia", 3);
+  // 同一公称盘径，未锁定者关闭，锁定者使用全板规则，指定网络独立外扩。
+  for (const [i, locked] of ["FALSE", "TRUE", "FALSE"].entries()) {
+    assert.ok(commitAsciiVia(new Map(Object.entries({X:i+"mm", Y:"1mm", LOCKED:locked,
+      DIAMETER:"0.5mm", HOLESIZE:"0.2mm", CSEV:"1", CSE:"0mil"})), [], src.vias));
+    assert.equal(src.vias[i]!.locked, i === 1);
+  }
+  src.vias[2]!.netName = "A'B";
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  writeVias({src, edit, board:edit, copper:4, nets:buildNetMaps(src), stats:emptyStats(),
+    compNodeByIndex:new Map(), compIdByIndex:new Map(), fontIdByKey:new Map()}, src);
+  const saved = new BoardEdit(edit.serialize());
+  for (const layer of ["Solder_Top", "Solder_Bottom"]) {
+    const widths = saved.rows("pad_geometry").filter(r => r.layer_scope === layer).map(r => Number(r.width_mm));
+    assert.deepEqual(widths.sort((a,b) => a-b), [500000,700000]);
   }
 });

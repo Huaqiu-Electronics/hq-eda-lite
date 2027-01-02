@@ -59,6 +59,31 @@ test("Allegro angled oval uses the CCW world angle on either major axis", () => 
   }
 });
 
+test("Allegro 旋转长圆以居中矩形加两端圆闪盘，保留原始轴长和清除极性", () => {
+  const flash = createGerbvPadFlash({ exportProfile: { vendor: "allegro" } } as
+    Parameters<typeof createGerbvPadFlash>[0], 0, 0, () => {});
+  const calls: unknown[][] = [];
+  const img = { addFlashHorizOval: (...args: unknown[]) => calls.push(args) } as
+    unknown as Parameters<typeof flash>[0];
+  // 同一封装上的横向盘和竖向盘分别沿 45°、135°，矩形长 1.778 mm。
+  for (const clear of [false, true]) {
+    const [w,h] = clear ? [254000,2032000] : [2032000,254000];
+    flash(img, { layer:0, x:1250000, y:-2500000, w, h, shape:"oval", angle:45 } as
+      Parameters<typeof flash>[1], clear, undefined, false);
+  }
+  assert.equal(calls.length,2);
+  for (const [i,call] of calls.entries()) {
+    assert.deepEqual(call.slice(0,3),[1.25,-2.5,0.254]);
+    assert.deepEqual(call.slice(7),[{altiumOval:true},i===1]);
+    const [x,y,u,v] = call.slice(3,7) as [number,number,number,number];
+    assert.equal(x,-u);
+    assert.equal(y,-v);
+    assert.ok(Math.abs(Math.hypot(u-x,v-y)-1.778)<1e-12);
+    assert.equal(Math.sign(u),i ? -1 : 1);
+    assert.ok(v>0);
+  }
+});
+
 test("静态 YES 不用附近走线补回空普通槽，有盘内层和孔跨端点照常闪", () => {
   const rows: Record<string, object[]> = {
     // 四层通孔的第一个内层无普通槽，第二个内层持有普通槽。

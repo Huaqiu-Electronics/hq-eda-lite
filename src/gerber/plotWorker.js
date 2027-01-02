@@ -125,8 +125,13 @@ function centerSemicircles(command) {
       const dx = Math.round(u * 1e10) - Math.round(x * 1e10);
       const dy = Math.round(v * 1e10) - Math.round(y * 1e10);
       arc.radius = Math.floor(Math.hypot(dx, dy) / 2) / 1e10;
-      // 普通半圆仅在单精度弦长缩短后才需要拆分。
-      if (2 * single(arc.radius) <= Math.hypot(single(u) - single(x), single(v) - single(y))) continue;
+      // 浏览器还会把两个端点分别乘以半径的倒数，转到单位圆求圆心。
+      // 即使原始直径完全精确，归一化后的单精度弦长也可能小于 2，导致圆心偏移。
+      const radius = single(arc.radius);
+      const scale = Math.fround(1 / radius);
+      const unit = a => Math.fround(single(a) * scale);
+      if (!radius || (Math.hypot(single(u) - single(x), single(v) - single(y)) >= 2 * radius &&
+          Math.hypot(unit(u) - unit(x), unit(v) - unit(y)) >= 2)) continue;
     }
     // 将起始半径沿扫掠方向旋转 90° 求弧中点。
     const sign = arc.dir === "ccw" ? 1 : -1;
@@ -165,7 +170,14 @@ function crossing(lines) {
       const t = ((a - x) * (d - b) - (b - y) * (c - a)) / det;
       const s = ((a - x) * (v - y) - (b - y) * (u - x)) / det;
       // 留出浮点端点误差，尤其是累加过增量坐标的闭合轮廓。
-      if (Math.min(t, 1 - t, s, 1 - s) > 1e-10) return [x + t * (u - x), y + t * (v - y)];
+      if (Math.min(t, 1 - t, s, 1 - s) <= 1e-10) continue;
+      // 短斜边折回时，端点可能落在另一段中间。文件坐标转浮点的误差会被小行列式放大。
+      // 将各轴的舍入量投影到对边法向，与端点到对边的叉积绝对值比较，不设固定物理容差。
+      const ex = 4 * Number.EPSILON * Math.max(Math.abs(x), Math.abs(u), Math.abs(a), Math.abs(c));
+      const ey = 4 * Number.EPSILON * Math.max(Math.abs(y), Math.abs(v), Math.abs(b), Math.abs(d));
+      if (Math.min(t, 1 - t) * Math.abs(det) <= ex * Math.abs(d - b) + ey * Math.abs(c - a) ||
+          Math.min(s, 1 - s) * Math.abs(det) <= ex * Math.abs(v - y) + ey * Math.abs(u - x)) continue;
+      return [x + t * (u - x), y + t * (v - y)];
     }
   }
 }
@@ -183,6 +195,18 @@ function regionCrossing(path) {
     last = end;
   }
   return crossing(lines);
+}
+
+// 精简钻孔头可以省略 FORMAT。仅当每个坐标都自带小数点时，省零方向才不影响结果。
+function decimalDrill(source) {
+  let found = false;
+  // 跳过分号注释，检查 G85 两端、单轴落点和圆弧偏移，避免把混合定点值当成小数。
+  for (const [token] of source.matchAll(/;[^\r\n]*|[XYIJ][+-]?[\d.]+/g)) {
+    if (token[0] === ";") continue;
+    if (!token.includes(".")) return false;
+    found = true;
+  }
+  return found;
 }
 
 // gerber-parser 只识别与坐标同行的钻铣模式。KiCad 在 M16 后单列 G05，换刀后仍为钻孔。
@@ -217,7 +241,7 @@ function recoverCorner(plot, coord, missing, notes) {
 function trackCommands(stream, drill, notes) {
   const emptyMacros = new Set(), emptyTools = new Set();
   let region = false, empty = false, last, mode;
-  let first = true, missing;
+  let first = true, missing, skipped = 0;
   stream.parser.prependListener("data", command => {
     if (command.type === "set") {
       // gerber-plotter 4 的增量分支读取 nota，解析器设置的却是 format.nota。
@@ -248,7 +272,11 @@ function trackCommands(stream, drill, notes) {
         missing = undefined;
       }
       // G36/G37 按轮廓填充，不要求有效笔宽。
-      if (empty && !region) command.op = "move";
+      if (empty && !region) {
+        // 仅提示钻铣动作，换刀、空移和 Gerber 零宽构造线均不计入。
+        if (drill && (command.op === "flash" || command.op === "int")) skipped++;
+        command.op = "move";
+      }
       if (drill || command.op !== "int") return;
       const plot = stream.plotter;
       // AD 圆弧区域结束后可能直接换笔画直线。I/J 不继承，零半径按弦连接，
@@ -267,6 +295,8 @@ function trackCommands(stream, drill, notes) {
       } else correctArcOffset(stream, command.coord);
     }
   });
+  // 文件解析完成后一次性汇总，避免大量过孔逐条生成重复提示。
+  return () => skipped;
 }
 
 // 远离原点的微小多边形在浏览器的单精度路径中会坍缩。把转换器生成的绝对直线
@@ -323,10 +353,15 @@ parentPort.on("message", ({ data, drill, color }) => {
   if (!drill && !format) return fail("缺少 RS-274X 坐标格式 FS");
   const image = { mx: 1, my: 1, dx: 0, dy: 0 };
   const notes = new Set();
+  const attributes = { color };
   let zero, places, intersection, disk;
+  let dark = true, exposed = false;
   if (drill) {
+    // KiCad 在分号后留空格，gerber-parser 仅识别紧邻分号的 FORMAT。
+    // 保留原始位数和省零方式，避免完整定点值被当作默认的 3.3 或 2.4。
+    source = source.replace(/^;[ \t]+(?=FORMAT=\{\d:\d\/)/gm, ";");
     // 显式小数不需要根据前几个孔猜测零抑制方式。
-    if (/^;\s*FORMAT=.*\/\s*decimal\s*}/im.test(source) && !/[XY][+-]?\d+(?![\d.])/.test(source)) zero = "L";
+    if (decimalDrill(source)) zero = "L";
     // V5 NcDrillExport 默认输出 3.5 完整定点数，不带 FILE_FORMAT。按实际字宽保留末两位。
     if (/^G92\s+M48\s+(?:METRIC|INCH)\s+FMAT,2\s/m.test(source) && /^DETECT,ON\s+ATC,ON\s+%/m.test(source)) {
       const digits = source.match(/^[XY][+-]?(\d{8})(?=[XY]|\s|$)/m);
@@ -337,13 +372,16 @@ parentPort.on("message", ({ data, drill, color }) => {
     }
     source = drillModes(source);
   } else {
+    // 仅把已知钻铣功能传递给 SVG 预览，保留 RS-274X 格式及原始毫米几何。
+    const role = source.match(/(?<![^*%\s])%TF\.FileFunction,(Plated|NonPlated),[^*%]*\*%/);
+    if (role) attributes["data-file-function"] = role[1];
     // X2 属性值可以以 D1/D2/D3 结束，例如 KiCad 0094 的 ProjectId。不能让它们更新模态 D 码。
     source = source.replace(/(?<![^*%\s])%T[FAOD][^*%]*\*%/g, "");
     try { source = repairArcs(imageParams(source, image), notes); }
     catch (error) { return fail(error); }
   }
   const stream = convert(source, {
-    id: "film", filetype: drill ? "drill" : "gerber", zero, places, attributes: { color },
+    id: "film", filetype: drill ? "drill" : "gerber", zero, places, attributes,
   }, (err, svg) => {
     if (err) return fail(err);
     // 只有一个独立整圆时直接填充外径，避免浏览器大倍率描边在弧端留下缺口。
@@ -353,9 +391,13 @@ parentPort.on("message", ({ data, drill, color }) => {
     const split = splitStrokes(stream, svg.length);
     const moved = placeImage(stream, image);
     const [x, y, w, h] = stream.viewBox;
+    // LPC 本身只会生成空的蒙版分组，正片还需有实际的暗曝光。整层反相则仍有底色。
+    if (!exposed && image.ip !== "IPNEG") return fail("没有可显示的几何");
     if (!stream.layer.length || !(w > 0 && h > 0) || !stream.viewBox.every(Number.isFinite)) {
       return fail("没有可显示的几何");
     }
+    const skipped = skippedDrills();
+    if (skipped) notes.add(`已跳过 ${skipped} 条零刀径钻铣指令，请核对刀具表`);
     const unit = stream.units;
     const k = (unit === "in" ? 25.4 : 1) / 1000;
     if (intersection) {
@@ -374,14 +416,22 @@ parentPort.on("message", ({ data, drill, color }) => {
     // 负片待所有层给出范围后再合成。正片和钻孔只在实际变换或修正蒙版时重新序列化。
     const drawing = image.ip === "IPNEG"
       ? { defs: collapseRepeatedFills(stream.defs.join("")), artwork: collapseRepeatedFills(stream.layer.join("")) }
-      : { svg: collapseRepeatedFills(solid || moved || clear || split || localPolygons(stream) ? convert.render(stream, { color }) : svg) };
+      : { svg: collapseRepeatedFills(solid || moved || clear || split || localPolygons(stream) ? convert.render(stream, attributes) : svg) };
     parentPort.postMessage({
       ...drawing, drill, unit, format: places ? places.join(".") : "", notes: [...notes],
       x: x * k, y: y * k, w: w * k, h: h * k,
     });
   });
-  trackCommands(stream, drill, notes);
+  const skippedDrills = trackCommands(stream, drill, notes);
   stream.plotter.prependListener("data", command => {
+    if (command.type === "polarity") {
+      dark = command.polarity === "dark";
+      // 首段清除没有可遮盖的曝光，转换器此时的包围盒是无穷值。只将这个空蒙版限定为空矩形，
+      // 保留清除图元的模态落点及整层范围，便于后续 LPD 和 IPNEG 继续绘制。
+      if (!dark && !exposed) command.box = [0, 0, 0, 0];
+    } else if (dark && (command.type === "pad" || command.type === "fill" || command.type === "stroke")) {
+      exposed = true;
+    }
     if (command.type === "stroke" && command.path.length === 1) {
       const arc = command.path[0];
       // 圆笔的半径覆盖中心线半径时内孔才消失。使用与转换器相同的千分单位和七位小数。

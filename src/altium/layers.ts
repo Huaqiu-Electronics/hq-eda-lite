@@ -140,7 +140,7 @@ export function mapAltiumLayerId(
 
 /**
  * Keepout 图元层映射（对齐 V5 `mapKeepoutLayer`）。
- * 铜层 / Keep-Out(56) / MultiLayer(74) → Keepout1。
+ * 带禁布标志的铜、丝印、钢网、阻焊图元只写约束层，不能再按原层出片。
  * 金标 Board_Profile 不含 keepout 实心；74→Outline 曾把 keepout 填进 Edge G36
  *（AD024×29 / AD028×20 / AD013×9）。
  */
@@ -149,7 +149,8 @@ export function mapKeepoutLayer(
   copperCount: number,
   stackCopper?: readonly AltiumCuSlot[] | null,
 ): number {
-  if (isAltiumCopperLayer(altiumLayer, stackCopper) || altiumLayer === 56 || altiumLayer === 74) {
+  if (isAltiumCopperLayer(altiumLayer, stackCopper) || (altiumLayer >= 33 && altiumLayer <= 38) ||
+      altiumLayer === 56 || altiumLayer === 74) {
     return LayerType.Keepout1;
   }
   const mapped = mapAltiumLayerId(altiumLayer, copperCount, stackCopper);

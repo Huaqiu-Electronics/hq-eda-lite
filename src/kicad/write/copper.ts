@@ -334,7 +334,8 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
         layer_id: String(layerId),
         properties_json: rules ? rules(zone, netId, layerId) : manufacturingProperties(zone),
         is_teardrop: zone.isTeardrop ? "1" : "0",
-        net_id: netId > 0 ? String(netId) : "",
+        // 无网与走线、过孔一样显式写 0。空字段回读会套用表头默认的 -1。
+        net_id: String(netId),
         min_x: String(dbu(minX)),
         min_y: String(dbu(minY)),
         max_x: String(dbu(maxX)),

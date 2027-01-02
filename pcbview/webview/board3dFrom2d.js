@@ -792,14 +792,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
   const topLayerId = conductorIds.length ? Math.min(...conductorIds) : -1
   const botLayerId = conductorIds.length ? Math.max(...conductorIds) : -1
 
-  // —— 器件本体占位：仅当无嵌入 STEP 时生成（有 STEP 则由 occt 贴装）——
-  const stepDefIdsEarly = opts.stepDefIds instanceof Set
-    ? opts.stepDefIds
-    : new Set([
-        ...Object.keys(globalThis.__PCBVIEW__?.stepByDefGzip || {}),
-        ...Object.keys(globalThis.__PCBVIEW__?.stepByDef || {}),
-      ].map(String))
-  const preferStepBodies = stepDefIdsEarly.size > 0
+  // 先为每个已放置实例建轻量封装体，只有该实例的网格成功上板后才替换。
   const bodyH = Math.max(0.6, Math.min(2.4, thick * 0.55))
   const padsByRoot = new Map()
   for (const p of sc2d.pads || []) {
@@ -809,31 +802,47 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     padsByRoot.get(key).push(p)
   }
   let bodyN = 0
-  const maxBody = preferStepBodies ? 0 : (opts.maxBodies ?? 800)
+  const maxBody = opts.maxBodies ?? Infinity
   for (const c of sc2d.components || []) {
     if (bodyN >= maxBody) break
-    if (c.placed === false) continue
+    if (c.placed === false || c.refdes === '*AD_PADS*' || c.package === 'AD_FREE_PADS') continue
+    // 光学定位点只显示铜箔，显式 STEP 仍由下方模型循环独立处理。
+    if (/^fid/i.test(c.refdes || '') && /^fid/i.test(c.package || '')) continue
     const key = c.id != null ? String(c.id) : c.refdes ? String(c.refdes) : ''
     const pads = (key && padsByRoot.get(key)) || []
+    // 有完整焊盘归属的板上，无引脚且无模型的丝印图形不生成虚构的实体。
+    if (c.pin_bounds === null && !pads.length && !c.body_contours?.length && !c.com_def_id && !c.has_step) continue
+    // 仅有多边形铜区时，直接使用板坐标中的引脚范围，避免重复旋转。
+    const pins = !pads.length && Array.isArray(c.pin_bounds) && c.pin_bounds.length === 4 ? c.pin_bounds : null
+    // 在封装轴上投影，避免斜放器件的世界轴包围盒遮住相邻器件。
+    const angle = pins ? 0 : (Number(c.angle) || 0) * Math.PI / 180
+    const ca = Math.cos(angle), sa = Math.sin(angle)
+    const ox = Number(c.x) || 0, oy = Number(c.y) || 0
     let minBx = Infinity
     let minBy = Infinity
     let maxBx = -Infinity
     let maxBy = -Infinity
     for (const p of pads) {
-      const hw = Math.max(0.15, (Number(p.w) || 0.4) * 0.5)
-      const hh = Math.max(0.15, (Number(p.h) || 0.4) * 0.5)
-      minBx = Math.min(minBx, p.x - hw)
-      minBy = Math.min(minBy, p.y - hh)
-      maxBx = Math.max(maxBx, p.x + hw)
-      maxBy = Math.max(maxBy, p.y + hh)
+      const x = (p.x - ox) * ca + (p.y - oy) * sa
+      const y = (p.y - oy) * ca - (p.x - ox) * sa
+      const r = (Number(p.rot) || 0) * Math.PI / 180 - angle
+      const w = Number(p.w) || 0.4, h = Number(p.h) || 0.4
+      const hw = Math.max(0.1, (w * Math.abs(Math.cos(r)) + h * Math.abs(Math.sin(r))) / 2)
+      const hh = Math.max(0.1, (h * Math.abs(Math.cos(r)) + w * Math.abs(Math.sin(r))) / 2)
+      minBx = Math.min(minBx, x - hw)
+      minBy = Math.min(minBy, y - hh)
+      maxBx = Math.max(maxBx, x + hw)
+      maxBy = Math.max(maxBy, y + hh)
+    }
+    if (pins && pins.every(Number.isFinite)) {
+      minBx = pins[0] - ox - 0.25
+      minBy = pins[1] - oy - 0.25
+      maxBx = pins[2] - ox + 0.25
+      maxBy = pins[3] - oy + 0.25
     }
     if (!(maxBx > minBx && maxBy > minBy)) {
-      // 无焊盘时用器件坐标附近小方块
-      const s = 0.8
-      minBx = (c.x || 0) - s
-      minBy = (c.y || 0) - s
-      maxBx = (c.x || 0) + s
-      maxBy = (c.y || 0) + s
+      minBx = minBy = -0.8
+      maxBx = maxBy = 0.8
     }
     // 略收缩，避免盖住焊盘外缘
     const pad = 0.05
@@ -852,9 +861,14 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
       [maxBx, minBy],
       [maxBx, maxBy],
       [minBx, maxBy],
-    ]
+    ].map(([x, y]) => [ox + x * ca - y * sa, oy + y * ca + x * sa])
     const verts = []
-    if (!appendConvexPrism(rect, z0, z1, verts)) continue
+    // 已按板坐标展开的器件体可能偏心，例如振动马达。焊盘边界仅作缺轮廓回退。
+    for (const body of c.body_contours || []) {
+      const start = onBot ? -0.03 - body.height : thick + 0.03
+      appendPrism(body.ring, [], start, start + body.height, verts)
+    }
+    if (!verts.length && !appendConvexPrism(rect, z0, z1, verts)) continue
     const p = packPart(
       `body_${c.refdes || c.id || bodyN}`,
       'body',
@@ -882,30 +896,39 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
   const steps = []
   let stepOk = 0
   for (const c of sc2d.components || []) {
-    if (c.placed === false) continue
-    // 优先字符串 com_def_id（Extract fmt≥21）；兼容旧 number。
-    const defId = c.com_def_id != null && c.com_def_id !== '' ? String(c.com_def_id) : ''
-    if (!defId || defId === '0') continue
-    const onBot = !!c.mirrored || (conductorIds.length >= 2 && c.layer_id === botLayerId && c.layer_id !== topLayerId)
-    const has =
-      !!c.has_step ||
-      stepDefIds.has(defId) ||
-      (liveStep && !!defId)
-    if (has) stepOk++
-    steps.push({
-      pick_id: String(c.id),
-      com_def_id: defId,
-      refdes: c.refdes || '',
-      package: c.package || '',
-      x: c.x,
-      y: c.y,
-      angle: c.angle || 0,
-      mirrored: onBot,
-      on_bot: onBot,
-      layer_id: c.layer_id || 0,
-      has_step: has,
-      step_bytes: has ? 1 : 0,
-    })
+    if (c.placed === false || c.refdes === '*AD_PADS*' || c.package === 'AD_FREE_PADS') continue
+    // 所有附属模型使用同一板级位姿，不额外创建封装体。
+    const poses = Array.isArray(c.model_parts) ? [c, ...c.model_parts] : [c]
+    for (const pose of poses) {
+      // 优先字符串 com_def_id（Extract fmt≥21）；兼容旧 number。
+      const defId = pose.com_def_id != null && pose.com_def_id !== '' ? String(pose.com_def_id) : ''
+      if (!defId || defId === '0') continue
+      const onBot = !!c.mirrored || (conductorIds.length >= 2 && c.layer_id === botLayerId && c.layer_id !== topLayerId)
+      const has =
+        !!pose.has_step ||
+        stepDefIds.has(defId) ||
+        (liveStep && pose.has_step == null)
+      if (has) stepOk++
+      steps.push({
+        pick_id: String(c.id),
+        com_def_id: defId,
+        refdes: c.refdes || '',
+        package: c.package || '',
+        x: c.x,
+        y: c.y,
+        angle: c.angle || 0,
+        mirrored: onBot,
+        on_bot: onBot,
+        layer_id: c.layer_id || 0,
+        has_step: has,
+        step_bytes: has ? 1 : 0,
+        rx: pose.rx, ry: pose.ry, rz: pose.rz, dx: pose.dx, dy: pose.dy,
+        // AD 反向投影从另一板面计算 DZ，封装拾取与翻面保持不变。
+        dz: pose.dz, z_shift: pose.model_opposite ? pose.z_shift - 2 * pose.dz - thick : pose.z_shift,
+        standoff: pose.standoff,
+        has_standoff: pose.has_standoff, model_scale: pose.model_scale,
+      })
+    }
   }
 
   if (boardBounds) ({ minX, minY, maxX, maxY } = boardBounds)

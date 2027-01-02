@@ -14,6 +14,26 @@ function put(table: Index, key: number, at: number) {
   if (key) table.set(key,table.has(key) ? -1 : at);
 }
 
+/** 识别含 DESIGN_OUTLINE 的单面工艺组。分类后仍按原始成员投影，不能借用普通 OUTLINE。 */
+export function framedFilm172(codes: ReadonlySet<number>) {
+  if (!codes.has(0xea01)) return;
+  for (const onBottom of [false,true]) {
+    const d = onBottom ? 256 : 0;
+    // 不带图签的属性丝印须同时声明器件类型、数值、公差和用户料号，且与位号同面。
+    const silk = [0xfb0d,0xf709,0xf101,0xfb02,0xfb03,0xfb10,0xfb11];
+    if (codes.size === silk.length+1 && silk.every(c => codes.has(c-d)))
+      return {use:"silk",onBottom} as const;
+    // 其他组合必须由同片的 TITLE_DATA 与 PHOTOPLOT_OUTLINE 共同限定。
+    if (!codes.has(0xfb04) || !codes.has(0xfd07)) continue;
+    const exact = (...group: number[]) => codes.size === group.length+3 && group.every(c=>codes.has(c-d));
+    if (exact(0xfb0d,0xf709,0xf101)) return {use:"silk",onBottom} as const;
+    if (exact(0xfb0c,0xed09)) return {use:"pastemask",onBottom} as const;
+    // PIN 和 VIA CLASS 独立声明，阻焊只允许可选的同面过孔。
+    if (exact(0xfd0c,0xf409,0xee01) || exact(0xfd0c,0xf409,0xee01,0xfd12))
+      return {use:"soldermask",onBottom} as const;
+  }
+}
+
 /** 17.2 FILM -> group -> ordered class/subclass list. No name or coordinate inference. */
 export function projectFilms172(data: Buffer, start: number, board: AllegroBoard,
                                copperFilms?: readonly (CopperFilm | undefined)[]) {
@@ -26,6 +46,9 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   const extra = newer ? 4 : 0;
   const films: Index = new Map(), groups: Index = new Map(), layers: Index = new Map();
   const labels: Index = new Map(), strings: Index = new Map(), instances: Index = new Map();
+  // 只有 17.2 铜片明确选中 PACKAGE GEOMETRY/PIN_NUMBER 时，才索引此版 SYMBOL。
+  const pinNumbers = u32(data,0) === 0x140400 && copperFilms?.some(f=>f?.drawingFormats?.includes(0xf909));
+  const pinSymbols: Index = new Map();
   // 17.2 的放置记录在 +12 引用 FDEF。同键不同定义不能污染当前元件的图形链。
   const definitions = new Map<number,number>();
   for (const c of board.comps) if (c.definitionKey) definitions.set(c.key,c.definitionKey);
@@ -33,6 +56,8 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   let font = -1;
   for (let i = start; i+16 <= data.length; i+=4) {
     const h = u32(data,i), type = h & 65535, id = u32(data,i+4);
+    // 最高位是状态位，+60 是该引脚的独立文字链头。
+    if (pinNumbers && (h & 0x7fffffff) === 0x0c0032 && i+64 <= data.length) put(pinSymbols,id,i);
     if (type === 0x38 && i+28 <= data.length) put(films,id,i);
     if (type === 0x39) put(groups,id,i);
     if (type === 0x3a) put(layers,id,i);
@@ -61,7 +86,8 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const codes = new Set(ids.map(i => u32(data,i) >>> 16));
     const raw = i32(data,at+24);
     if (raw < 0 || ids.length !== codes.size) continue;
-    const member = processFilm16(codes,board.boardSubNames,board.drawingSubNames,board.copperCount,board.manufacturingSubNames);
+    const member = (!newer ? framedFilm172(codes) : undefined) ??
+      processFilm16(codes,board.boardSubNames,board.drawingSubNames,board.copperCount,board.manufacturingSubNames);
     // 17.2 也允许无板框的技术片。独立丝印的位号可省，制造笔层必须来自当前板。
     function publish(use: Film["use"], onBottom: boolean, copper?: number) {
       if (use==="dimension") {
@@ -76,6 +102,14 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
         member.use === "pastemask" || member.use === "soldermask" || member.use === "dimension")) {
       publish(member.use,member.onBottom);
       continue;
+    }
+    // DESIGN_OUTLINE 不是 OUTLINE。只接受同面 BOARD、PACKAGE 和 EA01
+    // 组成的完整阻焊片，额外 PIN、跨面组合或缺成员均不使用此路径。
+    if (!newer && codes.size === 3 && codes.has(0xea01)) {
+      for (const bottom of [false,true]) {
+        const side = bottom ? 256 : 0;
+        if (codes.has(0xee01-side) && codes.has(0xf409-side)) publish("soldermask",bottom);
+      }
     }
     if (!codes.has(0xfd01)) continue;
     function select(use: Film["use"], onBottom: boolean, members: number[], copper?: number) {
@@ -100,6 +134,16 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       const etch = [j*256+6,j*256+12,j*256+18];
       select("outline",false,etch,j);
       if (!j) select("outline",false,[...etch,0xf409],j);
+    }
+  }
+  // 17.2 有 FILM 哨兵但首键为空时，按同面 PACKAGE、BOARD 和 REFDES 读取丝印。
+  // 有首键的断链不能视作无制片。零宽默认笔径先取整到原板网格。
+  if (!newer && u32(data,0xac) && !u32(data,0xb0)) {
+    const grid = board.units.rawToMm(1);
+    const widthMm = Math.max(1,Math.round(0.1/grid))*grid;
+    for (const onBottom of [false,true]) {
+      const boardLayers = new Set(onBottom ? [0xf609,0xf001,0xfa0d] : [0xf709,0xf101,0xfb0d]);
+      targets.set(["silk",onBottom,undefined].join("/"),{use:"silk",onBottom,process:true,boardLayers,widthMm});
     }
   }
   // 组合铜片的 DRAWING FORMAT 不替代同片的 BOARD GEOMETRY/OUTLINE。
@@ -138,6 +182,9 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     if (use === "soldermask" || use === "pastemask") {
       const side=Number(onBottom), paste=use === "pastemask";
       const slot=(paste ? -3 : -1)-side;
+      // 图形阻焊片并未选择 PIN。剔除本面对应技术槽，不能影响铜、钢网或背面开窗。
+      if (!paste && members.has(0xea01) && !members.has(0xfd0c-256*side))
+        for (const pad of board.pads) pad.layerGeometries = pad.layerGeometries.filter(l => l.layerIndex !== slot);
       if (!members.has((paste ? 0xfb12 : 0xfd12)-256*side))
         for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
     }
@@ -191,23 +238,38 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     if (kind === 9) return !!board.packageSubNames?.[sub];
     return false;
   };
+  // 放置 +48 指向首脚，SYMBOL +24 是后继，+28 回指放置。链不完整时不发布局部结果。
+  // 文字已经位于板坐标系，模板中的同名编号不能跟随实例重复出片。
+  const pinHeads: Index = new Map();
+  if (pinNumbers) for (const [owner,at] of instances) {
+    if (at < 0) continue;
+    const group = chain(data,pinSymbols,owner,u32(data,at+48),24);
+    if (group.some(p=>u32(data,p+28)!==owner || !u32(data,p+36))) continue;
+    for (const p of group) pinHeads.set(u32(data,p+4),u32(data,p+60));
+  }
   copperFilms.forEach((film, layer) => {
     const formats = film?.drawingFormats;
     if (!film || !formats?.length || layer >= board.copperCount || !formats.every(valid)) return;
     const target: OutlineFilm16 = { use: "etch", onBottom: false, copperLayer: layer, process: true,
       boardLayers: new Set(formats), widthMm: board.units.rawToMm(film.width) };
+    // NC 孔标是这张复合片自身的曝光，禁止把制板图整页复制到铜层。
+    if (!film.negative) readDrillSymbols172(data,start,board,target.boardLayers!,target.widthMm,target);
     const members = new Map(formats.map(code => [code, target]));
     const lines = silkLines16(data, board, start, placed, new Map(), [], members, target, definitions);
     const shapes = drawingShapes16(data, start, board, placed, members, definitions);
-    for (const g of [...shapes.flatMap(filmFrameFaces), ...lines]) board.gfx.push({ ...g, use: "etch", layerIndex: layer, filmMember16: true });
+    for (const g of [...(u32(data,0)===0x140400 ? shapes : shapes.flatMap(filmFrameFaces)), ...lines]) board.gfx.push({ ...g, use: "etch", layerIndex: layer, filmMember16: true });
     if (font < 0) return;
     const heads = new Map([[u32(data, header + 0x8c), u32(data, header + 0x90)]]);
     for (const [id, off] of instances) if (off >= 0) heads.set(id, u32(data, off + 52));
     const mm = (addr: number) => board.units.rawToMm(i32(data, addr));
-    for (const [owner, head] of heads) {
+    // 与板级、元件文字分别遍历。引脚只发布本子类，且每个链节点均须回到同一脚。
+    const sources = members.has(0xf909) ? [heads,pinHeads] : [heads];
+    for (const source of sources) for (const [owner, head] of source) {
       const list = chain(data, labels, owner, head);
+      if (source===pinHeads && list.some(at=>u32(data,at+12)!==owner)) continue;
       for (const at of list) {
         const h = u32(data, at);
+        if (source===pinHeads && h!==0xf9090030) continue;
         if ((h & 65535) !== 0x30 || !members.has(h >>> 16) || at + extra + 56 > data.length || u32(data, at + 12) !== owner) continue;
         const str = strings.get(u32(data, at + extra + 28)) ?? -1;
         if (str < 0 || u32(data, str) !== h + 1 || u32(data, str + 8) !== u32(data, at + 4) ||

@@ -264,7 +264,8 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
         );
         ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
       }
-    } else {
+    } else if (!poly.invalidMaskBase) {
+      // 原始边界只在未失效时作为整片填充。真实岛已按自身的孔表写入。
       writeAreaRing(ctx, poly.pts, layerId, poly.name || `altium_poly_${i}`, {
         isFilled: true,
         holes: poly.holes,

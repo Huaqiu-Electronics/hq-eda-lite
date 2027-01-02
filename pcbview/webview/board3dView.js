@@ -55,6 +55,7 @@ export function createBoard3DView(host) {
 
   /** @type {THREE.Group|null} */
   let root = null
+  const bodies = new Map()
   const layerVis = new Map()
   const kindVis = new Map([
     ['board', true],
@@ -64,7 +65,7 @@ export function createBoard3DView(host) {
     ['via', true],
     ['silk', true],
     ['drill', true],
-    ['body', false], // 默认隐藏占位体；web 后端也不再输出 body
+    ['body', true], // 未能加载模型的实例保留封装体
     ['step', true],
   ])
   /** @type {Set<string>} */
@@ -255,6 +256,7 @@ export function createBoard3DView(host) {
   }
 
   function clearRoot() {
+    bodies.clear()
     if (stepAbort) {
       stepAbort.abort()
       stepAbort = null
@@ -298,9 +300,9 @@ export function createBoard3DView(host) {
     return g
   }
 
-  function applyVisibility() {
-    if (!root) return
-    root.traverse((obj) => {
+  function applyVisibility(target = root) {
+    if (!target) return
+    target.traverse((obj) => {
       if (!obj.userData?.part) return
       // 只在带 part 的根/网格上切显隐，避免双重隐藏子节点
       if (!obj.isMesh && obj.type !== 'Group') return
@@ -309,7 +311,7 @@ export function createBoard3DView(host) {
       const kv = kindVis.get(p.kind)
       // STEP / 板框不受 2D 层显隐影响（Assembly 预设会关导体层，否则 3D 空板）
       // silk 也忽略 2D 层开关（由 kind 滤镜控制），避免切 Assembly 后 3D 无丝印
-      const ignoreLayer = p.kind === 'step' || p.kind === 'board' || p.kind === 'drill' || p.kind === 'silk'
+      const ignoreLayer = p.kind === 'body' || p.kind === 'step' || p.kind === 'board' || p.kind === 'drill' || p.kind === 'silk'
       const lv = !ignoreLayer && p.layer_id != null && layerVis.has(p.layer_id)
         ? layerVis.get(p.layer_id)
         : true
@@ -354,22 +356,7 @@ export function createBoard3DView(host) {
     root = new THREE.Group()
     root.name = 'board3d'
     let meshN = 0
-    // 离线 / WebView 无 STEP 时显示 body 占位；有 STEP/烘焙时跳过占位以免叠方块。
-    const nStepBlob = (sceneJson.steps || []).filter((s) => s.has_step).length
-    const hasBakedMesh =
-      Object.keys(globalThis.__PCBVIEW__?.meshByDefGzip || {}).length > 0
-    const showBodyPlaceholders =
-      stepOpts.loadSteps === false ||
-      nStepBlob === 0 ||
-      (!stepOpts.urlOf && !hasBakedMesh)
-    // WebView 默认 kindVis.body=false（留给 STEP）；无 STEP 时必须打开否则器件「消失」。
-    if (showBodyPlaceholders) {
-      kindVis.set('body', true)
-    } else {
-      kindVis.set('body', false)
-    }
     for (const part of sceneJson.parts) {
-      if (part.kind === 'body' && !showBodyPlaceholders) continue
       const verts = vertsOf(part)
       if (!verts || verts.length < 18) continue
       const geom = geomFromVerts(verts)
@@ -400,6 +387,7 @@ export function createBoard3DView(host) {
       const mesh = new THREE.Mesh(geom, mat)
       mesh.userData.part = part
       mesh.renderOrder = isBoard ? 0 : isCu ? 2 : 1
+      if (isBody && part.pick_id) bodies.set(String(part.pick_id), mesh)
       root.add(mesh)
       meshN++
     }
@@ -446,12 +434,20 @@ export function createBoard3DView(host) {
         onProgress,
         signal,
         firstWaveDefs: stepOpts.firstWaveDefs ?? 12,
-        maxDefs: stepOpts.maxDefs ?? 48,
+        maxDefs: stepOpts.maxDefs,
         concurrencyDownload: stepOpts.concurrencyDownload ?? 4,
         onInstance: (obj) => {
           if (signal.aborted || !root) return
+          // 仅替换已成功放置的实例，缺库、超限和解析失败均不会留下空位。
+          const key = String(obj.userData.part.pick_id)
+          const body = bodies.get(key)
+          if (body) {
+            root.remove(body)
+            disposeObject(body)
+            bodies.delete(key)
+          }
           root.add(obj)
-          applyVisibility()
+          applyVisibility(obj)
         },
         onError: (defId, err) => {
           if (!firstStepError) {

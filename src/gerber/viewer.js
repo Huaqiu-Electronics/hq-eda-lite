@@ -130,7 +130,7 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
     const notes = doc.layers.flatMap(l => l.notes.map(note => l.name + " — " + note));
     const warnings = [...notes, ...doc.skipped];
     el("warnings").hidden = !warnings.length;
-    el("warnings").open = notes.some(note => note.includes("G36 轮廓自交"));
+    el("warnings").open = notes.some(note => note.includes("G36 轮廓自交") || note.includes("零刀径钻铣指令"));
     el("warnings").querySelector("summary").textContent = t("解析提示", "Plot notes") + " (" + warnings.length + ")";
     el("warnings").querySelector("pre").textContent = warnings.join("\n");
     // 使用图像自身的 viewBox 处理层内翻转。层间位置按毫米原点和上边缘对齐。

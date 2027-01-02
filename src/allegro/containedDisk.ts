@@ -34,3 +34,11 @@ export function containsOpenDisk(ring:AllegroPt[],disk:AllegroPt) {
   }
   return true;
 }
+
+/** 在工程整数纳米上检验两个不同的支撑圆内切。只供同一源弧的两个交点同格时使用。 */
+export function internallyTangent(outer:AllegroPt, inner:AllegroPt) {
+  const delta=BigInt(mmToStore(outer.radiusMm))-BigInt(mmToStore(inner.radiusMm));
+  const x=BigInt(mmToStore(outer.cxMm))-BigInt(mmToStore(inner.cxMm));
+  const y=BigInt(mmToStore(outer.cyMm))-BigInt(mmToStore(inner.cyMm));
+  return delta>0n && mmToStore(inner.radiusMm)>0 && x*x+y*y===delta*delta;
+}

@@ -6,6 +6,8 @@ export interface AltiumNet {
 }
 
 export interface AltiumComp {
+  /** Explicit SOURCEDESIGNATOR, before the NAME and generated instance fallbacks. */
+  logicalRefdes?: string;
   sourceRefdes?: string;
   refdes: string;
   pattern: string;
@@ -61,6 +63,8 @@ export interface AltiumVia {
   sizeMm: number;
   drillMm: number;
   netName: string;
+  /** 源过孔锁定状态，仅在导入时求工艺作用域。 */
+  locked?: boolean;
   tentTop: boolean;
   tentBot: boolean;
   /**
@@ -421,6 +425,8 @@ export interface AltiumRegion {
 }
 
 export interface AltiumPoly {
+  /** 失效的未铺阻焊边界不能代替实际填充岛。独立线弧保留在各自的记录中。 */
+  invalidMaskBase?: boolean;
   /** AD 铺铜次序，独立于 Region 引用的 Polygon 记录下标。 */
   pourIndex?: number;
   /** 仅在 Polygon 启用 REMOVENECKS 且阈值有效时提供。 */
@@ -520,6 +526,8 @@ export interface AltiumBody {
   x2dMm: number;
   y2dMm: number;
   rot2dDeg: number;
+  /** 显式投影面，缺失时沿用所属封装的安装面。 */
+  projection?: number;
 }
 
 export interface AltiumNetClass {

@@ -188,6 +188,21 @@ test("单精度弦长缩短时，半圆仍经过指定方向的弧中点", async
   }
 });
 
+test("半圆原始直径精确但单位圆弦长缩短时仍保留弧中点", async () => {
+  // SVG 的两端可精确表示。按半径归一化时，两个绝对坐标发生不同方向的取整。
+  const f = Math.fround, scale = f(1 / 2000);
+  assert.equal(f(65500) - f(61500), 4000);
+  assert.ok(f(65500 * scale) - f(61500 * scale) < 2);
+  const head = "%FSLAX45Y45*%%MOMM*%%ADD10C,0.05*%D10*G75*";
+  for (const [mode, flag, mid] of [["G02", 0, 3000], ["G03", 1, 7000]] as const) {
+    const read = async () => Buffer.from(head + "X6550000Y500000D02*" + mode + "X6150000Y500000I-200000J0D01*M02*");
+    const [film] = (await plotGerber(await openFilms([{ name: "arcs.gbr", read }]))).layers;
+    const arc = "2000 2000 0 0 " + flag + " ";
+    assert.ok(film.svg.includes("A " + arc + "63500 " + mid + " " + arc + "61500 5000"));
+    assert.match(film.svg, /stroke-width="50"/);
+  }
+});
+
 test("AD 小整圆在单精度直径缩短时保留四个极值和闭合点", async t => {
   const file = path.join(temp(t), "circle.GM6");
   const head = "%FSLAX25Y25*%%MOIN*%%ADD12C,0.00591*%%ADD13C,0.00394*%G75*";

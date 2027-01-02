@@ -1,8 +1,10 @@
+import { isBigEndian16, decodeBigEndian16 } from "./bigEndian16.js";
 import { resolveInternalPads172 } from "./internalPads172.js";
 import { normalizeNestedFaces } from "./nestedFaces.js";
-import { isLayout15, isLayout25 } from "./layout25.js";
+import { isLayout142, isLayout15, isLayout25 } from "./layout25.js";
 import { loadAllegro15 } from "./scan15.js";
 import { readDrillSymbols16 } from "./drillSymbols16.js";
+import { resolveArcJunctions16 } from "./arcJunctions16.js";
 import { linkBases16, linkBases172 } from "./baseLinks16.js";
 import { resolveThermalPins, resolveTopSolderPad } from "./thermalConnection.js";
 /** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 and 25.1 have separate header layouts. */
@@ -11,7 +13,8 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { u32 } from "./buf.js";
-import { drawingShapes16 } from "./drawingShapes16.js";
+import { drawingShapes16, placedMaskArcs16 } from "./drawingShapes16.js";
+import { resolveFilmFrames } from "./filmFrames.js";
 import { projectFilms172 } from "./films172.js";
 import { silkFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
@@ -75,15 +78,20 @@ export function isAllegroBrdFile(filePath: string): boolean {
     return false;
   }
   if (data.length < kSniffOff + 3) return false;
+  if (isBigEndian16(data)) return true;
   const magic = u32(data, 0);
   const masked = maskedMagic(magic);
-  if (masked < 0x00120000 || masked > 0x00160100) return false;
+  if ((!isLayout142(masked) && masked < 0x00120000) || masked > 0x00160100) return false;
   if (u32(data, kDbKindOff) !== kDbKindBoard) return false;
   const sniff = sniffOffset(magic);
   if (data.length < sniff + 3) return false;
   const region = data
     .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))
     .toString("latin1");
+  // Do not open other 14.x variants or a library carrying an editor history.
+  if (isLayout142(masked)) return /^(?:all|bat)v14-2/.test(region);
+  // Layout 转 16.6 的原板可以只有 l2a 版本标识，仍需满足上面的 BOARD 类型。
+  if (masked === 0x00131500 && region.startsWith("l2av16-6")) return true;
   const tag = region.slice(0, 3);
   // DBDoctor can overwrite every editor tag in a 17.2 board’s fixed version slot.
   if (masked === 0x00140400 && region.startsWith("dbdv17-2")) return true;
@@ -101,11 +109,12 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   if (!isAllegroBrdFile(absolute)) {
     throw new AllegroImportError("不是可识别的 Allegro .brd：" + absolute);
   }
-  const data = fs.readFileSync(absolute);
+  const rawBoard = fs.readFileSync(absolute);
+  const data = isBigEndian16(rawBoard) ? decodeBigEndian16(rawBoard) : rawBoard;
   // Parse object offsets and coordinate scales from the same in-memory file image.
   const magic = u32(data, 0);
   const masked = maskedMagic(magic);
-  if (expected && (masked !== expected.layout || createHash("sha256").update(data).digest("hex") !== expected.digest)) {
+  if (expected && (masked !== expected.layout || createHash("sha256").update(rawBoard).digest("hex") !== expected.digest)) {
     throw new AllegroImportError("制片板版本或摘要与双 BRD 回执不符。");
   }
   const sniff = sniffOffset(magic);
@@ -173,12 +182,12 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     notes,
   };
   // Native16: 16.0–16.6; 15.x has its own object layout; 17.2 artwork `0x140400`–`0x140700`.
-  const layout15 = isLayout15(masked);
+  const layout15 = isLayout142(masked) || isLayout15(masked);
   const native16 = masked >= 0x00130000 && masked < 0x00140000;
   const explicitPins = (masked >= 0x00140400 && masked <= 0x00140700) || isLayout25(masked);
   if (!layout15 && !native16 && !explicitPins) {
     throw new AllegroImportError(
-      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Allegro 15、Native16、17.2 0x140400–0x140700 或 25.1 0x160100）`,
+      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Allegro 14.2、15、Native16、17.2 0x140400–0x140700 或 25.1 0x160100）`,
     );
   }
   let nativeIndex: NativeIndex | undefined;
@@ -225,6 +234,19 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   if (layout15) return board;
   // Graphics and text share the completed layer map from either source layout.
   const film = native16 ? silkFilm16(data, objectStart, board, widths, films) : undefined;
+  // 16.0 大端板未建任何胶片时，零宽丝印采用显示轮廓的 0.1 mm 笔宽并取整到板格。
+  // 仅按原板实际类及面别投影，不读取外部胶片，也不覆盖已声明的零笔宽。
+  if (film && data !== rawBoard && !u32(data, 0xb0)) {
+    const unit = units.rawToMm(1);
+    const widthMm = Math.max(1, Math.round(0.1 / unit)) * unit;
+    for (const onBottom of [false, true]) {
+      const codes = onBottom ? [0xf609, 0xf001, 0xfa0d] : [0xf709, 0xf101, 0xfb0d];
+      widths.set(onBottom ? "SILK_BOTTOM" : "SILK_TOP", widthMm / units.unitToMm());
+      film.silkFaces.set(onBottom, true);
+      for (const code of codes) film.drawingFilms.set(code, { use: "silk", onBottom, widthMm });
+    }
+    board.notes.push("16.0 大端板无制片定义，零宽丝印使用 0.1 mm 显示笔宽并对齐板格");
+  }
   board.gfx = readGfx(board, data, widths, film?.silkFaces);
   // 17.2 的零笔宽铜字取当前铜胶片的未定义线宽，不能套用丝印或其它层的制片笔。
   if (masked === 0x140400) films.forEach((film,layer) => {
@@ -235,6 +257,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   // 板级 OUTLINE 标签单独验证完整源链，按胶片明确选择的层写入。
   if (film) {
     const { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms } = film;
+    // 放置实例的原生阻焊开窗与装配视图分开发布。禁止把板级或定义侧图形重复投影。
+    for (const opening of placedMaskArcs16(data, objectStart, board, film)) board.gfx.push(opening);
     const view = film.placementFilm;
     if (view?.boardLayers) {
       board.explicitPlacementTop = true;
@@ -273,6 +297,16 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
         const paste = target.use === "pastemask", side = Number(target.onBottom);
         const viaCode = (paste ? 0xfb12 : 0xfd12) - side*256;
         const slot = (paste ? -3 : -1) - side;
+        // 物理过孔槽叠印在同面阻焊上。只复制普通盘，不沿用铜层避让与热焊盘。
+        const layer = side ? board.copperCount-1 : 0;
+        if (!paste && members.has(viaCode) && members.has(layer*256+18)) {
+          for (const via of board.vias) {
+            const regular = via.layerGeometries.find(g=>g.layerIndex===layer);
+            if (!regular || regular.sizeXMm<=0 || regular.sizeYMm<=0) continue;
+            const {figType,sourceFigType,sizeXMm,sizeYMm,offsetXMm,offsetYMm,outline} = regular;
+            via.layerGeometries.push({layerIndex:slot,figType,sourceFigType,sizeXMm,sizeYMm,offsetXMm,offsetYMm,outline});
+          }
+        }
         if (!members.has(viaCode)) {
           for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
         }
@@ -298,8 +332,20 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
       const other = (g: {use?: string; onBottom?: boolean; placementAll?: boolean; fabSheet?: number}) =>
         g.fabSheet !== fabSheet ||
         (g.use ?? "silk") !== use || !!g.onBottom !== onBottom || !!g.placementAll !== !!placementAll;
-      board.gfx = board.gfx.filter(other);
-      board.texts = board.texts.filter(other);
+      // 制造丝印只接管本面丝印。保留原封装已有的放置/装配投影，不将图签复制到这些层。
+      const shared = use === "silk" && target.manufacturing;
+      board.gfx = board.gfx.filter(g => {
+        if (other(g)) return true;
+        if (!shared || g.filmMember16 || !g.placeWith || g.placeWith === "film") return false;
+        g.auxiliaryOnly = true;
+        return true;
+      });
+      board.texts = board.texts.filter(t => {
+        if (other(t)) return true;
+        if (!shared || t.filmMember16 || !t.packagePin) return false;
+        t.auxiliaryOnly = true;
+        return true;
+      });
       // 清理旧图层后再展开 NC 符号，保留新建的独立笔画和文字。
       if (target.use === "dimension" && nativeIndex) {
         const markers = readDrillSymbols16(nativeIndex, board, target.boardLayers, target.widthMm, target);
@@ -341,6 +387,9 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   if (native16) linkBases16(data, objectStart, board);
   else if (explicitPins) linkBases172(data, objectStart, board);
   normalizeCoveredAllegroVoids(board);
+  if (native16) resolveArcJunctions16(board);
+  // 开窗只读取完成覆盖裁剪的实际铜面。
+  if (masked===0x140400) resolveFilmFrames(board);
   // 同目录出片日志按原始片名和极性绑定。毫米出片保持毫米网格，负片无热闪时用普通盘清除。
   const plot = readCopperPlotOptions(absolute, films);
   board.filmMetric = plot.metricOutput;

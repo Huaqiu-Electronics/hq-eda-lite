@@ -334,6 +334,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   const units = board.units;
   const layout16 = board.segLayout16;
   const shapeFirstOff = layout16 ? kShapeFirstOff16 : kShapeFirstOff17;
+  const native172 = data.length >= 4 && (u32(data,0) >>> 8) === 0x1404;
   // Native16：用对象索引识别 BRANCH→NET（含空名 NET）；17.x 无此索引需求。
   let nativeIndex: NativeIndex | null = null;
   if (layout16) {
@@ -383,9 +384,13 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     const subclass = data[i + 3]!;
     const outlineSubclass = subclass === kSubOutline || subclass === kSubDesignOut;
     // BOUNDARY 不作铜皮，但无官方 BOARD 板框时可作为机械外框（AL0043）。
-    // AL0411 的 DESIGN_OUTLINE 落在 class 0x0e，仍是闭合板框，不能因 class 丢掉。
+    // 没有正式板框时，17.2 的 PACKAGE KEEPIN 也可能是唯一覆盖放置区的机械边界。
+    // 仅允许对齐的闭合候选参与非铜评分，不能把普通封装图形或局部禁布区升为板框。
+    const packageLimit = layerClass === 0x0a && subclass === kSubDesignOut && u32(data, 0) === 0x140400
+      && !board.fpDefKeys.has(u32(data, i + kShapeParentOff));
+    const keepIn = (layerClass === 0x0e && outlineSubclass) || packageLimit;
     if (layerClass !== kClassEtch && layerClass !== kClassBoard && layerClass !== kClassBoundary
-        && !(layerClass === 0x0e && outlineSubclass && data[i + 1] === 0 && (i & 3) === 0)) continue;
+        && !(keepIn && data[i + 1] === 0 && (i & 3) === 0)) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax) continue;
     const first = u32(data, i + shapeFirstOff);
@@ -393,7 +398,10 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     // 不可在 arcs 缺首段时直接 reject——板框/ETCH 真环可能只在 lines 图可闭合
     //（41 L8 缺岛；BOARD 坏弧断链）。
     const copper = layerClass === kClassEtch;
-    if (copper && board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
+    // 17.2 的 BOARD SHAPE 可挂在封装定义下。板框只采用板坐标中的放置副本，
+    // 避免同面积的模板先进入评分，把整板取景扩展到封装原点。
+    if ((copper || (native172 && layerClass === kClassBoard)) &&
+        board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
     const head = findSeg(arcs, first, key);
     const circle = copper && head ? etchCircle(head, key, units) : undefined;
     let ring = head && !circle
@@ -521,13 +529,15 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     // 板级 LINE 的哨兵与 SHAPE 不同，封装局部线不能替代板级胶片轮廓。
     if (hasBoardShapes && u32(data, i + 12) !== u32(data, 0x5c)) continue;
     // 定义侧 OUTLINE 线位于定义坐标系，板上只绘制放置实例的副本。
-    if (nativeIndex && board.fpDefKeys.has(u32(data, i + 12))) continue;
+    if ((nativeIndex || native172) && board.fpDefKeys.has(u32(data, i + 12))) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax) continue;
     const first = u32(data, i + (layout16 ? 20 : 24));
     let ring = findSeg(arcs, first, key) ? walkSegRing(first, key, arcs, units) : null;
     let ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
-    if (!ringOk && findSeg(lines, first, key)) {
+    // 开放的板框描边可能以直线起笔、经过圆弧再沿拼板边缘延伸。
+    // 纯直线图到首弧就会断链，不得用它的前缀覆盖已读到的混合路径。
+    if (!ringOk && !ring?.arcs.some(edge => edge.isArc) && findSeg(lines, first, key)) {
       ring = walkSegRing(first, key, lines, units);
       ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
     }

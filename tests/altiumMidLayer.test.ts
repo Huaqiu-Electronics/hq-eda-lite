@@ -134,7 +134,10 @@ test("component placement faces retain package geometry outside copper", () => {
   const src = board();
   const pts = rect(1, 12).map(e => ({ xMm: e.x1, yMm: e.y1, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false }));
   for (const altiumLayer of [1, 32]) {
-    src.bodies.push({ altiumLayer, pts, name: "", compIndex: -1, heightMm: 2 } as typeof src.bodies[number]);
+    src.bodies.push({
+      altiumLayer, pts, name: "", compIndex: -1, heightMm: 2, modelId: "", modelName: "",
+      standoffMm: 0, rotXDeg: 0, rotYDeg: 0, rotZDeg: 0, dzMm: 0, x2dMm: 0, y2dMm: 0, rot2dDeg: 0,
+    });
   }
   const saved = reopen(src);
   const layers = saved.rows("area_figure").filter(r => +r.figure_type === 5).map(r => +r.layer_id);

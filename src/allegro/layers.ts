@@ -1,5 +1,6 @@
 /** ETCH layer list (AllegroLayerMap.cpp) and V5 conductor ids. */
 
+import { isLayout142, isLayout15 } from "./layout25.js";
 import { u32 } from "./buf.js";
 import { mmToStore } from "../kicad/layers.js";
 
@@ -41,7 +42,7 @@ export function etchLayerTypeFromFlags(flags: number): "signal" | "plane" {
   return flags & 0x8000 ? "signal" : "plane";
 }
 
-/** 15.x class tables use `00 a8 NN 00` plus 32-byte inline names, not the 16.x `0x2A` key. */
+/** 14.2/15.x class tables use `00 a8 NN 00` plus 32-byte inline names, not the 16.x `0x2A` key. */
 function readEtchLayerEntries15(data: Buffer): EtchLayerEntry[] {
   const hits: EtchLayerEntry[][] = [];
   for (let at = 0x1200; at + 4 + 2 * 36 <= data.length; at += 4) {
@@ -77,7 +78,7 @@ export function readEtchLayerEntries(
 ): EtchLayerEntry[] {
   if (data.length < 4) throw new Error("Allegro 头部截断");
   const magic = u32(data, 0) & 0xffffff00;
-  if (magic >= 0x00120000 && magic < 0x00130000) return readEtchLayerEntries15(data);
+  if (isLayout142(magic) || isLayout15(magic)) return readEtchLayerEntries15(data);
   // 16.0/16.2/16.3 keep 32-byte inline names; 16.5/16.6 share the 12-byte keyed layout.
   const inlineNames = magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00;
   const v166 = magic === 0x00131500 || magic === 0x00131000;

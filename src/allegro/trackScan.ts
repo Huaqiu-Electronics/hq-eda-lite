@@ -93,7 +93,7 @@ class TrackIndex {
     return u32(this.data, at);
   }
 
-  find(key: number, owner: number, type: number): number {
+  find(key: number, owner: number, type: number, layer?: number): number {
     const list = this.records.get(key);
     if (!list) return -1;
     let result = -1;
@@ -101,6 +101,8 @@ class TrackIndex {
       if (type >= 0 && (this.word(at) & 255) !== type) continue;
       if (owner !== 0 && this.word(at + 12) !== owner) continue;
       if (type === 0x28 && ((this.word(at) >>> 16) & 255) !== 6) continue;
+      // 端点的键也可能出现在段数据中。先按所属层排除无关记录，再检查唯一性。
+      if (layer !== undefined && this.word(at) >>> 24 !== layer) continue;
       if (result >= 0) return -1;
       result = at;
     }
@@ -227,15 +229,14 @@ export function readTracks(
       skippedTracks++;
       continue;
     }
-    // Match V5 NativeTrack16: thermal TRACK (bit 0x8000 at +16) must resolve a
-    // unique conductor SHAPE owner at +28/+40; else soft-skip (no Direct/Relief guess).
+    // 热桥的两个端点只在本 TRACK 的分支和物理层内解析导体 SHAPE。
+    const layer = index.word(at) >>> 24;
     const thermal = (index.word(at + 16) & 0x8000) !== 0;
     let owner = 0;
     let thermalBad = false;
     if (thermal) {
       for (const end of [index.word(at + 28), index.word(at + 40)]) {
-        const shape = index.find(end, 0, 0x28);
-        if (shape < 0 || ((index.word(shape) >>> 16) & 255) !== 6) continue;
+        if (index.find(end, index.word(at + 12), 0x28, layer) < 0) continue;
         if (owner !== 0 && owner !== end) {
           thermalBad = true;
           break;
@@ -247,7 +248,6 @@ export function readTracks(
         continue;
       }
     }
-    const layer = index.word(at) >>> 24;
     if (layer >= board.copperCount) {
       skippedTracks++;
       continue;

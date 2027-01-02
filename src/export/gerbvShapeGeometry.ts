@@ -9,11 +9,25 @@ import {
   type Polyline,
   type SegInput,
 } from "./geomSample";
+import { LayerType } from "../kicad/layers";
 import { circleFrom3 } from "../kicad/scanUtil";
 import { MM_TO_DBU, dbuMm } from "./gerbvCommon";
 
 import { strokePoly, strokeSegs } from "./gerbvStroke";
 export { strokePoly, strokeSegs };
+
+/**
+ * V5 的 KicadModelWrite 在元件区存放估算的三维器件体，diameter_mm 表示体高。
+ * 二维图只消费源 CrtYd 图形。保留有原始用途的区域，不能按层号排除整层。
+ */
+export function isKicadModelBody(row: Record<string, string>): boolean {
+  if (cellInt(row, "figure_type") !== 5 || cellInt(row, "geometry_type") !== 4 ||
+      cellInt(row, "is_filled") !== 1 || row.usage_raw || !(cellNum(row, "diameter_mm") > 0)) return false;
+  const layer = cellInt(row, "layer_id");
+  // 三维体的板面与元件区须成对，原始图形和没有板面标记的图形仍正常出图。
+  return (layer === LayerType.ComponentAreaTop && row.corner_usage === "top") ||
+    (layer === LayerType.ComponentAreaBottom && row.corner_usage === "bottom");
+}
 
 type ContourTarget = GerbvPolygon | GerbvHole;
 

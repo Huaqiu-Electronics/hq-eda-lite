@@ -1,3 +1,4 @@
+import { padRuleMatches } from "../src/altium/write/padRuleScope";
 import { LayerType } from "../src/altium/layers";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -15,6 +16,36 @@ import { barcodeAreas, code128Runs } from "../src/altium/write/barcode";
 import { code39Runs, barcodeCaptions, barcodeLayout } from "../src/export/gerbvBarcode";
 import { pasteIslands } from "../src/altium/write/graphicAreas";
 import { pasteAreaGap } from "../src/altium/write/pads";
+import { fillAltiumRuleFromProps } from "../src/altium/ruleScan";
+import type { AltiumRule } from "../src/altium/types";
+
+// 两种孔边标志相反时，外扩量和基径必须一起切换。序列化后检查顶底两面的实体尺寸。
+test("the selected pad mask mode owns both the expansion and its reference edge", () => {
+  for (const ruleHole of [false, true]) {
+    const board = emptyAltiumBoard();
+    const rule = {} as AltiumRule;
+    assert.ok(fillAltiumRuleFromProps(new Map(Object.entries({
+      RULEKIND: "SolderMaskExpansion", SCOPE1EXPRESSION: "All", EXPANSION: "0.1mm",
+      SOLDERMASKFROMHOLE: String(ruleHole),
+    })), rule));
+    board.rules.push(rule);
+    for (const mode of ["Rule", "Manual"]) {
+      const props = new Map(Object.entries({
+        LAYER: "MULTILAYER", X: mode === "Rule" ? "3mm" : "6mm", Y: "1mm", XSIZE: "2mm", YSIZE: "2mm",
+        HOLESIZE: "1mm", SOLDERMASKEXPANSIONMODE: mode, SOLDERMASKEXPANSION_MANUAL: "0.2mm",
+        SOLDERMASKEXPANSIONFROMHOLEEDGE: String(!ruleHole),
+      }));
+      assert.ok(commitAsciiPad(props, [], board.pads, { maxMidIdx: 0, hasBottom: false }));
+    }
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(board, edit);
+    const saved = new BoardEdit(edit.serialize());
+    for (const layer of [LayerType.SoldermaskTop, LayerType.SoldermaskBottom]) {
+      const sizes = saved.rows("pad_geometry").filter(r => Number(r.layer_id) === layer).map(r => Number(r.width_mm));
+      assert.deepEqual(sizes.sort((a, b) => a - b), ruleHole ? [1200000, 2400000] : [1400000, 2200000]);
+    }
+  }
+});
 
 // 两个绝对值的 AU 尾数都是 45，转为三位 mil 后落在相反的半格侧。
 test("the decimal mil stage precedes signed 2.5 coordinate formatting", () => {
@@ -221,4 +252,25 @@ test("captioned codes round-trip as a barcode with one child label and no geomet
   assert.equal(caption.runs, "");
   assert.equal(caption.width, 10);
   assert.equal(caption.reversed, true);
+});
+
+// 以同一对象检查位号、封装和网络。引号内的 Or 和转义单引号不得被当成分隔符。
+test("pad process expressions require every clause to parse before accepting a match", () => {
+  const board = emptyAltiumBoard();
+  const props = new Map(Object.entries({ LAYER: "TOP", X: "2mm", Y: "1mm", XSIZE: "1mm", YSIZE: "1mm" }));
+  assert.ok(commitAsciiPad(props, [], board.pads, { maxMidIdx: 0, hasBottom: false }));
+  const pad = board.pads[0]!;
+  pad.netName = "A Or B";
+  const ok = (s: string) => padRuleMatches(board, pad, s);
+  assert.ok(ok("not IsVia") && ok("(IsPad)") && ok("InNet('A Or B')"));
+  assert.ok(!ok("IsVia") && !ok("Component=U1"));
+  board.comps.push({ refdes: "U1", pattern: "Q'FN", sourceDesc: "", fpDesc: "", libRef: "",
+    xMm: 0, yMm: 0, angleDeg: 0, onBottom: false, nameOn: true, commentOn: false });
+  pad.compIndex = 0;
+  board.componentClasses = new Map([["GROUP", new Set(["U1"])]]);
+  for (const exp of ["Component = u1", "(InComponentClass('Group'))", "HasFootprint('Q''FN')",
+    "IsPad and (InComponent('R1') OR InComponent('U1'))"]) assert.ok(ok(exp), exp);
+  // 匹配前缀后仍须处理其余输入。未知谓词、尾随运算符和错误对象类型都不能生效。
+  for (const exp of ["Component=U10", "Component=U1 and IsVia", "Not IsVia Or IsPad", "InComponent('U1') Or",
+    "InComponent('U1') Or IsLocked", "IsVia and (InComponent('U1'))", "HasFootprint('U1')"]) assert.ok(!ok(exp), exp);
 });

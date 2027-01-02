@@ -341,7 +341,14 @@ export function altiumMinPolygonArea(props: PropMap, enabled = isTrue(props.get(
   return Number.isSafeInteger(area) && area > 0 ? area : undefined;
 }
 
+/** 未铺且已失效的阻焊边界仍占据原记录下标，实际区域稍后由该下标关联。 */
+export function invalidMaskBase(props: PropMap, layer: number): boolean {
+  return (layer === 37 || layer === 38) && props.get("POURINDEX")?.trim() === "-1" &&
+    props.get("COPPERINVALIDATE")?.trim().toUpperCase() === "TRUE";
+}
+
 export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly: AltiumPoly): boolean {
+  poly.invalidMaskBase = false;
   poly.pourIndex = altiumPourIndex(props);
   poly.neckWidthMm = altiumNeckWidthMm(props);
   poly.minPolygonArea = altiumMinPolygonArea(props);
@@ -357,6 +364,7 @@ export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
   poly.altiumLayer = layer;
+  poly.invalidMaskBase = invalidMaskBase(props, layer);
   poly.name = decodePackedName(props.get("NAME") ?? "").trim();
   const netRaw = (props.get("NET") ?? "").trim();
   if (netRaw && netRaw.toLowerCase() !== "none") {

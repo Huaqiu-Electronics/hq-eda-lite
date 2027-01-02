@@ -1,7 +1,7 @@
 /** 17.x byte-scan vias (ScanTracks::scanVias). */
 
 import { i32, u32 } from "./buf.js";
-import { indexPadstackOffsets, indexPadstackRefs, readPadGeom17, resolvePadstackOffset } from "./padGeom17.js";
+import { bottomDrillMask172, drillMaskLayers172, indexPadstackOffsets, indexPadstackRefs, readPadGeom17, resolvePadstackOffset } from "./padGeom17.js";
 import { readFiguresForPad } from "./padFig17.js";
 import { readThermalFigures } from "./thermalFigures16.js";
 import { readStringTable } from "./strings.js";
@@ -92,7 +92,10 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
     if (geom) {
       via.sizeMm = Math.max(geom.xMm, geom.yMm);
       if (geom.drillMm > 0.01) via.drillMm = geom.drillMm;
-      for (const layer of geom.layers) {
+      // 实例引用优先核验所属 VIA，直接定义不得被同号引用改变。
+      const ref=padOffByKey.has(pad) ? -1 : padRefByKey.get(pad) ?? -1;
+      const opening=bottomDrillMask172(data,board,ref,padOff,key);
+      for (const layer of drillMaskLayers172(geom.layers,opening)) {
         via.layerGeometries.push(layer);
         if (layer.layerIndex < 0) continue;
         if (via.layerFromIndex < 0) via.layerFromIndex = layer.layerIndex;

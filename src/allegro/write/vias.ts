@@ -15,7 +15,8 @@ function techKey(layers: AllegroPadLayer[]): string {
     .filter((l) => l.layerIndex < 0)
     .map(
       (l) =>
-        `${l.layerIndex}:${l.figType}:${l.sizeXMm.toFixed(4)}:${l.sizeYMm.toFixed(4)}`,
+        [l.layerIndex,l.figType,l.sourceFigType,...[l.sizeXMm,l.sizeYMm,l.offsetXMm ?? 0,l.offsetYMm ?? 0]
+          .map(mmToStore),...l.outline.flatMap(p=>[p.xMm,p.yMm])].join(":"),
     )
     .join("|");
 }
@@ -140,26 +141,9 @@ function ensureViaStack(
       writeCircle(lid, scope, thermal, "4");
     }
   }
-  const writeTech = (layerId: number, scope: string, source: AllegroPadLayer) => {
-    const circle = Math.abs(source.sizeXMm - source.sizeYMm) < 1e-4;
-    const w = mmToStore(source.sizeXMm);
-    const h = mmToStore(source.sizeYMm);
-    const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
-    ctx.edit.table("pad_geometry").add({
-      id: gid,
-      layer_scope: scope,
-      layer_id: String(layerId),
-      pad_use_type: "1",
-      geometry_type: circle ? "2" : source.figType === 5 || source.figType === 6 ? "1" : "2",
-      shape_class: circle ? "circle" : "rect",
-      width_mm: String(w),
-      height_mm: String(h),
-      diameter_mm: String(circle ? w : 0),
-      corner_radius_mm: "0",
-      rotation_deg: "0",
-    });
-    ctx.edit.addNode(gid, stackNode);
-  };
+  // 工艺层沿用焊盘的形状编码，长圆、矩形及局部偏移不可简化为外径。
+  const writeTech = (layerId:number, scope:string, source:AllegroPadLayer) =>
+    writeGeom(layerId,scope,source,"1");
   for (const source of layers) {
     if (source.layerIndex === -1) writeTech(1000, "Solder_Top", source);
     else if (source.layerIndex === -2) writeTech(1001, "Solder_Bottom", source);

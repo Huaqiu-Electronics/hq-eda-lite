@@ -278,7 +278,9 @@ export function fillAsciiText(
   const strokeJc6InsetAfterAnchor = (isFrame || text.invertedRect) &&
     !defaultFrame && stroke && justCode === 6 ? text.fmt.strokeWidthMm : 0;
   // 正片排版框与字号按源 AU 一次换算。缺少显式尺寸时仍使用两角恢复出的框。
-  if (isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.TrueType) {
+  const strokeFrame = isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.Stroke;
+  if (strokeFrame || (isFrame && !text.invertedRect && !text.inverted && text.fmt.fontType === AltiumFontType.TrueType)) {
+    if (strokeFrame) text.fmt.strokeWidthMm = auToMmRaw(asciiLenAu(props.get("STROKEWIDTH") || props.get("WIDTH") || ""));
     const size = asciiLenAu(props.get("HEIGHT") ?? "");
     const w = asciiLenAu(props.get("INVRECTWIDTH") ?? "");
     const h = asciiLenAu(props.get("INVRECTHEIGHT") ?? "");
@@ -310,6 +312,12 @@ export function fillAsciiText(
       Number(props.get("UNIONINDEX") ?? 0) !== 0);
   // 与 Texts6 一致，显式中心独立于局部墨区。保留字号和宽高的 AU 精度。
   if (inkAnchor && lengthAu("HEIGHT") > 0) text.heightMm = auToMmRaw(lengthAu("HEIGHT"));
+  // 未捕捉的基线没有独立的中心坐标。尺寸只用于复核设备网格，不影响定位。
+  if (freeTtf && !text.fmt.bold && !text.fmt.italic && justCode === 5 &&
+      props.has("ADVANCESNAPPING") && !centeredTtf && lengthAu("TEXTBORDERMARGIN") === 0 &&
+      Number(props.get("UNIONINDEX") ?? 0) === 0) {
+    setFreeTextInkSize(text, auToMmRaw(lengthAu("INVRECTWIDTH")), auToMmRaw(lengthAu("INVRECTHEIGHT")), false);
+  }
   if (centeredTtf && justCode === 5 && hasAxes && lengthAu("TEXTBORDERMARGIN") === 0 && Number(props.get("UNIONINDEX") ?? 0) === 0) {
     const widthMm = auToMmRaw(lengthAu("INVRECTWIDTH"));
     const heightMm = auToMmRaw(lengthAu("INVRECTHEIGHT"));
@@ -343,18 +351,19 @@ export function fillAsciiText(
   if (!isFrame && !jcMoved && text.invertedRect && justCode === 5 &&
       text.fmt.fontType === AltiumFontType.TrueType && border?.trim() && asciiLenMm(border) >= 0) {
     applyAutoKnockout(text, asciiLenMm(border));
-  } else if (!isFrame && text.invertedRect && justCode === 3 &&
+  } else if (!isFrame && text.invertedRect && (hasAxes ? justCode === 3 : justCode !== 5) &&
       text.fmt.fontType === AltiumFontType.TrueType) {
     // 与 Texts6 保持相同的整数源精度。缺尺寸时保留按两角计算的框。
     const raw = (key: string) => auToMmRaw(lengthAu(key));
     text.xMm = raw("X");
     text.yMm = raw("Y");
-    // 捕捉点缺省或与基线重合时，框角留给基线、边距和字形下伸量。
-    if (hasJc && (Math.abs(raw("JUSTIFICATIONCENETERX") - text.xMm) > 1e-9 ||
-        Math.abs(raw("JUSTIFICATIONCENETERY") - text.yMm) > 1e-9)) {
-      text.boxOrigin = { xMm: raw("JUSTIFICATIONCENETERX"), yMm: raw("JUSTIFICATIONCENETERY") };
+    // 无独立框角时以源基线为锚，保持坐标 (0,0) 与缺省的区别。
+    text.boxOrigin = hasJc
+      ? { xMm: raw("JUSTIFICATIONCENETERX"), yMm: raw("JUSTIFICATIONCENETERY") }
+      : { xMm: text.xMm, yMm: text.yMm };
+    if (text.boxOrigin.xMm === text.xMm && text.boxOrigin.yMm === text.yMm) {
+      text.fmt.strokeWidthMm = Math.max(0, raw("INVERTEDTTTEXTBORDER"));
     }
-    if (border?.trim() && asciiLenMm(border) >= 0) text.fmt.strokeWidthMm = asciiLenMm(border);
     if (lengthAu("HEIGHT") > 0) text.heightMm = raw("HEIGHT");
     if (lengthAu("INVRECTWIDTH") > 0 && lengthAu("INVRECTHEIGHT") > 0) {
       text.boxWidthMm = raw("INVRECTWIDTH");
@@ -368,7 +377,14 @@ export function fillAsciiText(
   } else {
     applyAltiumTextAnchor(text, justCode, justValid, boxW);
   }
-  if (isFrame && spacing === "0") insetTextFrame(text, asciiLenMm(props.get("TEXTBORDERMARGIN") ?? border ?? ""));
+  // 自由字底中捕捉点只使用显式正字边距，反白描边不是正字的边距。
+  if (centeredTtf && hasAxes && justCode === 6 && spacing === "0") {
+    insetTextFrame(text, auToMmRaw(lengthAu("TEXTBORDERMARGIN")));
+  }
+  if (isFrame && spacing === "0") {
+    const inset = props.get("TEXTBORDERMARGIN") ?? border ?? "";
+    insetTextFrame(text, strokeFrame ? auToMmRaw(asciiLenAu(inset)) : asciiLenMm(inset));
+  }
   if (strokeJc6InsetAfterAnchor > 0 && (text.inverted || text.invertedRect || !/\n[\s\S]/.test(text.text))) {
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,

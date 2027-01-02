@@ -1,3 +1,4 @@
+import { renderCompositeEtch } from "./gerbvCompositeEtch";
 import { indexFixedCopper } from "./midLayerAreas";
 import { MidLayerCopper } from "./midLayerCopper";
 import { rectClearIndex } from "./gerbvRectClear";
@@ -762,6 +763,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     }
     emitPlaneHoleFlash(ensure(lid), flash, true);
   }
+  if (exportProfile.vendor === "allegro") renderCompositeEtch(context);
   if (lateIslands.length) {
     const islandLpc = { ...pourLpcOptsFromProfile(exportProfile), sample: sampleOpts };
     // 同序保留原来的遍历次序，不从几何或网络推测岛孔归属。
