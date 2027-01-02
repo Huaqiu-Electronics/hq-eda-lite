@@ -4680,17 +4680,17 @@ void main() {
       }
     }
     if (sel?.component || sel?.symbol) {
-      const refs = /* @__PURE__ */ new Set();
+      const refs2 = /* @__PURE__ */ new Set();
       for (const it of out) {
-        if (it.kind === "\u5668\u4EF6" && it.label) refs.add(it.label);
-        else if (it.refdes) refs.add(it.refdes);
+        if (it.kind === "\u5668\u4EF6" && it.label) refs2.add(it.label);
+        else if (it.refdes) refs2.add(it.refdes);
         else if (it.key?.startsWith("pad:")) {
           const p = scene.pads?.[Number(it.key.slice(4))];
           const rd = padRefDes(scene, p);
-          if (rd) refs.add(rd);
+          if (rd) refs2.add(rd);
         }
       }
-      for (const rd of refs) {
+      for (const rd of refs2) {
         const padIdx = [];
         for (let i = 0; i < (scene.pads || []).length; i++) {
           if (padRefDes(scene, scene.pads[i]) === rd) padIdx.push(i);
@@ -5546,7 +5546,17 @@ void main() {
       const key = c.id != null ? String(c.id) : c.refdes ? String(c.refdes) : "";
       const pads = key && padsByRoot.get(key) || [];
       if (c.pin_bounds === null && !pads.length && !c.body_contours?.length && !c.com_def_id && !c.has_step) continue;
-      const pins = !pads.length && Array.isArray(c.pin_bounds) && c.pin_bounds.length === 4 ? c.pin_bounds : null;
+      let pins = Array.isArray(c.pin_bounds) && c.pin_bounds.length === 4 && c.pin_bounds.every(Number.isFinite) ? c.pin_bounds : null;
+      if (pins && pads.length) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const p2 of pads) {
+          x0 = Math.min(x0, p2.x);
+          y0 = Math.min(y0, p2.y);
+          x1 = Math.max(x1, p2.x);
+          y1 = Math.max(y1, p2.y);
+        }
+        if (x0 <= pins[0] + 1e-3 && y0 <= pins[1] + 1e-3 && x1 >= pins[2] - 1e-3 && y1 >= pins[3] - 1e-3) pins = null;
+      }
       const angle = pins ? 0 : (Number(c.angle) || 0) * Math.PI / 180;
       const ca = Math.cos(angle), sa = Math.sin(angle);
       const ox = Number(c.x) || 0, oy = Number(c.y) || 0;
@@ -5554,7 +5564,7 @@ void main() {
       let minBy = Infinity;
       let maxBx = -Infinity;
       let maxBy = -Infinity;
-      for (const p2 of pads) {
+      for (const p2 of pins ? [] : pads) {
         const x = (p2.x - ox) * ca + (p2.y - oy) * sa;
         const y = (p2.y - oy) * ca - (p2.x - ox) * sa;
         const r = (Number(p2.rot) || 0) * Math.PI / 180 - angle;
@@ -5566,7 +5576,7 @@ void main() {
         maxBx = Math.max(maxBx, x + hw);
         maxBy = Math.max(maxBy, y + hh);
       }
-      if (pins && pins.every(Number.isFinite)) {
+      if (pins) {
         minBx = pins[0] - ox - 0.25;
         minBy = pins[1] - oy - 0.25;
         maxBx = pins[2] - ox + 0.25;
@@ -5607,6 +5617,20 @@ void main() {
       );
       if (p) {
         parts.push(p);
+        expand(verts);
+        bodyN++;
+      }
+    }
+    for (const outline of sc2d.outlines || []) {
+      const body = outline.free_body;
+      if (!body || outline.kind !== "package" || !outline.points?.length || bodyN >= maxBody) continue;
+      const h = Math.min(body.height > 1e-4 ? body.height : bodyH, 12);
+      const start = body.bottom ? -0.03 - h : thick + 0.03;
+      const verts = [];
+      if (!appendPrism(outline.points, [], start, start + h, verts)) continue;
+      const part = packPart(`body_mechanical_${bodyN}`, "body", [0.42, 0.44, 0.48], outline.layer_id, verts);
+      if (part) {
+        parts.push(part);
         expand(verts);
         bodyN++;
       }
@@ -34215,6 +34239,153 @@ void main() {
     return { success: meshes.length > 0, meshes };
   }
 
+  // webview/stepBatches.js
+  var refs = (s) => Array.from(s.matchAll(/'[^']*'|#(\d+)/g), (m) => Number(m[1])).filter(Boolean);
+  var assigned = (s, type) => s?.slice(s.indexOf("=") + 1).trimStart().startsWith(type);
+  function indexStep(text) {
+    const start = /\bDATA\s*;/i.exec(text);
+    if (!start || /MAPPED_ITEM/i.test(text)) return;
+    const head = start.index + start[0].length;
+    const geometry = /* @__PURE__ */ new Set();
+    const records = [], breps = [], colors = [], styles = [], links = [], definitions = [], edges = [];
+    const entities = /#(\d+)\s*=\s*(\w*)\s*(?:[^'\/;]|'(?:''|[^'])*'|\/\*[\s\S]*?\*\/)*;/g;
+    entities.lastIndex = head;
+    for (let m; m = entities.exec(text); ) {
+      const id = Number(m[1]);
+      if (!id || id > 8e6 || records[id]) return;
+      records[id] = m[0];
+      switch (m[2]) {
+        case "MANIFOLD_SOLID_BREP":
+        case "BREP_WITH_VOIDS":
+        case "SHELL_BASED_SURFACE_MODEL":
+        case "FACE_BASED_SURFACE_MODEL":
+          geometry.add(id);
+          break;
+        case "ADVANCED_BREP_SHAPE_REPRESENTATION":
+          breps.push(id);
+          break;
+        case "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION":
+          colors.push(id);
+          break;
+        case "STYLED_ITEM":
+          styles.push([id, refs(m[0]).at(-1)]);
+          break;
+        case "SHAPE_REPRESENTATION_RELATIONSHIP":
+          links.push(id);
+          break;
+        case "SHAPE_DEFINITION_REPRESENTATION":
+          definitions.push(id);
+          break;
+        case "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION":
+          edges.push(id);
+          break;
+      }
+    }
+    if (!definitions.length || styles.length && !colors.length) return;
+    return { head, records, geometry, styles, colors, definitions, edges, links, breps };
+  }
+  function planBatches({ records, definitions, edges, links, breps }) {
+    const get = (id) => refs(records[id]).slice(1);
+    if (!edges.length) {
+      if (breps.length !== 1 || definitions.length !== 1 || links.length > 1) return;
+      const [brep] = breps, [definition] = definitions;
+      const target = get(definition).at(-1);
+      if (target !== brep && (!links.length || !get(links[0]).includes(brep) || !get(links[0]).includes(target))) return;
+      const items2 = get(brep), context = items2.pop();
+      if (items2.length < 2 || !items2.every((i) => assigned(records[i], "MANIFOLD_SOLID_BREP"))) return;
+      return { items: items2, brep, init(start, overrides) {
+        if (start && links.length) overrides.set(definition, records[definition].replace(/#\d+(\s*\)\s*;)/, "#" + brep + "$1"));
+        return start ? [definition, context] : [definition, context, ...links];
+      } };
+    }
+    const byProduct = /* @__PURE__ */ new Map(), byShape = /* @__PURE__ */ new Map(), parents = /* @__PURE__ */ new Map();
+    for (const id of definitions) {
+      const [pds, shape] = get(id), product = get(pds).at(-1);
+      if (!product || byProduct.has(product) || byShape.has(shape)) return;
+      byProduct.set(product, id);
+      byShape.set(shape, product);
+    }
+    for (const id of edges) {
+      const pds = get(id)[1], occurrence = get(pds).at(-1);
+      const [parent, child] = get(occurrence);
+      if (!byProduct.has(child) || !byProduct.has(parent) || parents.has(child)) return;
+      parents.set(child, { parent, id });
+    }
+    const items = [], covered = /* @__PURE__ */ new Set();
+    for (const link of links) {
+      const shapes = get(link);
+      let child = byShape.get(shapes[0]) || byShape.get(shapes[1]);
+      if (!child) return;
+      const branch = [link, byProduct.get(child)];
+      covered.add(child);
+      while (parents.has(child)) {
+        if (branch.length > 512) return;
+        const { parent, id } = parents.get(child);
+        covered.add(parent);
+        branch.push(id, byProduct.get(parent));
+        child = parent;
+      }
+      items.push(branch);
+    }
+    if (items.length < 2 || covered.size !== definitions.length) return;
+    return { items, init: () => [] };
+  }
+  function subset(line, items) {
+    return line.replace(/\(\s*#\d+(?:\s*,\s*#\d+)*\s*\)/, "(" + items.map((n) => "#" + n).join(",") + ")");
+  }
+  function readSolidBatches(occt, text) {
+    const data = indexStep(text);
+    if (!data) return;
+    const plan = planBatches(data);
+    if (!plan) return;
+    const { head, records, geometry, styles, colors } = data;
+    const { items, init, brep } = plan;
+    const meshes = [];
+    const palette = colors.map((id) => [id, refs(records[id]).slice(1, -1)]);
+    const table = new TextDecoder("latin1").decode(Uint8Array.from({ length: 256 }, (_, i) => i));
+    const bytes = new Map(Array.from(table, (c, i) => [c, i]));
+    for (let cursor = 0; cursor < items.length; ) {
+      const start = cursor;
+      const selected = new Set(brep ? [brep] : []);
+      const overrides = /* @__PURE__ */ new Map();
+      const visit = (stack) => {
+        while (stack.length) {
+          const id = stack.pop();
+          if (selected.has(id)) continue;
+          const line = overrides.get(id) || records[id];
+          if (!line) throw Error("STEP reference #" + id);
+          selected.add(id);
+          geometry.delete(id);
+          for (const ref of refs(line)) if (!selected.has(ref)) stack.push(ref);
+        }
+      };
+      visit(init(start, overrides));
+      do {
+        const item = items[cursor++];
+        visit(brep ? [item] : item.slice());
+      } while (cursor < items.length && selected.size < 105e3);
+      if (brep) overrides.set(brep, subset(records[brep], items.slice(start, cursor)));
+      const paint = new Set(styles.filter(([, target]) => selected.has(target)).map(([id]) => id));
+      for (const [id, list] of palette) {
+        const keep = list.filter((i) => paint.has(i));
+        if (!keep.length) continue;
+        if (keep.length !== list.length) overrides.set(id, subset(records[id], keep));
+        visit([id]);
+      }
+      const lines = [text.slice(0, head)];
+      for (const id of selected) lines.push(overrides.get(id) || records[id]);
+      lines.push("ENDSEC;", "END-ISO-10303-21;");
+      const str = lines.join("\n");
+      const raw = new Uint8Array(str.length);
+      for (let i = 0; i < str.length; i++) raw[i] = str.charCodeAt(i) < 128 ? str.charCodeAt(i) : bytes.get(str[i]);
+      const part = occt.ReadStepFile(raw, null);
+      if (!part?.success || !part.meshes?.some((m) => m.index?.array?.length >= 3)) return;
+      meshes.push(...part.meshes);
+    }
+    if (geometry.size) return;
+    return { success: true, meshes };
+  }
+
   // webview/board3dStep.js
   var import_meta2 = {};
   var occtPromise = null;
@@ -34370,13 +34541,61 @@ void main() {
     }
     return group;
   }
+  function localBrepBytes(bytes) {
+    const text = new TextDecoder("latin1").decode(bytes);
+    if (/[\d.]e[+-]?\d/.test(text)) {
+      const token = /'(?:''|[^'])*'|"[^"]*"|\/\*[\s\S]*?\*\/|[(,=\s][+-]?(?:\d+(?:\.\d*)?|\.\d+)(e)[+-]?\d+(?=\s*[,);])/g;
+      let copy;
+      for (const match2 of text.matchAll(token)) {
+        if (!match2[1]) continue;
+        copy ??= new Uint8Array(bytes);
+        copy[match2.index + match2[0].indexOf("e")] = 69;
+      }
+      if (copy) bytes = copy;
+    }
+    if (/NEXT_ASSEMBLY_USAGE_OCCURRENCE|MAPPED_ITEM|ITEM_DEFINED_TRANSFORMATION/i.test(text)) return bytes;
+    const rep = /\bADVANCED_BREP_SHAPE_REPRESENTATION\s*\(\s*(?:'(?:''|[^'])*'|\$)\s*,\s*\(\s*(#\d+)(\s*,\s*)(#\d+)\s*\)\s*,/ig;
+    const match = rep.exec(text);
+    if (!match || rep.exec(text)) return bytes;
+    const item = (id) => new RegExp(id + "\\s*=\\s*([A-Z0-9_]+)\\s*\\(([^;]*)\\)\\s*;", "i").exec(text);
+    const first = item(match[1]), second = item(match[3]);
+    const axisFirst = first?.[1] === "AXIS2_PLACEMENT_3D";
+    const axis = axisFirst ? first : second;
+    if (axis?.[1] !== "AXIS2_PLACEMENT_3D" || (axisFirst ? second : first)?.[1] !== "MANIFOLD_SOLID_BREP") return bytes;
+    const refs2 = axis[2].match(/#\d+/g);
+    if (refs2?.length !== 3) return bytes;
+    const vectors = refs2.map((id) => {
+      const data = item(id)?.[2].match(/\(([^()]+)\)\s*$/);
+      return data?.[1].split(",").map(Number) || [];
+    });
+    if (vectors.some((v) => v.length !== 3 || !v.every(Number.isFinite))) return bytes;
+    const standard = [0, 0, 0, 0, 0, 1, 1, 0, 0];
+    if (vectors.flat().every((v, i) => Math.abs(v - standard[i]) < 1e-9)) return bytes;
+    const end = match.index + match[0].lastIndexOf(match[3]);
+    const start = end - match[2].length - match[1].length;
+    const result = new Uint8Array(bytes);
+    result.fill(
+      32,
+      axisFirst ? start : start + match[1].length,
+      axisFirst ? end : end + match[3].length
+    );
+    return result;
+  }
   function readOcctMesh(occt, bytes) {
-    const result = occt.ReadStepFile(bytes, null);
+    const local = localBrepBytes(bytes);
+    if (local.length >= 48 * 1024 * 1024) {
+      try {
+        const batches = readSolidBatches(occt, new TextDecoder("latin1").decode(local));
+        if (batches) return batches;
+      } catch {
+      }
+    }
+    const result = occt.ReadStepFile(local, null);
     const meshes = result?.meshes || [];
     if (!meshes.some((m) => m.index?.array?.length === 0)) return result;
     const count = (list) => list.filter((m) => (m.index?.array?.length ?? m.attributes?.position?.array?.length ?? 0) > 0).length;
     try {
-      const finer = occt.ReadStepFile(bytes, {
+      const finer = occt.ReadStepFile(local, {
         linearDeflectionType: "absolute_value",
         linearDeflection: 0.01,
         angularDeflection: 0.25

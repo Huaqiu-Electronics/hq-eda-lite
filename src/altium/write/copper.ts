@@ -1,3 +1,4 @@
+import Clipper from "../../kicadToVenus/vendor/clipper.cjs";
 import { arcSweep } from "../../board/copper/fields";
 import type { AltiumPt, AltiumSheet } from "../types.js";
 import {
@@ -13,6 +14,20 @@ import { AltiumPourOrder } from "./pourOrder.js";
 
 /** `ARCRESOLUTION`≤0.1 mil 时金标铜皮保留 G02/G03（AD005）。 */
 const COPPER_KEEP_ARC_RES_MM = 0.00254;
+
+/** 单条无孔实铜的非零填充域先独立成岛，避免其反向子环抵消同网其它实铜。 */
+export function solidIslands(points: AltiumPt[]): AltiumPt[][] {
+  if (points.length < 4 || points.some(p => p.isArc)) return [points];
+  const path = points.map(p => ({ X: mmToStore(p.xMm), Y: mmToStore(p.yMm) }));
+  const parts: { X: number; Y: number }[][] = Clipper.Clipper.SimplifyPolygon(path, Clipper.PolyFillType.pftNonZero);
+  // 单域保留原序。负向路径是内孔，不能把它当作新的正片岛。
+  if (parts.length < 2 || parts.some(p => p.length < 3 || Clipper.Clipper.Area(p) <= 0)) return [points];
+  // 只有同时存在正、负绕数才会在同网叠加时相消。仅共用顶点的同向轮廓保持单岛。
+  for (const rule of [Clipper.PolyFillType.pftPositive, Clipper.PolyFillType.pftNegative]) {
+    if (!Clipper.Clipper.SimplifyPolygon(path, rule).length) return [points];
+  }
+  return parts.map(part => part.map(p => linePt(p.X / 1e6, p.Y / 1e6)));
+}
 
 function linePt(xMm: number, yMm: number): AltiumPt {
   return {
@@ -437,7 +452,11 @@ export function writeCopper(ctx: WriteCtx): void {
     const voids = holes.map(h => closedPts(plotIslandRing(h, board.sheet)));
     // 量化使外环或某个孔退化时，整组保留设计坐标，不能只删掉孔。
     const intact = plotted.length >= 3 && holes.every((h, i) => h.length < 3 || voids[i]!.length >= 3);
-    writeActualIsland(ctx, pourNode, actual, 1, intact ? plotted : outline, intact ? voids : holes);
+    const boundary = intact ? plotted : outline;
+    const inner = intact ? voids : holes;
+    // 只拆分独立实铜的实际外环，显式孔和编辑边界均保持来源关系。
+    const domains = inner.length ? [boundary] : solidIslands(boundary);
+    domains.forEach((ring, j) => writeActualIsland(ctx, pourNode, actual, j + 1, ring, inner));
     holeContours += holes.filter(h => h.length >= 3).length;
     pourWritten++;
   }

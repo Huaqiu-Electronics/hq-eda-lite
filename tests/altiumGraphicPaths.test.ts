@@ -279,6 +279,28 @@ test("explicit zero stroke width is stored and plotted as a zero aperture", asyn
   }
 });
 
+test("铜层的禁布直线、开弧及整圆只在禁布层显示，重开工程仍保留源笔宽", () => {
+  const src = emptyAltiumBoard();
+  // 顶面开弧、底面整圆和内层长线各保留一个，避免按形状或所在面漏掉约束。
+  src.lines.push({ altiumLayer: 2, keepout: true, widthMm: 1.27,
+    x1Mm: 3, y1Mm: 4, x2Mm: 5, y2Mm: 6 });
+  for (const altiumLayer of [1, 32]) {
+    const fullCircle = altiumLayer === 32;
+    src.arcs.push({ altiumLayer, keepout: true, netName: "", widthMm: 0.0254,
+      cxMm: 8, cyMm: 4, radiusMm: 2, startDeg: 0, endDeg: fullCircle ? 360 : 90, fullCircle });
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const paths = saved.rows("graphic_path");
+  assert.equal(paths.length, 3);
+  // 禁布层可显示约束，所有铜层及板框都不得生成多余的正片。
+  assert.ok(paths.every(p => Number(p.layer_id) === LayerType.Keepout1));
+  assert.deepEqual(paths.map(p => Number(p.line_width_mm)), [1270000, 25400, 25400]);
+  assert.equal(paths.filter(p => p.usage_raw === "altium_keepout_arc").length, 2);
+  assert.equal(saved.rows("trace_path").length, 0);
+});
+
 test("MultiLayer 的禁布弧和线不进入板框，普通轮廓保留原层", () => {
   const src = emptyAltiumBoard();
   // 同一层和几何只改变禁布标志，避免根据直径或形状判断用途。

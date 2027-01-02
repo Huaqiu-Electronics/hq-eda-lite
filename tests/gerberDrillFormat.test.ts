@@ -72,3 +72,68 @@ test("M71 和 M72 兼容刀径前后的进给与转速字段，钻身重复单�
   assert.equal(metric.unit, "mm");
   assert.deepEqual([metric.x, metric.y, metric.w, metric.h].map(v => Math.round(v * 1000)), [900, -3700, 600, 600]);
 });
+
+test("同行换刀后保留首孔和槽，G00 空移不会多钻一孔", async () => {
+  const header = "M72,TZ\nT01F10S20C0.02\nT02C0.04F30S40\n%\n";
+  // 对照 V5 的 drillUnits，第二个槽仅指定终点 X，沿用同一行空移的 Y。
+  const separate = await drill(header + "T01\nX10000Y-5000\nT02\nX20000Y-5000G85X25000Y-5000\n" +
+    "T01\nG00X15000Y-5000\nG01X17000\n");
+  const combined = await drill(header + "T01X10000Y-5000\nT02X20000Y-5000G85X25000Y-5000\n" +
+    "T01G00X15000Y-5000\nG01X17000\n");
+  assert.equal(combined.svg, separate.svg);
+  assert.deepEqual(combined.notes, separate.notes);
+});
+
+test("头部 ICI 控制初始增量模式，G90 和 G91 可以在铣槽之后切换", async () => {
+  const header = "METRIC\nT1C1.0\n";
+  // 与 V5 routing 共用坐标。增量槽终点是 (4, 2)，其后两个钻孔位于 (8, 2)、(10, 2)。
+  const body = "T1\nG00X1.0Y2.0\nM15\nG01X3.0Y0.0\nM16\nG05\nG90\nX8.0Y2.0\nG91\nX2.0Y0.0\n";
+  const abs = await drill(header + "%\n" + body.replace("G01X3.0Y0.0", "G01X4.0Y2.0"));
+  const inc = await drill(header + "ICI,ON\n%\n" + body);
+  assert.equal(inc.svg, abs.svg);
+  // M95 同样结束头部，注释不改变最后一个有效的 ICI 设置。
+  const off = await drill(header + "ICI,ON\r\nICI,OFF\r\n;ICI,ON\r\nM95\r\n" + body);
+  assert.equal(off.svg, (await drill(header + "%\n" + body)).svg);
+  assert.notEqual(off.svg, inc.svg);
+});
+
+test("LZ 超宽时整层报错，声明更宽格式和显式小数仍可预览", async () => {
+  const head = "METRIC,LZ\nT1C0.4\n%\nT1\n";
+  // 省略尾零后 10463 既可能是 104.63 也可能是 1046.3，不能凭最长坐标猜测。
+  await assert.rejects(drill(head + "X001Y001\nX-1003808Y10463\n"), /超出定点位数/);
+  await assert.rejects(drill(head + "X001Y001G85Y+1045845\n"), /超出定点位数/);
+  const explicit = await drill(head + "; X12345678\nX-1003.808Y1046.3\n");
+  for (const format of [";FILE_FORMAT=4:3\n" + head, head.replace(",LZ", ",LZ,0000.000")]) {
+    const fixed = await drill(format + "X-1003808Y10463\n");
+    assert.equal(fixed.svg, explicit.svg);
+  }
+});
+
+test("重复孔使用相对孔距，末孔位置供后续省略轴继续使用", async () => {
+  const header = "METRIC\nT1C0.6\n%\nG90\nT1\nX10.0Y5.0\n";
+  const repeat = await drill(header + "R3X2.5\nR2Y-1.25\nX20.0\n");
+  const list = await drill(header + "X12.5Y5.0\nX15.0Y5.0\nX17.5Y5.0\nX17.5Y3.75\nX17.5Y2.5\nX20.0Y2.5\n");
+  assert.equal(repeat.svg, list.svg);
+  // 英制 LZ 的双轴步距应按原位宽读取，两种增量声明在 R 后仍有效。
+  for (const mode of ["%\nG91\n", "ICI,ON\nM95\n"]) {
+    const head = "INCH,LZ\nT1C0.02\n" + mode + "T1\nX01Y02\n";
+    const inc = await drill(head + "R02X001Y-002\nX001\n");
+    assert.equal(inc.svg, (await drill(head + "X001Y-002\nX001Y-002\nX001\n")).svg);
+  }
+});
+
+test("无效的重复孔指令不会留下部分钻孔或把图案偏移当成孔距", async () => {
+  const head = "METRIC\nT1C0.6\n%\nT1\nX10.0Y5.0\n";
+  for (const line of ["R10000X1.0", "R2", "R2M02X2.5", "R9999X1.0\n".repeat(11)]) {
+    await assert.rejects(drill(head + line + "\n"), /重复孔指令无效/);
+  }
+  // 注释里的 R 不参与计数，零次重复也不改变落点。
+  const same = await drill(head + ";R9X0.5\nR0Y2.0\nX20.0\n");
+  assert.equal(same.svg, (await drill(head + "X20.0\n")).svg);
+});
+
+test("零刀径重复孔只推进落点，换刀后继承末孔的横坐标", async () => {
+  const layer = await drill("METRIC\nT1C0.0\nT2C0.6\n%\nT1\nX1.0Y2.0\nR3X2.0\nT2\nY4.0\n");
+  assert.deepEqual(layer.notes, ["已跳过 4 条零刀径钻铣指令，请核对刀具表"]);
+  assert.deepEqual([layer.x, layer.y, layer.w, layer.h].map(v => Math.round(v * 1000)), [6700, 3700, 600, 600]);
+});

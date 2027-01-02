@@ -39,11 +39,11 @@ export function writeModels(edit: BoardEdit, data: Buffer) {
     return offset >= 24 && data.readUInt16LE(offset - 22) === code ? data.readUInt32LE(offset - 12) : 0;
   };
   const poses = new Map<number, number[]>();
-  for (const m of text.matchAll(/(?:MM|MIL|INCH),[+\d., -]{6,200}/gi)) {
+  for (const m of text.matchAll(/(?:MM|MILS?|INCH),[+\d., -]{6,200}/gi)) {
     const id = owner(m.index, 0x346);
     if (!id) continue;
     const [unit, ...values] = m[0].split(",");
-    const scale = unit!.toUpperCase() === "MM" ? 1 : unit!.toUpperCase() === "MIL" ? 0.0254 : 25.4;
+    const scale = unit!.toUpperCase() === "MM" ? 1 : unit!.toUpperCase() === "INCH" ? 25.4 : 0.0254;
     const pose = values.map((v, i) => Number(v) * (i < 3 ? scale : 1));
     if (pose.length === 6 && pose.every(Number.isFinite)) poses.set(id, pose);
   }
@@ -52,7 +52,11 @@ export function writeModels(edit: BoardEdit, data: Buffer) {
     const name = fields[0]!;
     const size = Number(fields[7]);
     if (!/\.ste?p$/i.test(name) || !Number.isInteger(size) || size < 32 || size > 128 * 1024 * 1024) continue;
-    const hint = text.slice(Math.max(0, m.index - 160), m.index).split("!PKG=")[1];
+    // VIEW 的 PKG 仅筛选当前视图，不能将其绑定到后续碰巧相邻的 STEP 文件。
+    const prefix = text.slice(Math.max(0, m.index - 160), m.index);
+    const tag = prefix.lastIndexOf("!PKG=");
+    const hint = tag < 0 || prefix.slice(prefix.lastIndexOf("\0", tag) + 1, tag).includes("VIEW=")
+      ? "" : prefix.slice(tag + 5);
     const pkg = hint && hint.length < 160 && hint.includes("!") ? stem(hint.split("!")[0]!) : "";
     // 文件记录的三元组是颜色。没有装配属性时沿用模型原点。
     const pose = poses.get(owner(m.index, 0x345));

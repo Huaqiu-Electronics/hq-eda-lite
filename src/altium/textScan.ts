@@ -7,7 +7,7 @@ import { altiumPlotMmFromAu, auToMm, auToMmRaw, parseLenMm, parseProps, rd16, rd
 import {
   applyAltiumTextAnchor,
   applyAltiumTextJustAlignOnly, applyAutoKnockout, insetTextFrame, keepAltiumImportedText, setFreeTextInkSize,
-  normalizeAltiumFontFamily,
+  hasAltiumParameter, normalizeAltiumFontFamily,
   strokeLocalInsetDeltaMm,
 } from "./textUtil.js";
 
@@ -506,6 +506,11 @@ export function parseAltiumTexts(
     }
     let usedJc = false;
     const hasAxes = body.length >= 252;
+    // 工程参数的左侧捕捉点不随串展开而移动。静态笔画字直接使用已排好的基线。
+    const variableStroke = free && text.fmt.fontType === AltiumFontType.Stroke && hasAltiumParameter(text.text);
+    const snapStroke = variableStroke && text.compIndex < 0 && hasAxes && body[240] !== 0 &&
+      (justCode === 1 || justCode === 3);
+    if (snapStroke) text.fmt.strokeWidthMm = auToMmRaw(rdI32(body, 36));
     // 有自由文字标志而没有独立框角时，X/Y 是基线。中心自动反白继续按实际字形包围。
     const baselineRect = body.length > 230 && !isFrame && text.invertedRect &&
       (hasAxes ? justCode === 3 : justCode !== 5);
@@ -525,11 +530,11 @@ export function parseAltiumTexts(
       }
       text.textBaseline = "baseline";
       usedJc = true;
-    } else if (hasAxes && (isFrame || text.invertedRect || centeredTtf || inkAnchor)) {
-      const anchorMm = freeTtf ? auToMmRaw : auToMm;
+    } else if (hasAxes && (isFrame || text.invertedRect || centeredTtf || inkAnchor || snapStroke)) {
+      const anchorMm = freeTtf || snapStroke ? auToMmRaw : auToMm;
       const jcX = anchorMm(rdI32(body, 244));
       const jcY = anchorMm(rdI32(body, 248));
-      if (inkAnchor || centeredTtf || Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6) {
+      if (inkAnchor || centeredTtf || snapStroke || Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6) {
         text.xMm = jcX;
         text.yMm = jcY;
         applyAltiumTextJustAlignOnly(text, justCode);
@@ -560,6 +565,7 @@ export function parseAltiumTexts(
       if (usedJc) applyAltiumTextJustAlignOnly(text, justCode);
     } else if (!usedJc) {
       applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
+      if (variableStroke) text.textBaseline = "baseline";
     }
     // 自由字的底中捕捉点位于外缘。沿局部纵轴应用单边距，不创建排版框。
     if (centeredTtf && hasAxes && justCode === 6 && body[231] === 0) {

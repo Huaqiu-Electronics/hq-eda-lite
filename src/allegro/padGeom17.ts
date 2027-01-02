@@ -60,35 +60,12 @@ function isCopperFig(type: number): boolean {
   );
 }
 
-/**
- * Donut → 单环接缝多边形（FreePoly / earcut 填成圆环，中心不填）。
- * 外圆先回到角 0，再沿同一射线切入内圆并原路返回，接缝面积为 0。
- * 若在最后一瓣直接跳进内圆，两条径向边错开 360°/n，圆环缺一瓣。
- */
-function donutOutlineMm(outerMm: number, innerMm: number): AllegroPt[] {
-  const outerR = outerMm * 0.5;
-  const innerR = innerMm * 0.5;
-  if (!(outerR > 0.01) || !(innerR > 0) || !(innerR < outerR - 1e-4)) return [];
-  const kSeg = 32;
-  const twoPi = Math.PI * 2;
-  const at = (radius: number, angle: number): AllegroPt => ({
-    xMm: radius * Math.cos(angle),
-    yMm: radius * Math.sin(angle),
-    isArc: false,
-    cxMm: 0,
-    cyMm: 0,
-    radiusMm: 0,
-    clockwise: false,
-    widthMm: 0,
-  });
-  const ring: AllegroPt[] = [];
-  for (let i = 0; i < kSeg; i++) ring.push(at(outerR, (twoPi * i) / kSeg));
-  // 补上外圆最后一瓣；接缝固定在角 0，回程与去程重合。
-  ring.push(at(outerR, 0));
-  ring.push(at(innerR, 0));
-  for (let i = kSeg - 1; i >= 1; i--) ring.push(at(innerR, (twoPi * i) / kSeg));
-  ring.push(at(innerR, 0));
-  return ring;
+/** 外环逆时针，孔环顺时针。四个轴端点各携带到达该点的四分之一圆弧。 */
+function circleArcsMm(diameter: number, clockwise: boolean): AllegroPt[] {
+  const r = diameter / 2;
+  const y = clockwise ? -r : r;
+  const arc = { ...emptyPt(), isArc: true, radiusMm: r, clockwise };
+  return [{ ...arc, xMm: r }, { ...arc, yMm: y }, { ...arc, xMm: -r }, { ...arc, yMm: -y }];
 }
 
 function normalizeDonutLayer(
@@ -101,12 +78,12 @@ function normalizeDonutLayer(
   const outerMm = Math.max(layer.sizeXMm, layer.sizeYMm);
   const innerDbu = slotBase >= 0 && slotBase + 20 <= data.length ? i32(data, slotBase + 16) : 0;
   const innerMm = dbuOk(innerDbu, units) ? units.rawToMm(Math.abs(innerDbu)) : 0;
-  const ring = donutOutlineMm(outerMm, innerMm);
-  if (ring.length < 6) {
+  if (!(innerMm > 0 && innerMm < outerMm)) {
     layer.figType = kFigCircle;
     return;
   }
-  layer.outline = ring;
+  layer.outline = circleArcsMm(outerMm, false);
+  layer.holeOutline = circleArcsMm(innerMm, true);
   layer.figType = kFigShape;
 }
 

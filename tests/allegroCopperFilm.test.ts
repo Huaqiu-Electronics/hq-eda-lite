@@ -226,3 +226,24 @@ test("共享轮廓无法表示的细笔画保留实际制片宽度和单弧方�
   assert.equal(project(0).gfx.length,0);
   assert.equal(project(10).gfx.length,0);
 });
+
+test("16.5 多组 VIA CLASS 沿唯一正片的声明顺序展开，不替代独立铜片", () => {
+  const multi=[0xfd12,0xfc12,0x112,0x12,0xfd0e,0x106,0xfd01];
+  const make=(rows:number[][])=>{
+    const b=fixture(rows,0x131003);
+    for (let i=0;i<rows.length;++i) b.writeUInt32LE(0x38,start+256*i);
+    return b;
+  };
+  const f=read(make([multi]))[1]!;
+  assert.equal(f.pin,false);
+  assert.deepEqual(f.viaMembers,[-1,-2,1,0]);
+  assert.deepEqual(f.drawingFormats,[0xfd0e]);
+  // 负片、跨 ETCH、成员越界、同片重复、混入 PIN 或跨阶段都没有归并依据。
+  const neg=make([multi]);
+  neg.writeUInt32LE(0x10038,start);
+  assert.equal(read(neg)[1],undefined);
+  for (const extra of [6,0x212,0x12,0x10c]) assert.equal(read(make([[extra,...multi]]))[1],undefined);
+  assert.equal(read(make([[0x112,0x106,0x12]]))[1],undefined);
+  assert.equal(read(make([multi,multi]))[1],undefined);
+  assert.equal(read(make([multi,copper]))[1]!.pin,true);
+});

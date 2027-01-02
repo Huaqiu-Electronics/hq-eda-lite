@@ -125,6 +125,11 @@ export type PadContourEdge = {
 export function loadPadGeometryOuterEdges(
   project: { rows(name: string): Row[] },
 ): Map<string, PadContourEdge[]> {
+  return loadPadGeometryEdges(project).outer;
+}
+
+/** 保持原有首外环投影，另索引具有唯一外环和唯一孔环的几何。 */
+export function loadPadGeometryEdges(project: { rows(name: string): Row[] }) {
   type CMeta = {
     padId: string;
     type: number;
@@ -163,6 +168,7 @@ export function loadPadGeometryOuterEdges(
     });
   }
   const out = new Map<string, PadContourEdge[]>();
+  const holes = new Map<string, PadContourEdge[]>();
   for (const [padId, list] of byPad) {
     const outer = list
       .filter((c) => c.type !== 2)
@@ -171,9 +177,11 @@ export function loadPadGeometryOuterEdges(
     const segs = outer.segs.slice().sort((a, b) => a.seq - b.seq);
     if (segs.length >= 3 || (segs.length === 2 && segs.some(s => s.st === 2))) {
       out.set(padId, segs);
+      const hole = list.length === 2 && outer.type === 1 && list.find(c => c.type === 2);
+      if (hole) holes.set(padId, hole.segs.sort((a, b) => a.seq - b.seq));
     }
   }
-  return out;
+  return { outer: out, holes };
 }
 
 /** Polygon consumers need a point view. Sample only here, never in the stored copper ring. */

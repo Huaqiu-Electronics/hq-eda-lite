@@ -63,20 +63,50 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
   const renderPlane = altiumNegPlaneIds.size ? thermalRegions(proj) : undefined;
   // 直径索引只保留每层最大值。Allegro 工艺片需要原始双轴形状以及同层的多次曝光。
   const openings = new Map<string, ReturnType<typeof proj.rows>>();
+  // 包络径仍用于层跨和连通检查。仅在实际曝光时取回本层正式常规盘。
+  const regulars = new Map<string, Map<number, ReturnType<typeof proj.rows>>>();
   if (context.exportProfile.vendor==="allegro") {
     const nodes = proj.rows("object_node");
     const ids = new Map(nodes.map(n=>[n.id,n.object_id]));
     const parent = new Map(nodes.map(n=>[n.object_id,ids.get(n.parent_node_id)]));
     const viaStacks = new Set(proj.rows("via").map(v=>v.padstackdef_id));
     for (const g of proj.rows("pad_geometry")) {
-      if (![1,2].includes(Number(g.pad_use_type)) ||
-          ![MASK_LAYER_TOP,MASK_LAYER_BOTTOM,PASTE_LAYER_TOP,PASTE_LAYER_BOTTOM].includes(Number(g.layer_id))) continue;
+      if (![1,2].includes(Number(g.pad_use_type))) continue;
       const id = parent.get(g.id);
       if (!id || !viaStacks.has(id)) continue;
+      const lid = Number(g.layer_id || 0);
+      if (![MASK_LAYER_TOP,MASK_LAYER_BOTTOM,PASTE_LAYER_TOP,PASTE_LAYER_BOTTOM].includes(lid)) {
+        if (Number(g.pad_use_type) === 1) {
+          if (!regulars.has(id)) regulars.set(id, new Map());
+          const byLayer = regulars.get(id)!;
+          if (!byLayer.has(lid)) byLayer.set(lid, []);
+          byLayer.get(lid)!.push(g);
+        }
+        continue;
+      }
       if (!openings.has(id)) openings.set(id,[]);
       openings.get(id)!.push(g);
     }
   }
+  /** 输入坐标和直径为毫米，工程中的局部偏移已经随导入翻面。 */
+  const flashRegular = (id: string, lid: number, x: number, y: number, diameter: number) => {
+    const img = ensure(lid);
+    const group = regulars.get(id)?.get(lid);
+    if (!group) return img.addFlashCircle(x, y, diameter);
+    // 同层普通盘是已按顺序保存的曝光，不按中心、直径或圆形包络去重。
+    for (const pad of group) {
+      const w = mm(Number(pad.width_mm) || Number(pad.diameter_mm));
+      const h = mm(Number(pad.height_mm) || Number(pad.diameter_mm));
+      const cx = x + mm(Number(pad.offset_x_mm) || 0);
+      const cy = y + mm(Number(pad.offset_y_mm) || 0);
+      if (pad.shape_class === "rect" || pad.shape_class === "oblong") {
+        if (!(w > 0 && h > 0)) throw new Error("非圆过孔盘缺少双轴尺寸");
+        if (pad.shape_class === "rect" && img.addFlashRect) img.addFlashRect(cx, cy, w, h);
+        else if (pad.shape_class === "oblong" && img.addFlashObround) img.addFlashObround(cx, cy, w, h);
+        else throw new Error("写出器不支持指定的非圆过孔光圈");
+      } else if (w > 0 && h > 0) img.addFlashCircle(cx, cy, Math.max(w,h));
+    }
+  };
   /** Allegro via padstack tech openings → Soldermask/Pastemask films. */
   const flashViaTechOpenings = (
     stackId: string,
@@ -318,11 +348,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         }
         // 只限制本层普通盘的正片曝光，过孔对象、孔跨、工艺槽和钻孔独立。
         if (outside?.(cellNum(row,"x_mm"),cellNum(row,"y_mm"),layerPadDbu ?? Math.round(layerOuter*MM_TO_DBU))) continue;
-        ensure(lid).addFlashCircle(
-          x,
-          y,
-          layerOuter,
-        );
+        flashRegular(row.padstackdef_id, lid, x, y, layerOuter);
       }
       // Allegro via soldermask/paste tech slots (padstack −1…−4 → 1000…1003).
       flashViaTechOpenings(row.padstackdef_id, stackPads, x, y);
@@ -457,11 +483,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         }
         // 只限制本层普通盘的正片曝光，过孔对象、孔跨、工艺槽和钻孔独立。
         if (outside?.(cellNum(row,"x_mm"),cellNum(row,"y_mm"),layerPadDbu ?? Math.round(layerOuter*MM_TO_DBU))) continue;
-        ensure(lid).addFlashCircle(
-          x,
-          y,
-          layerOuter,
-        );
+        flashRegular(row.padstackdef_id, lid, x, y, layerOuter);
       }
       flashViaTechOpenings(row.padstackdef_id, stackPads, x, y);
       drillForSpan(viaPlated).addFlashCircle(x, y, hole);

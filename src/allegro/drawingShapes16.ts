@@ -40,7 +40,9 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         put(figures.get(parent)!,i);
       }
     }
-    if (tag === 1 || tag === 0x40000001 || (tag >= 21 && tag <= 23)) {
+    // 16.x 的直线段也可能保留位 30。仅在判型时去掉该位，弧方向仍从源记录读取。
+    const edgeType = !v17 ? tag & ~0x40000000 : tag;
+    if (tag === 1 || tag === 0x40000001 || (edgeType >= 21 && edgeType <= 23)) {
       // 段键只在本 SHAPE、VOID 或填充线链内解析。不同父键的载荷不能遮掉有效段。
       const parent = u32(data,i+12);
       if (!parent) continue;

@@ -128,6 +128,7 @@ export interface GerbvImage {
   ): GerbvImage;
   addFlashCircle(x: number, y: number, diam: number, clear?: boolean): GerbvImage;
   /** 标准 P 光圈的外接圆直径、顶点数和首顶点逆时针角度。 */
+  addFlashAnnulus?(x: number, y: number, outer: number, inner: number, clear?: boolean): void;
   addFlashRegularPolygon?(x: number, y: number, diameter: number, sides: number,
     rotationDeg?: number, clear?: boolean): GerbvImage;
   addFlashRect?(

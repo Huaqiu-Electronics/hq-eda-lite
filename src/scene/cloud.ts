@@ -119,6 +119,8 @@ export function boardToCloud(scene) {
       const pts = xs.map((x, i) => [mm(x), mm(ys[i])]);
       const b = bbox(pts);
       outlines.push({
+        // 机械体仍是普通二维外轮廓，只有三维视图使用其挤出参数。
+        ...(it.free_body && { free_body: it.free_body }),
         points: pts,
         layer_id: lid,
         kind,

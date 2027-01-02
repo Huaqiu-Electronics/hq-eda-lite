@@ -155,6 +155,27 @@ test("signed drill-only pad sizes expand before deciding whether a mask opening 
   }
 });
 
+test("通孔底铜为零时按零基径外扩，非零底盘和按孔边外扩保持独立", () => {
+  const src = emptyAltiumBoard();
+  for (const [index, bottom] of [0, 2, 0].entries()) {
+    const props = new Map(Object.entries({
+      LAYER: "MULTILAYER", X: index*500+"mil", Y: "0mil", XSIZE:"200mil", YSIZE:"200mil",
+      HOLESIZE:"40mil", PLATED:"TRUE", CSEV:"2", CSE:"4mil",
+      SOLDERMASKEXPANSIONFROMHOLEEDGE:String(index===2),
+    }));
+    assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx:2,hasBottom:true}));
+    // 三个焊盘使用相同内层尺寸，不允许由它推断底面开窗。
+    Object.assign(src.pads.at(-1)!, {sizeMidXMm:4,sizeMidYMm:4,sizeBotXMm:bottom,sizeBotYMm:bottom});
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  pushAltiumToBoard(src,edit);
+  const saved = new BoardEdit(edit.serialize());
+  const openings = saved.rows("pad_geometry").filter(r=>r.layer_scope==="Solder_Bottom");
+  // 零底盘、孔径 1.016 mm 和非零底盘 2 mm 均在两侧各外扩 4 mil。
+  assert.deepEqual(openings.map(r=>Number(r.width_mm)).sort((a,b)=>a-b),[203200,1219200,2203200]);
+  assert.ok(openings.every(r=>r.height_mm===r.width_mm));
+});
+
 test("a zero-size drill uses the hole diameter only with explicit hole-edge expansion", () => {
   const src = emptyAltiumBoard();
   for (const edge of [false, true]) {
@@ -328,7 +349,10 @@ test("mask rules use direct class members, manual overrides and the complete pre
     record("|KIND=0|NAME=A'b|M0=U2|"),
     record("|KIND=1|NAME=A'b|M0=u1|M1=U3|"),
     record("|KIND=1|NAME=A'b|SUPERCLASS=TRUE|M0=U2|"),
-  ]), src.netClasses, null, src.componentClasses);
+    record("|KIND=3|NAME=A'b|M0=u2-SH-2|M1=U1-1|"),
+    record("|KIND=3|NAME=Every Land|SUPERCLASS=TRUE|"),
+    record("|KIND=3|NAME=All Pads|SUPERCLASS=FALSE|"),
+  ]), src.netClasses, null, src.componentClasses, src.padClasses);
   assert.deepEqual(src.netClasses.map(c => c.memberNames), [["U2"]]);
   assert.deepEqual([...src.componentClasses!.get("A'B")!], ["U1", "U3"]);
   for (const [i, refdes] of ["U1","U2","U3"].entries()) {
@@ -339,6 +363,19 @@ test("mask rules use direct class members, manual overrides and the complete pre
       X: (100 * i) + "mil", Y: "0mil", CSE: "0mil", CSEV: i === 2 ? "2" : "1",
     })), [], src.pads, {maxMidIdx: 0, hasBottom: false}));
   }
+  // 名称相同的器件类与焊盘类不能互用。未归属焊盘只命中明确声明的超类。
+  const { padRuleMatches } = await import("../src/altium/write/padRuleScope");
+  const named = { ...src.pads[1]!, name: "sh-2" };
+  const free = { ...named, compIndex: -1 };
+  assert.ok(padRuleMatches(src, named, "InPadClass('A''b')"));
+  assert.ok(!padRuleMatches(src, named, "InComponentClass('A''b')"));
+  assert.ok(!padRuleMatches(src, { ...named, name: "2" }, "InPadClass('A''b')"));
+  // 类名不能隐式指定全集。即使名为 All Pads，普通类也不能匹配未列出的自由盘。
+  assert.ok(!padRuleMatches(src, free, "InPadClass('All Pads')"));
+  assert.ok(padRuleMatches(src, free, "InPadClass('Every Land')"));
+  // 即便前一项为真，也要完整解析后续谓词。错误后缀不会抬高规则优先级。
+  assert.ok(!padRuleMatches(src, free, "InPadClass('Every Land') Or IsLocked"));
+  assert.ok(padRuleMatches(src, named, "IsPad And (InPadClass('Empty') Or InPadClass('A''b'))"));
   function rule(scope1: string, priority: number, gapMm: number) {
     src.rules.push({ name: String(priority), kind: "SolderMaskExpansion", style: "", scope1,
       scope2: "All", priority, gapMm, scopeAll: scope1 === "All", enabled: true, widthMm: 0,

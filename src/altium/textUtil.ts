@@ -327,3 +327,8 @@ export function expandAltiumSpecialText(
     if (layerName.trim()) text.text = layerName.trim();
   }
 }
+
+/** 工程参数的完整标识符或引号内的引用。普通小数点、位号和注释不属于工程参数。 */
+export function hasAltiumParameter(text: string): boolean {
+  return /(?:^\.[A-Za-z_]\w*$|'\.[A-Za-z_]\w*')/.test(text);
+}

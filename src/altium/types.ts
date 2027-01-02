@@ -656,6 +656,8 @@ export interface AltiumBoard {
   embeddedFonts: AltiumEmbeddedFont[];
   // KIND=1 是器件类，仅导入求值期间持有位号集合。键和值均为大写。
   componentClasses?: Map<string, Set<string>>;
+  /** KIND=3 独立于器件类，超类仅作用于焊盘。 */
+  padClasses?: { supers: Set<string>; members: Map<string, Set<string>> };
   netClasses: AltiumNetClass[];
   diffPairs: AltiumDiffPair[];
   rules: AltiumRule[];
@@ -691,6 +693,7 @@ export function emptyAltiumBoard(): AltiumBoard {
     models: [],
     embeddedFonts: [],
     componentClasses: new Map(),
+    padClasses: { supers: new Set(), members: new Map() },
     netClasses: [],
     diffPairs: [],
     rules: [],

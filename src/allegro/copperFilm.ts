@@ -22,6 +22,8 @@ export interface CopperFilm {
   pin: boolean;
   /** 胶片声明了本层 VIA CLASS。缺省表示该片不闪过孔。 */
   via: boolean;
+  /** 单层正片上按原生制片顺序展开的 VIA CLASS 槽，负数为上下阻焊。 */
+  viaMembers?: number[];
   /** 独立铜片明确声明的 DRAWING FORMAT、BOARD、PACKAGE 和 PLATING_BAR 等附加成员。 */
   drawingFormats?: readonly number[];
 }
@@ -90,7 +92,18 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     // 17.2 FILMMASKBOTTOM 是工艺子类，不是第 249 个导体。独立铜层仍须唯一。
     // 16.6 和 17.2 的 FILMMASKBOTTOM 是工艺子类，同片 PIN/VIA 仍由物理层号唯一确定。
     const filmMask = (c:number) => (magic === 0x131503 || magic === 0x140400) && (c === 0xf80c || c === 0xf812);
-    const copper = codes.filter(c => [6,12,18].includes(c & 255) && !filmMask(c));
+    const physical = codes.filter(c => [6,12,18].includes(c & 255) && !filmMask(c));
+    // 16.5 单一 ETCH 层可以合印多组 VIA CLASS。仅处理明确的正片、无 PIN、
+    // 同一曝光阶段的过孔槽，跨层 ETCH 或未定义子类不能借此确定目标层。
+    const etches = codes.filter(c => (c & 255) === 6);
+    const viaClasses = codes.filter(c => (c & 255) === 18);
+    const target = etches[0]! >>> 8;
+    const expand = layout === 0x131000 && !(u32(data,at) & 0x10000) && etches.length === 1
+      && viaClasses.length > 1 && viaClasses.includes(target*256+18)
+      && codes.every(c => c === etches[0] || c === 0xfd01 || c === 0xfd0e || c === target*256+0x14 ||
+        ((c & 255) === 18 && (c === 0xfd12 || c === 0xfc12 || (c >>> 8) < layers.length)))
+      && codes.indexOf(viaClasses[viaClasses.length-1]!) < codes.indexOf(etches[0]!);
+    const copper = expand ? physical.filter(c => (c >>> 8) === target) : physical;
     const layer = copper[0]! >>> 8;
     const kinds = copper.map(c => c & 255);
     if (!copper.length || !kinds.includes(6) || new Set(kinds).size !== kinds.length ||
@@ -106,7 +119,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     });
     const anti = codes.filter(skipAnti).length;
     const formats = extras.length &&
-      codes.length === copper.length + codes.filter(filmMask).length + extras.length + Number(codes.includes(0xfd01)) + anti
+      codes.length === physical.length + codes.filter(filmMask).length + extras.length + Number(codes.includes(0xfd01)) + anti
       ? extras : undefined;
     // 只读与当前 FILM 双向互指的完整组，成员不得重叠标志字段。
     // +45 控制其他选项，不能把 +44 整个字当作布尔值。
@@ -123,12 +136,15 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
       outline: codes.includes(0xfd01), tooling: codes.includes(0xfa01),
       composite: codes.some(c => ![1,4,6,12,18].includes(c & 255)),
       pin: kinds.includes(12), via: kinds.includes(18),
+      ...(expand ? { viaMembers:viaClasses.map(c => c===0xfd12 ? -1 : c===0xfc12 ? -2 : c>>>8) } : {}),
     });
   }
   if (technical) technical.topSolderPad=solder.length===1 && solder[0]!;
   for (const [key,width] of pending)
     if (width!==undefined && width>=0) technical?.pens.set(key,width);
   return choices.map((list,i) => {
+    // 存在本层的其它候选时，保留既有选择流程，不用复合片打破平局。
+    if (list.length > 1) list = list.filter(f=>!f.viaMembers);
     // 同一导体层的多张原生铜片可能极性相反，出片记录必须唯一对应其中一张。
     if (layout === 0x140400 && list.length > 1 && plotted) {
       const selected = list.filter(f => plotted.get(f.name) === f.negative);

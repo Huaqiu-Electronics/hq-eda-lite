@@ -500,15 +500,16 @@ function ensureStack(
   // CUSE+CSB：底阻焊可独立（含负扩张，AD008）；否则与顶面相同。
   const maskExpBot = pad.solderBotFromCuse ? pad.solderExpBotMm : maskExpTop;
   // 顶阻焊跟 Top 铜；top=0（如 X2）→ 开窗直径=2×exp（金标 Top 0.13）。
-  // 底阻焊跟 Bot 铜（无则 Mid）；bot=mid=0 勿继承 top（AD063 安装孔底金标 C0.1=2×0.05，
-  // 继承 top7.4 → C7.5 ×4 ≈177 mm²）。X2 bot=1.524 → 1.654=1.524+2×0.065。
+  // 通孔焊盘的底面双轴为零表示该面没有铜盘。按零基径外扩，内层尺寸不参与开窗。
+  // 贴片焊盘的缺省尺寸与原有锡膏规则保持一致，按孔边外扩的设置仍优先。
   // 纯孔的钻孔尺寸不属于铜盘。手动和规则外扩都只有 FROMHOLEEDGE 才使用孔径。
   // 负尺寸和零尺寸的外扩结果不同。先保留每轴的有符号基准，再判断开窗是否有面积。
   const holeBase = (x: number, y: number) => ({ x: Math.min(0, x), y: Math.min(0, y) });
   let topMask = pad.holeOnlyPad
     ? holeBase(pad.sizeTopXMm, pad.sizeTopYMm)
     : axisPair(pad.sizeTopXMm, pad.sizeTopYMm) ?? { x: 0, y: 0 };
-  let botMask = pad.holeOnlyPad
+  const emptyBottom = pad.thruHole && pad.sizeBotXMm === 0 && pad.sizeBotYMm === 0;
+  let botMask = pad.holeOnlyPad || emptyBottom
     ? holeBase(pad.sizeBotXMm, pad.sizeBotYMm)
     : axisPair(pad.sizeBotXMm, pad.sizeBotYMm) ??
       axisPair(pad.sizeMidXMm, pad.sizeMidYMm) ?? { x: 0, y: 0 };

@@ -14,9 +14,22 @@ function put(table: Index, key: number, at: number) {
   if (key) table.set(key,table.has(key) ? -1 : at);
 }
 
+/** 独立丝印只投影制片实际选中的本面 BOARD、PACKAGE 和可选位号，不能把装配片的 PIN 带进来。 */
+export function standaloneSilk172(codes: ReadonlySet<number>) {
+  if (codes.size !== 2 && codes.size !== 3) return;
+  for (const onBottom of [false, true]) {
+    const d = onBottom ? 256 : 0;
+    if (codes.has(0xf101-d) && codes.has(0xf709-d) && (codes.size === 2 || codes.has(0xfb0d-d)))
+      return {use:"silk", onBottom} as const;
+  }
+}
+
 /** 识别含 DESIGN_OUTLINE 的单面工艺组。分类后仍按原始成员投影，不能借用普通 OUTLINE。 */
 export function framedFilm172(codes: ReadonlySet<number>) {
   if (!codes.has(0xea01)) return;
+  // 独立设计框和开槽片可以同时选择旧式 OUTLINE。铜片上的轮廓另按物理层处理。
+  if (codes.has(0xe901) && (codes.size === 2 || (codes.size === 3 && codes.has(0xfd01))))
+    return {use:"outline", onBottom:false} as const;
   for (const onBottom of [false,true]) {
     const d = onBottom ? 256 : 0;
     // 不带图签的属性丝印须同时声明器件类型、数值、公差和用户料号，且与位号同面。
@@ -86,7 +99,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const codes = new Set(ids.map(i => u32(data,i) >>> 16));
     const raw = i32(data,at+24);
     if (raw < 0 || ids.length !== codes.size) continue;
-    const member = (!newer ? framedFilm172(codes) : undefined) ??
+    const member = (!newer ? standaloneSilk172(codes) ?? framedFilm172(codes) : undefined) ??
       processFilm16(codes,board.boardSubNames,board.drawingSubNames,board.copperCount,board.manufacturingSubNames);
     // 17.2 也允许无板框的技术片。独立丝印的位号可省，制造笔层必须来自当前板。
     function publish(use: Film["use"], onBottom: boolean, copper?: number) {
@@ -96,9 +109,9 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       }
       const key = [use,onBottom,copper].join("/");
       targets.set(key,targets.has(key) ? null : { use,onBottom,copper,boardLayers:codes,
-        process:use !== "outline",widthMm:board.units.rawToMm(raw) });
+        process:copper === undefined,widthMm:board.units.rawToMm(raw) });
     }
-    if (member && (member.use === "silk" || member.use === "assembly" ||
+    if (member && (member.use === "outline" || member.use === "silk" || member.use === "assembly" ||
         member.use === "pastemask" || member.use === "soldermask" || member.use === "dimension")) {
       publish(member.use,member.onBottom);
       continue;
@@ -161,16 +174,16 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   for (const film of targets.values()) {
     if (!film) continue;
     const members = new Map([...film.boardLayers!].map(k => [k,film]));
-    // The copper writer owns track geometry. Here it only needs the explicit board outline.
-    const view = film.use === "outline" ? { ...film,boardLayers:new Set([0xfd01]) } : film;
+    // 只有铜片的轮廓投影限定为旧式 OUTLINE，独立板框片使用完整成员和自己的制片笔宽。
+    const view = film.use === "outline" && film.copper !== undefined ? { ...film,boardLayers:new Set([0xfd01]) } : film;
     const lines = silkLines16(data,board,start,placed,new Map(),[],members,view,definitions);
     const use = film.use;
-    if (use === "outline") {
+    if (use === "outline" && film.copper !== undefined) {
       // OUTLINE 既可由 LINE 组成，也可由独立闭合 SHAPE 或 RECT 组成。
       const shapes = drawingShapes16(data,start,board,placed,new Map([[0xfd01,view]]),definitions);
       if (!lines.length && !shapes.length) continue;
-      board.filmOutlineByLayer[film.copper!] = false;
-      for (const g of [...lines,...shapes]) board.gfx.push({ ...g, use:"etch", layerIndex:film.copper! });
+      board.filmOutlineByLayer[film.copper] = false;
+      for (const g of [...lines,...shapes]) board.gfx.push({ ...g, use:"etch", layerIndex:film.copper });
       continue;
     }
     const onBottom = film.onBottom;

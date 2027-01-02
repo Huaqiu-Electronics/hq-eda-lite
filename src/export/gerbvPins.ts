@@ -1,4 +1,4 @@
-import { emitLargePadRegion } from "./gerbvPadRegion";
+import { emitAnnularPad, emitLargePadRegion } from "./gerbvPadRegion";
 import { thermalRegions } from "./gerbvThermal";
 import { cellNum } from "../../orm";
 import { copperSpan, normalizeCopperLayerId } from "../board/layerSpan";
@@ -479,6 +479,11 @@ export function renderGerbvPins(
       // 导出不再加 0.065：AD002 手动 0 的开窗与铜同尺寸，金标也不外扩。
       // 盘心含正式孔偏移。不能按焊盘长宽再次改变铜层、阻焊或锡膏坐标。
       const flash = p;
+      // 仅消费明确的原生圆环及其正式孔环。历史单环工程继续走原有路径。
+      if (context.exportProfile.vendor === "allegro" && flash.sourceFig === 25 && flash.customHoleSegments) {
+        emitAnnularPad(ensure(lid), flash);
+        continue;
+      }
       // 阻焊直出与铜层受同一 AM4 限制。需要合并的开窗仍交给阻焊合并流程。
       const directMask = !maskAsPoly && (lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM);
       // 内层 FreePoly 应保留原生圆弧，不能用 AM 折线代替板上的真实边界。

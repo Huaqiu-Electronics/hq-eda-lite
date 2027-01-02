@@ -67,9 +67,12 @@ export function arcCenterDbu(units: AllegroUnits, startMm: number, centerMm: num
 export function placedPinDbu(units: AllegroUnits, world: {x:number,y:number}, onGrid:boolean,
                              point?: readonly [number,number]) {
   if (!onGrid && point) {
-    // 对有符号板坐标使用与原生 llround 相同的半格进位。
-    const raw=(mm:number)=>Math.sign(mm)*units.mmToRaw(Math.abs(mm));
-    if (raw(world.x)===point[0] && raw(world.y)===point[1])
+    // 投影恰在半格时两格等距，闭链的整数端点可以指定其中任一格。
+    // 其余位置仍按原有符号舍入核验。两轴须同时成立，不放宽为浮点容差。
+    const step = units.rawToMm(1);
+    const matches = (mm: number, raw: number) =>
+      Math.sign(mm) * units.mmToRaw(Math.abs(mm)) === raw || Math.abs(mm / step - raw) === 0.5;
+    if (matches(world.x, point[0]) && matches(world.y, point[1]))
       return {x:positionDbu(units,units.rawToMm(point[0]),true), y:positionDbu(units,units.rawToMm(point[1]),true)};
   }
   return {x:positionDbu(units,world.x,onGrid), y:positionDbu(units,world.y,onGrid)};

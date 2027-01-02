@@ -21,6 +21,12 @@ function techKey(layers: AllegroPadLayer[]): string {
     .join("|");
 }
 
+/** 源槽已将 FIG 12 解码为长圆。方形、矩形和长圆都需要两个轴，不能折算成包络圆。 */
+function shapedRegular(layer: AllegroPadLayer): boolean {
+  return (layer.figType === 5 || layer.figType === 6 || layer.figType === 11)
+    && layer.sizeXMm > 0 && layer.sizeYMm > 0;
+}
+
 function copperKey(layers: AllegroPadLayer[]): string {
   return layers
     .filter((l) => l.layerIndex >= 0)
@@ -32,7 +38,10 @@ function copperKey(layers: AllegroPadLayer[]): string {
         l.thermalSizeXMm!, l.thermalSizeYMm!].map(mmToStore)] :
         a ? ["A", a.fig, ...[a.x, a.y, a.w, a.h].map(mmToStore)] :
         l.regularRelief ? ["R", l.figType, mmToStore(l.sizeXMm), mmToStore(l.sizeYMm)] : [];
-      return [l.layerIndex, mmToStore(Math.max(l.sizeXMm, l.sizeYMm)), mmToStore(c),
+      // 相同外径的圆、方盘和长圆必须分栈，偏移使用翻面后的局部坐标。
+      const shape = shapedRegular(l) ? ["G", l.figType, l.sourceFigType,
+        ...[l.sizeXMm, l.sizeYMm, l.offsetXMm ?? 0, l.offsetYMm ?? 0].map(mmToStore)] : [];
+      return [l.layerIndex, mmToStore(Math.max(l.sizeXMm, l.sizeYMm)), mmToStore(c), ...shape,
         mmToStore(Math.max(l.thermalSizeXMm ?? 0, l.thermalSizeYMm ?? 0)), ...slot].join(":");
     })
     .join("|");
@@ -110,8 +119,19 @@ function ensureViaStack(
     const regular = Math.max(src.sizeXMm, src.sizeYMm);
     const clearRaw = Math.max(src.clearSizeXMm ?? 0, src.clearSizeYMm ?? 0);
     const clear = clearRaw > 0.05 ? clearRaw : stackAnti;
-    if (regular > 0.01) {
-      writeCircle(lid, scope, regular, "1");
+    const members = ctx.src.filmViaMembers?.[lid];
+    if (members) {
+      // 将每个成员的实际常规盘投到本张片。同径槽的重复曝光同样保留，空槽不补盘。
+      for (const slot of members) {
+        for (const member of layers) {
+          if (member.layerIndex === slot && member.sizeXMm > 0 && member.sizeYMm > 0)
+            writeGeom(lid,scope,member);
+        }
+      }
+    } else if (regular > 0.01) {
+      // 只替换 Regular，避让和热焊盘仍由各自的槽决定。
+      if (shapedRegular(src)) writeGeom(lid, scope, src);
+      else writeCircle(lid, scope, regular, "1");
     }
     if (src.regularRelief) {
       writeGeom(lid, scope, src, "4");

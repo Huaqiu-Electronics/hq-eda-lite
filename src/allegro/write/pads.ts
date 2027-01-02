@@ -174,10 +174,14 @@ function stackKeyOf(pad: AllegroPad): string {
     const t = layer.thermalConnected ? layer.thermal : undefined;
     const a = layer.antipadActive ? layer.antipad : undefined;
     const anti = a ? `:a${a.fig},${[a.w,a.h,a.x,a.y].map(mmToStore).join(",")}` : "";
+    // 同名同外径的圆环仍可能使用不同内径。直接使用落库半径，避免小数格式截断。
+    const ring = layer.holeOutline?.length
+      ? ':annulus' + mmToStore(layer.outline[0]!.radiusMm) + ',' + mmToStore(layer.holeOutline[0]!.radiusMm)
+      : "";
     const flash = layer.figType === 22 && layer.regularFlashName ? ":flash" + layer.thermal?.key : "";
     const connection = t ? `:t${t.key},${mmToStore(t.x)},${mmToStore(t.y)}` :
       layer.suppressRegular ? ":noRegular" : layer.regularRelief ? ":regularRelief" : flash;
-    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}${offset}${connection}${anti}`;
+    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}${offset}${connection}${anti}${ring}`;
   });
   const side = bottomOnly(pad) ? "_sideBot" : "";
   const film = pad.solderPadTop ? "_solderPadTop" : "";
@@ -718,7 +722,7 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
     });
     ctx.edit.addNode(gid, stackNode);
     // 每个热符号子形是单独的外环。原生铜形的端点、圆心、半径只做一次 DBU 转换。
-    const writeNativeRing = (ring: AllegroPt[], seq: number) => {
+    const writeNativeRing = (ring: AllegroPt[], seq: number, type: 1 | 2 = 1) => {
       if (ring.length < 3) return;
       const first = ring[0]!, last = ring[ring.length - 1]!;
       const closed = padContourDbu(first.xMm) === padContourDbu(last.xMm) &&
@@ -727,7 +731,7 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
       if (n < 3 && !ring[1]!.isArc && !last.isArc) return;
       const cid = ctx.edit.nextId("pad_geometry_contour", TableId.PadGeometryContour);
       ctx.edit.table("pad_geometry_contour").add({
-        id: cid, pad_geometry_id: gid, contour_type: "1", seq_no: String(seq),
+        id: cid, pad_geometry_id: gid, contour_type: String(type), seq_no: String(seq),
       });
       // 闭合弧由显式尾点携带，只有隐式闭合时才从首点取弧属性。
       for (let i = 1; i <= n; i++) {
@@ -742,10 +746,12 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
         });
       }
     };
-    thermal?.rings.forEach(writeNativeRing);
+    thermal?.rings.forEach((ring, i) => writeNativeRing(ring, i));
     if (shape.custom && padUseType === "1") {
-      if (layerId >= top && layerId <= bot) {
+      // 独立孔环必须和外环一同保存，不能采样成带径向接缝的单个轮廓。
+      if (source.holeOutline || (layerId >= top && layerId <= bot)) {
         writeNativeRing(source.outline, 0);
+        if (source.holeOutline) writeNativeRing(source.holeOutline, 1, 2);
         return;
       }
       // 在源精度下采样。可用 AM4 的开窗须先采样再量化，否则圆心舍入会移动宏顶点。

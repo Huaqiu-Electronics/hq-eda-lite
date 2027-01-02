@@ -1,6 +1,6 @@
 import type { AltiumArc, AltiumBoard, AltiumLine, AltiumPt, AltiumSheet } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
-import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mapKeepoutLayer, mmToStore } from "../layers.js";
+import { LayerType, mapAltiumLayerId, mapKeepoutLayer, mmToStore } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
 import { auToMmTrack } from "../util.js";
 import { writeRoutedArc } from "./traces.js";
@@ -85,11 +85,9 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
   const stackCu = src.stack.copper;
   for (const line of src.lines) {
-    // ASCII 铺铜轮廓笔：KEEPOUT=TRUE 仍带 MID 层号；落到 graphic_path 铜层
-    // 会被 toGerbv 描成 1.27mm 线（AD024 lite_ascii In* ~176）。与弧 keepout 一致跳过。
-    if (line.keepout && isAltiumCopperLayer(line.altiumLayer)) continue;
-    // MultiLayer 禁布图元不能沿普通映射写入板框。导体禁布仍由上方的过滤处理。
-    const layerId = line.keepout ? mapKeepoutLayer(line.altiumLayer, copper, stackCu)
+    // 带铜层号的禁布直线仍是可见约束。按用途映射，不能把它写入铜片或 MultiLayer 板框。
+    const isKeepout = line.keepout || line.altiumLayer === 56;
+    const layerId = isKeepout ? mapKeepoutLayer(line.altiumLayer, copper, stackCu)
       : mapAltiumLayerId(line.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     writeLine(ctx, line.x1Mm, line.y1Mm, line.x2Mm, line.y2Mm, line.widthMm, layerId);
@@ -113,12 +111,8 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     const layerId = isKeepout ? mapKeepoutLayer(arc.altiumLayer, copper, stackCu)
       : mapAltiumLayerId(arc.altiumLayer, copper, stackCu);
     if (layerId == null || !(arc.radiusMm > 0)) continue;
-    // 铜层禁布由源 KEEPOUT 指定。有效整圆不能因笔宽较小而被删除。
-    if (isAltiumCopperLayer(arc.altiumLayer) && arc.keepout) {
-      continue;
-    }
-    // 带网铜弧已具有唯一路径，不重复写入图形。阻焊投影仍单独消费源弧。
-    if (writeRoutedArc(ctx, arc)) {
+    // 禁布开弧与整圆均保留源几何和笔宽，只写入约束层。普通带网铜弧仍由走线独占。
+    if (!isKeepout && writeRoutedArc(ctx, arc)) {
       ++ctx.stats.arcWritten;
       continue;
     }

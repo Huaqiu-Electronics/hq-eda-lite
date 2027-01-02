@@ -132,6 +132,21 @@ export function processFilm16(codes: ReadonlySet<number>, names: readonly string
     // 钢网可只含本面 PIN 和图签。USER PART NUMBER 的 DISPLAY 必须与本面一致。
     if (codes.has(paste) && (codes.has(pastePkg) || labels.length || artwork) &&
         only(paste,pastePkg,0xfb12-shift,0xf911-shift)) return { use:"pastemask", onBottom };
+    // 自定义 CTEXT 编号由当前板定义。仅接受同面自动丝印，可同时选择板级丝印。
+    const auto = 0xf407-shift;
+    const ctext = onBottom ? "CTEXT_BOTTOM" : "CTEXT_TOP";
+    if (codes.has(auto) && (codes.size === 2 || (codes.size === 3 && codes.has(silk))) &&
+        [...codes].some(c => (c&255) === 1 && c !== silk && c !== 0xfd01 && names?.[c>>>8] === ctext))
+      return { use:"silk", onBottom };
+    // 带双图签的自动丝印须完整选择 BOARD、PACKAGE 和位号，器件类型独立可选。
+    if (outline && codes.has(auto) && codes.has(silk) && codes.has(pkg) && codes.has(ref) &&
+        codes.has(0xfb04) && codes.has(0xfc04) &&
+        (codes.size === 7 || (codes.size === 8 && codes.has(0xfb03-shift))))
+      return { use:"silk", onBottom };
+    // OUTLINE 加本面 AUTOSILK 允许可选 DEVICE TYPE。与含 BOARD 或 PIN 的片分开匹配。
+    if (outline && (codes.size === 4 || (codes.size === 5 && codes.has(0xfb03-shift))) &&
+        codes.has(ref) && codes.has(pkg) && codes.has(0xf407-shift))
+      return { use:"silk", onBottom };
     // 自动丝印片使用 DISPLAY 和 AUTOSILK，两者均须与板级丝印及位号同面。
     if (tooling && labels.length && exact(ref,silk,0xf209-shift,0xf407-shift))
       return { use:"silk", onBottom };
@@ -269,6 +284,8 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
         if ([0xfd0a,0xfb0b,0xfc0b,0xfd0b,0xfd0e].includes(c)) return true;
         if (kind === 15 || kind === 19) return sub === 0xfd || sub < board.copperCount;
       }
+      // 16.5 ROUTE KEEPIN/ALL 及上下 PACKAGE 丝印是固定子类，无需用户层名。
+      if (layout === 0x131000 && (c === 0xfd0e || c === 0xf709 || c === 0xf609)) return true;
       if (kind === 9) return !!board.packageSubNames?.[sub];
       if (kind === 0x14) return sub === copperLayer;
       // DRC ERROR CLASS 与本层铜成员同片声明时一并出图。AL0192 内层因此才能带上 TITLE_BLOCK。

@@ -642,6 +642,7 @@ function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
 
 function textLayerId(text: AllegroText): number {
   if (text.placementAll) return LayerType.PlacementAll;
+  if (text.use === "outline") return LayerType.Outline;
   if (text.use === "pastemask") return text.onBottom ? LayerType.PastemaskBottom : LayerType.PastemaskTop;
   if (text.use === "soldermask") return text.onBottom ? LayerType.SoldermaskBottom : LayerType.SoldermaskTop;
   if (text.use === "placement") return text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;

@@ -16,7 +16,7 @@ export function padRuleMatches(board: AltiumBoard, pad: AltiumPad, expression: s
   const group = /^IsPad\s+And\s*\(([\s\S]*)\)$/i.exec(scope);
   if (group) scope = group[1]!.trim();
   // 引号内的 Or 是名称的一部分，两个连续的单引号表示名称里的一个单引号。
-  const term = /(InComponentClass|InComponent|HasFootprint|InNet)\s*\(\s*'((?:[^']|'')+)'\s*\)/iy;
+  const term = /(InComponentClass|InPadClass|InComponent|HasFootprint|InNet)\s*\(\s*'((?:[^']|'')+)'\s*\)/iy;
   const or = /\s+Or\s+/iy;
   let matched = false;
   for (;;) {
@@ -25,6 +25,13 @@ export function padRuleMatches(board: AltiumBoard, pad: AltiumPad, expression: s
     const name = m[2]!.replace(/''/g, "'").toUpperCase();
     switch (m[1]!.toLowerCase()) {
       case "incomponentclass": matched ||= !!ref && !!board.componentClasses?.get(name)?.has(ref); break;
+      case "inpadclass": {
+        // 成员使用位号和原焊盘编号组成的完整键，编号自身可以包含连字符。
+        const pin = pad.name.trim().toUpperCase();
+        matched ||= !!board.padClasses?.supers.has(name) ||
+          (!!ref && !!pin && !!board.padClasses?.members.get(name)?.has(ref + "-" + pin));
+        break;
+      }
       case "incomponent": matched ||= ref === name; break;
       case "hasfootprint": matched ||= owner?.pattern.trim().toUpperCase() === name; break;
       case "innet": matched ||= pad.netName.trim().toUpperCase() === name; break;

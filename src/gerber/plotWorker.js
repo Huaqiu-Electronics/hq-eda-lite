@@ -198,19 +198,67 @@ function regionCrossing(path) {
 }
 
 // 精简钻孔头可以省略 FORMAT。仅当每个坐标都自带小数点时，省零方向才不影响结果。
-function decimalDrill(source) {
-  let found = false;
-  // 跳过分号注释，检查 G85 两端、单轴落点和圆弧偏移，避免把混合定点值当成小数。
-  for (const [token] of source.matchAll(/;[^\r\n]*|[XYIJ][+-]?[\d.]+/g)) {
+function drillCoordinates(source) {
+  const unit = /^(?:METRIC|INCH|M71|M72)\b[^;\r\n]*/m.exec(source)?.[0] || "";
+  // LZ 从右侧补零。格式注释、单位行显式位宽和默认值的优先级与 V5 一致。
+  const hint = /^;(?:FILE_FORMAT=|FORMAT=\{)(\d):(\d)/m.exec(source);
+  const mask = /,(0+)\.(0+)/.exec(unit);
+  const width = hint ? Number(hint[1]) + Number(hint[2]) : mask ? mask[1].length + mask[2].length : 6;
+  const trailing = /,LZ\b/.test(unit);
+  let found = false, fixed = false;
+  // 跳过注释，检查单轴落点和 G85 两端。符号不占位，显式小数不受位宽限制。
+  for (const [token, value] of source.matchAll(/;[^\r\n]*|^M30\s*$|[XYIJ][+-]?([\d.]+)/gm)) {
     if (token[0] === ";") continue;
-    if (!token.includes(".")) return false;
+    if (token[0] === "M") break;
     found = true;
+    if (value.includes(".")) continue;
+    if (trailing && value.length > width && /^[XY]/.test(token)) return { overflow: true };
+    fixed = true;
   }
-  return found;
+  return { decimal: found && !fixed };
+}
+
+// Excellon 的 R 给出相对上一孔的步距，坐标仍使用文件本身的单位、位宽及省零方向。
+function repeatHoles(source) {
+  if (!/^[ \t]*R\d/m.test(source)) return source;
+  let incremental = false, done = false, remaining = 100000;
+  const repeat = /^R(\d{1,4})((?:X[+-]?(?:\d+(?:\.\d*)?|\.\d+))?(?:Y[+-]?(?:\d+(?:\.\d*)?|\.\d+))?)$/;
+  return source.replace(/^[ \t]*(?:G9[01]|M30|R\d[^\r\n;]*)[ \t]*(?=;|\r?$)/gm, line => {
+    if (done) return line;
+    const block = line.trim();
+    if (block === "M30") done = true;
+    if (block === "G90" || block === "G91") incremental = block === "G91";
+    if (!block.startsWith("R")) return line;
+    // 最多四位次数，整层限制新增孔数及展开长度，不能把 R…M02 图案偏移当成孔距。
+    const match = repeat.exec(block);
+    const count = Number(match?.[1]);
+    if (!match?.[2] || count > remaining || match[2].length > 128) {
+      throw Error("重复孔指令无效或超出展开上限，请核对 R 指令");
+    }
+    if (!count) return "";
+    remaining -= count;
+    // 只在本行展开期间使用增量坐标，下一条单轴指令仍继承最后一个孔位。
+    const holes = ("G05" + match[2] + "\n").repeat(count);
+    return incremental ? holes : "G91\n" + holes + "G90\n";
+  });
 }
 
 // gerber-parser 只识别与坐标同行的钻铣模式。KiCad 在 M16 后单列 G05，换刀后仍为钻孔。
 function drillModes(source) {
+  // ICI 是头部初始值。将最后一条有效声明放在钻身开头，后续 G90、G91 仍按原顺序执行。
+  const end = /^(?:%|M95)[ \t]*\r?$/m.exec(source);
+  if (end) {
+    const start = end.index + end[0].length;
+    let initial = "";
+    for (const [, value] of source.slice(0, end.index).matchAll(/^[ \t]*ICI,[ \t]*(ON|OFF)[ \t]*\r?$/gim)) {
+      initial = value.toUpperCase() === "ON" ? "G91" : "G90";
+    }
+    if (initial) source = source.slice(0, start) + "\n" + initial + source.slice(start);
+  }
+  // 先落实 ICI 的起始模式，再展开 R，避免错误地恢复成绝对坐标。
+  source = repeatHoles(source);
+  // 同行换刀后还可能有空移或钻孔。先分出刀号，让后面的 G00 等模式位于行首。
+  source = source.replace(/^(T\d+)[ \t]*(?=(?:G0[01235])?[XY][+-]?[\d.])/gm, "$1\n");
   let mode = "";
   return source.replace(/^(G0[01235])?(?=[XY]|[ \t]*\r?$)/gm, (match, g, at) => {
     if (g) mode = g;
@@ -361,7 +409,9 @@ parentPort.on("message", ({ data, drill, color }) => {
     // 保留原始位数和省零方式，避免完整定点值被当作默认的 3.3 或 2.4。
     source = source.replace(/^;[ \t]+(?=FORMAT=\{\d:\d\/)/gm, ";");
     // 显式小数不需要根据前几个孔猜测零抑制方式。
-    if (decimalDrill(source)) zero = "L";
+    const coords = drillCoordinates(source);
+    if (coords.overflow) return fail("LZ 钻孔坐标超出定点位数，请核对格式或用小数坐标重新出片");
+    if (coords.decimal) zero = "L";
     // V5 NcDrillExport 默认输出 3.5 完整定点数，不带 FILE_FORMAT。按实际字宽保留末两位。
     if (/^G92\s+M48\s+(?:METRIC|INCH)\s+FMAT,2\s/m.test(source) && /^DETECT,ON\s+ATC,ON\s+%/m.test(source)) {
       const digits = source.match(/^[XY][+-]?(\d{8})(?=[XY]|\s|$)/m);
@@ -370,7 +420,8 @@ parentPort.on("message", ({ data, drill, color }) => {
         zero = "L";
       }
     }
-    source = drillModes(source);
+    try { source = drillModes(source); }
+    catch (error) { return fail(error); }
   } else {
     // 仅把已知钻铣功能传递给 SVG 预览，保留 RS-274X 格式及原始毫米几何。
     const role = source.match(/(?<![^*%\s])%TF\.FileFunction,(Plated|NonPlated),[^*%]*\*%/);

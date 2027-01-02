@@ -24,7 +24,8 @@ test("network copper arcs keep their physical layer and a full turn is one two-s
   const saved = new BoardEdit(edit.serialize());
   const paths = saved.rows("trace_path"), arcs = saved.rows("trace_segment");
   assert.deepEqual(paths.map(p => [p.layer_id, p.net_id, p.segment_count]), [["3","1","1"],["3","1","2"]]);
-  assert.equal(saved.rows("graphic_path").length, 2);
+  // 无网铜弧、顶丝印和带网的禁布弧各自保留。禁布弧只进约束层，不增加走线路径。
+  assert.deepEqual(saved.rows("graphic_path").map(p => +p.layer_id), [3, 1004, 5000]);
   for (const r of [...arcs, ...paths, ...saved.rows("graphic_path")]) assert.ok(!r.raw_geom_json);
   assert.deepEqual(arcs.map(s => [+s.seq_no,+s.cx_mm,+s.cy_mm]), [
     [0,3000000,3000000],[0,2000000,4000000],[1,2000000,2000000],

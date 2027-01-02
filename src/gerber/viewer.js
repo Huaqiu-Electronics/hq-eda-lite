@@ -128,9 +128,13 @@ module.exports = function startViewer(filmName, filmHeader, previewSvg) {
     if (online) el("save").disabled = false;
     // 可绘层的风险提示排在空层清单之前，避免自交警告藏在折叠区里。
     const notes = doc.layers.flatMap(l => l.notes.map(note => l.name + " — " + note));
-    const warnings = [...notes, ...doc.skipped];
+    // 坐标超宽或重复指令无效会拒绝整层，在普通空层之前展示并自动展开处理建议。
+    const drillError = reason => reason.includes("LZ 钻孔坐标超出定点位数") || reason.includes("重复孔指令无效");
+    const rejected = doc.skipped.filter(drillError);
+    const warnings = [...rejected, ...notes, ...doc.skipped.filter(reason => !drillError(reason))];
     el("warnings").hidden = !warnings.length;
-    el("warnings").open = notes.some(note => note.includes("G36 轮廓自交") || note.includes("零刀径钻铣指令"));
+    el("warnings").open = rejected.length > 0 || notes.some(note =>
+      note.includes("G36 轮廓自交") || note.includes("零刀径钻铣指令"));
     el("warnings").querySelector("summary").textContent = t("解析提示", "Plot notes") + " (" + warnings.length + ")";
     el("warnings").querySelector("pre").textContent = warnings.join("\n");
     // 使用图像自身的 viewBox 处理层内翻转。层间位置按毫米原点和上边缘对齐。

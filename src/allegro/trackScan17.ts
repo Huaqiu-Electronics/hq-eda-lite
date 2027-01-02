@@ -193,7 +193,8 @@ function trackLinks172(data: Buffer, heads: Map<number,number>, branched: Set<nu
  * allocation order, so they do not determine path endpoints or sequence.
  * Incomplete chains (including mixed arcs) must not be partially reordered.
  */
-function orderTrack172(segs: AllegroSeg[], indices: number[], next: number[], head: number) {
+function orderTrack172(segs: AllegroSeg[], indices: number[], next: number[], head: number,
+                       detached?: Set<number>) {
   if (!indices.length || !head) return;
   if (indices.length === 1) {
     const i = indices[0]!;
@@ -218,8 +219,14 @@ function orderTrack172(segs: AllegroSeg[], indices: number[], next: number[], he
     chain.push(seg);
     key = next[i]!;
   }
-  if (remaining.size) return;
-  indices.forEach((i,j) => { segs[i] = chain[j]!; });
+  // 只有从唯一 TRACK 首键走回该 TRACK，才能证明同父的余项不属于这条路径。
+  // 断链或重键时不改变段表。混合链的验证副本也要求所有候选都在链上。
+  if (!chain.length || (remaining.size && !detached)) return;
+  if (detached) for (const i of remaining.values()) detached.add(i);
+  let j = 0;
+  for (const i of indices) {
+    if (!detached?.has(i)) segs[i] = chain[j++]!;
+  }
   return true;
 }
 
@@ -348,12 +355,20 @@ export function scanSegments17(
     });
   }
   // 只有从 +56 经唯一后继连续回到 TRACK 自身，才能提交待核实的段。
+  const detached = new Set<number>();
   for (const [id,indices] of paths) {
-    if (orderTrack172(segs,indices,next,heads.get(id)!) && pending.size)
+    const head = heads.get(id)!;
+    // 待核实的越界或带标志段需要完整路径。同父段仍指向首键时，只读到了路径后缀。
+    // 路径中部的游离候选仍由后继链排除，不改变普通范围内走线的取舍。
+    if (pending.size && indices.some(i=>pending.has(i)) && indices.some(i=>next[i]===head)) continue;
+    const verified = branched.has(id) ? detached : undefined;
+    if (orderTrack172(segs,indices,next,head,verified) && pending.size)
       for (const i of indices) pending.delete(i);
   }
   // 直线扫描阶段尚未发布 ARC，须用同一条完整混合链核实带标志段。
   if (pending.size && u32(data,0)===0x140400) verifyMixed172(data,units,segs,next,paths,heads,pending);
+  // 混合链验证仍使用原下标，最后统一回收未归属的扫描候选。
+  for (const i of detached) pending.add(i);
   return pending.size ? segs.filter((_,i)=>!pending.has(i)) : segs;
 }
 

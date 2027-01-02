@@ -612,7 +612,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumModels(cfb, board.models, board.notes);
   parseAltiumEmbeddedFonts(cfb, board.embeddedFonts, board.notes);
   // 两种类共用数据流，器件类只在规则求值时使用。
-  parseAltiumClasses(cfb.stream("Classes6/Data"), board.netClasses, board.notes, board.componentClasses);
+  parseAltiumClasses(cfb.stream("Classes6/Data"), board.netClasses, board.notes, board.componentClasses, board.padClasses);
   parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
   parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);
 

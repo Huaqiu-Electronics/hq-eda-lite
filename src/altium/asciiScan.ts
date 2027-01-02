@@ -7,7 +7,7 @@ import { projectPlotSettings } from "./plot.js";
 import { importStackRegions } from "./stackRegions.js";
 import { appendCenterDimension, appendCopperDimension } from "./copperDimension.js";
 import { ProjectShelf } from "./projectShelf.js";
-import { collectComponentClass } from "./classScan.js";
+import { collectComponentClass, collectPadClass } from "./classScan.js";
 import { emptyText, fillAsciiText, loadAsciiFallbackFonts } from "./asciiText.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -209,6 +209,7 @@ function commitMeta(
     const superClass = asciiBool(props.get("SUPERCLASS") ?? "");
     // 旧版网络类及新版器件类的成员均直接来自当前文档。
     if (kind === 1 && !superClass) collectComponentClass(props, board.componentClasses ??= new Map());
+    if (kind === 3) collectPadClass(props, board.padClasses ??= { supers: new Set(), members: new Map() });
     if (kind !== 0 || superClass) return;
     const cls: AltiumNetClass = {
       name: (props.get("NAME") ?? "").trim(),

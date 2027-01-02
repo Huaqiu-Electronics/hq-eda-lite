@@ -1,5 +1,5 @@
 import { storedOutline } from "./padOutline";
-import { loadPadGeometryOuterEdges, padContourPoints } from "./padContour";
+import { loadPadGeometryEdges, padContourPoints } from "./padContour";
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
 import { conductorLayers, copperSpan, mirroredLayers, normalizeCopperLayerId } from "./layerSpan";
@@ -78,7 +78,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
   );
   const outlines = new Map<string, ReturnType<typeof storedOutline>>();
   // FreePoly：只读 pad_geometry_contour(+segment)；禁止 raw_geom_json.pts。
-  const padEdges = loadPadGeometryOuterEdges(project);
+  const { outer: padEdges, holes: padHoles } = loadPadGeometryEdges(project);
   const freePolyByGeom = new Map([...padEdges].map(([id, edges]) => [id, padContourPoints(edges)]));
   const geometries = new Map<string, Row[]>();
   const validLayers = new Set(project.rows("layer").map((r) => String(r.layer_id)));
@@ -240,6 +240,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
           radius: Number(g.corner_radius_mm) || 0,
           customPts,
           customSegments: customPts ? padEdges.get(g.id) : undefined,
+          customHoleSegments: padHoles.get(g.id),
           customAnchor,
           customMerged,
           syntheticPaste,
@@ -288,6 +289,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
             customMerged: false,
             customPts: undefined,
             customSegments: undefined,
+            customHoleSegments: undefined,
             customAnchor: undefined,
             syntheticPaste: false,
           });

@@ -1,4 +1,5 @@
 /** 出片与预览共用的工程文字排版。输入工程 DBU，输出毫米、角度和字面参数。 */
+import { hasAltiumParameter } from "../altium/textUtil.js";
 import { cellInt, cellNum, type ProjectTables } from "../../orm";
 import type { Row } from "../board/boardEdit";
 import type { GerberExportProfile } from "./gerberExportProfile";
@@ -65,10 +66,11 @@ function faceGroups(labels: Row[], owners: Map<string, Row>) {
     if (paragraph && !frame) continue;
     const key = JSON.stringify([row.font_id, row.font_family]);
     const layerKey = JSON.stringify([key, row.layer_id]);
-    // 基线墨区按制造层和字号独立核验，不能传给其他层或段落框。
+    // 同一制造层的同一字面必须能以各自字号重现全部基线墨区，才能共用设备网格。
+    // 与左下锚点和段落框隔离，不能用单个字号的局部解覆盖整组的矛盾。
     if (baseline) {
       if (frame || !(width > 0 && height > 0)) continue;
-      const localKey = JSON.stringify([key, row.layer_id, size]);
+      const localKey = JSON.stringify([key, row.layer_id, "baseline"]);
       const records = byLayer.get(localKey) ?? [];
       records.push({ text: row.text, size, width, height, frame, baseline });
       byLayer.set(localKey, records);
@@ -95,7 +97,7 @@ function faceGroups(labels: Row[], owners: Map<string, Row>) {
 function inkGroups(labels: Row[], owners: Map<string, Row>, strokeOrigin?: { x: number; y: number }) {
   const groups = new Map<string, InkGroup>();
   const byLabel = new Map<(typeof labels)[number], InkGroup>();
-  // 中心和左下锚点分别核对。合成粗斜体会改变轮廓边界，不能参与字面度量。
+  // 普通体、粗体与斜体分组。左下锚点的样式字还须由渲染器核对真实字面与全部轮廓。
   for (const row of labels) {
     // 单行反白字的框角和基线给出独立边距。先把差向量转回局部坐标，
     // 同一工程字体族的不同字号共同约束绘图设备，每种字重单独核验轮廓。
@@ -127,7 +129,7 @@ function inkGroups(labels: Row[], owners: Map<string, Row>, strokeOrigin?: { x: 
     if (bottom ? cellNum(row, "rotation_deg") % 360 !== 0 :
         row.text_align !== "center" || row.text_baseline !== "middle") continue;
     if (row.font_type !== "truetype" || !cellInt(row, "is_use_ttfonts") ||
-        cellInt(row, "is_bold") || cellInt(row, "is_italic") ||
+        (!bottom && (cellInt(row, "is_bold") || cellInt(row, "is_italic"))) ||
         cellInt(row, "is_inverted") || cellInt(row, "is_inverted_rect") ||
         cellNum(row, "box_width_mm") || cellNum(row, "box_height_mm") ||
         !row.text || /[\r\n]/.test(row.text) || isUnplacedOwned(owners, String(row.id))) continue;
@@ -135,7 +137,8 @@ function inkGroups(labels: Row[], owners: Map<string, Row>, strokeOrigin?: { x: 
     const height = mm(cellNum(row, "text_height_mm"));
     if (!(width > 0 && height > 0 && cellNum(row, "font_size_mm") > 0)) continue;
     // 字符串和尺寸均取自可编辑的标签，字体轮廓由渲染器读取。
-    const key = JSON.stringify([row.layer_id, row.font_id, row.font_family, row.font_size_mm, bottom]);
+    const key = JSON.stringify([row.layer_id, row.font_id, row.font_family, row.font_size_mm, bottom,
+      cellInt(row, "is_bold"), cellInt(row, "is_italic")]);
     const group = groups.get(key) ?? [];
     group.push({ text: row.text, width, height, bottom });
     groups.set(key, group);
@@ -260,7 +263,10 @@ function measureLabel(row: Row, props: Record<string, unknown> | null, clear: bo
   const hasTextBox = boxWidthMm > 0 || boxHeightMm > 0;
   const altiumStroke = isAltiumLabel && !wantTtf;
   // 无框单行的落笔点在基线上。有框时以正式对齐方式为准，窄框也需要保留笔宽内距。
-  if (altiumStroke && valign === "bottom" && !multiline && !hasTextBox) valign = "baseline";
+  // 含工程参数的自由字明确区分基线和墨区下沿，排版后才能确定下伸量。
+  if (altiumStroke && valign === "bottom" && !multiline && !hasTextBox && !hasAltiumParameter(text)) {
+    valign = "baseline";
+  }
 
   const gapMm = mm(cellNum(row, "line_gap"));
   // 行距缺省来自 exportProfile.font（Altium Stroke 1.68 / TTF 1.0 / KiCad 1.2）。
@@ -392,7 +398,8 @@ export function createTextLayout(
       if (props && Number(props.strokeGridMm) > 0) textOpts.strokeGridMm = Number(props.strokeGridMm);
       if (textOpts.valign === "bottom") textOpts.valign = "baseline";
     } else if (isAltiumLabel) {
-      if (strokeOrigin && !hasTextBox && !textOpts.inverted) textOpts.altiumStrokeOriginAu = strokeOrigin;
+      // 框内普通笔画也是 D01，局部对齐后按完整图纸原点量化。反白轮廓走区域路径。
+      if (strokeOrigin && !textOpts.inverted && !textOpts.invertedRect) textOpts.altiumStrokeOriginAu = strokeOrigin;
       // Altium Stroke* → 内置 .Fnt 字形/比例字距（js-gerbv altium-stroke-fonts.json）；
       // 禁止扫参 fixedAdvance。KiCad 仍走 Newstroke。
       const altiumDefault =
@@ -457,7 +464,8 @@ function configureOutline(
       textOpts.height = size;
       // 普通正体的缓存墨区已交由字格求解器核验。按排版后的自然边界定位，
       // 不能再用同一缓存拉伸字距和笔画。合成样式未参与核验，仍保留其尺寸。
-      const naturalInk = exportProfile.vendor === "altium" && inkGroup != null;
+      const naturalInk = exportProfile.vendor === "altium" && inkGroup != null &&
+        !cellInt(row, "is_bold") && !cellInt(row, "is_italic");
       textOpts.inkSize = naturalInk || !(width > 0 && height > 0) ? "auto" : { width, height };
     }
     if (inkGroup && wantTtf) {

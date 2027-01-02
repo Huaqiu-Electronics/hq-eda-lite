@@ -39,12 +39,13 @@ test("legacy TrueType frames keep their full area while knockouts retain the bor
 });
 
 // 只改变框标志、缓存宽度和捕捉选项。X/Y 是自由文字的落笔原点，不能再加笔宽。
-function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explicit = true, inset = 0, justify = 6) {
+function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explicit = true, inset = 0, justify = 6, value = "AB") {
   const data = Buffer.alloc(257);
   data[0] = 5;
   data.writeUInt32LE(252, 1);
   const body = data.subarray(5);
   body[0] = 33;
+  body.writeUInt16LE(0xffff, 7);
   body.writeInt32LE(1000000, 13);
   body.writeInt32LE(2000000, 17);
   body.writeInt32LE(400000, 21);
@@ -63,12 +64,12 @@ function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explic
   body.writeInt32LE(explicit ? 1500000 : 1000000, 244);
   body.writeInt32LE(explicit ? 1800000 : 2000000, 248);
   const texts: AltiumText[] = [];
-  parseAltiumTexts(data, new Map([[0, "AB"]]), texts, null);
+  parseAltiumTexts(data, new Map([[0, value]]), texts, null);
   assert.equal(texts.length, 1);
   const ascii = emptyText();
   // ASCII 属性名保留源格式的 CENETER 拼写。
   const fields = new Map(Object.entries({
-    LAYER: "TOPOVERLAY", TEXT: "AB", X: "100mil", Y: "200mil", HEIGHT: "40mil",
+    LAYER: "TOPOVERLAY", TEXT: value, X: "100mil", Y: "200mil", HEIGHT: "40mil",
     INVERTEDTTTEXTBORDER: inset + "mil", WIDTH: "10mil", FONT: ["", "DEFAULT", "SANSSERIF", "SERIF"][font]!, MIRROR: "TRUE", ROTATION: "90",
     TTFINVERTEDTEXTJUSTIFY: String(justify), INVRECTWIDTH: width + "mil", INVRECTHEIGHT: "60mil",
     ADVANCESNAPPING: String(snap), MULTILINE: String(frame),
@@ -81,6 +82,19 @@ function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explic
   assert.ok(fillAsciiText(fields, ascii).ok);
   return [texts[0]!, ascii];
 }
+
+test("free stroke parameters use the explicit corner independently of cached width", () => {
+  for (const snap of [true, false]) for (const width of [0, 400]) {
+    for (const code of [1, 3]) for (const t of readBoth(false, width, snap, 1, true, 0, code, code === 1 ? "v'.Rev'" : ".Title")) {
+      // 保留外角。旋转、镜像和字形最高点均在局部排版时一次应用。
+      assert.equal(t.textBaseline, snap ? (code === 1 ? "top" : "bottom") : "baseline");
+      assert.equal(t.originType, snap && code === 1 ? "top_left" : "bottom_left");
+      assert.equal(Math.round(t.xMm / .0254), snap ? 150 : 100);
+      assert.equal(Math.round(t.yMm / .0254), snap ? 180 : 200);
+      assert.equal(t.boxWidthMm, 0);
+    }
+  }
+});
 
 test("all stroke frames preserve the last AU of the wrapping width", () => {
   for (const font of [1, 2, 3]) {
@@ -452,6 +466,25 @@ test("a paragraph uses the same face grid but cannot supply a single-line measur
     assert.deepEqual(options[2]?.[key]?.map(t => t.text), ["Mask"]);
     assert.equal(options[3]?.[key], options[1]?.[key]);
   }
+  // 同字族、字号和层的不同样式可有不同字形。合成样式仍需保留原有宽高。
+  const styles = [same, { ...same, id: "b", is_bold: "1" }, { ...same, id: "i", is_italic: "1" }];
+  const styled = createTextLayout(proj, styles, new Map(), GERBER_EXPORT_PROFILES.altium);
+  const opts = styles.map(t => styled(t, {source:"altium"}, false).textOpts);
+  assert.deepEqual(opts.map(t => t.altiumInkGroup?.length), [1, 1, 1]);
+  assert.equal(opts[0]?.inkSize, "auto");
+  assert.deepEqual(opts[1]?.inkSize, { width: 2, height: 1 });
+  // 基线字须按同层同字面跨字号核验。框和左下锚点不能向该组提供尺寸。
+  const baseline = [
+    { ...same, id: "title", text_baseline: "baseline", font_size_mm: "3048000" },
+    { ...same, id: "name", text: "Name", text_baseline: "baseline" },
+    { ...other, text_baseline: "baseline" }, ...labels,
+  ];
+  const draw = createTextLayout(proj, baseline, new Map(), GERBER_EXPORT_PROFILES.altium);
+  const faces = baseline.map(row => draw(row, {source:"altium"}, false).textOpts.altiumFaceGroup);
+  assert.equal(faces[0], faces[1]);
+  assert.deepEqual(faces[0]?.map(t => [t.text, t.size]), [["Top", 1200000], ["Name", 1000000]]);
+  assert.deepEqual(faces[2]?.map(t => t.text), ["Mask"]);
+  assert.deepEqual(faces[3]?.map(t => t.text), ["Ref"]);
 });
 
 test("inverted free text without a saved corner retains the baseline, even when rotated", () => {

@@ -2,11 +2,12 @@
  * KiCad footprint 3D models → component_def.step (ZIP with model.step) + com_def_id.
  * Aligns with V5 KicadModelWrite (path resolve + ZIP bake).
  */
-import { deflateRawSync } from "node:zlib";
+import { deflateRawSync, gunzipSync } from "node:zlib";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { KicadBoard } from "../types";
+import { unwrapStepBlob } from "../../scene/stepUnwrap";
 import { mmToStore } from "../layers";
 import { TBL } from "./ids";
 import type { WriteCtx } from "./context";
@@ -117,60 +118,47 @@ function expandVars(raw: string): string {
   });
 }
 
+/** 显式文件优先，复用同目录的 STEP 副本时保留名称中的小数点。 */
 function stepCandidates(p: string): string[] {
-  const out: string[] = [];
-  const lower = p.toLowerCase();
-  if (lower.endsWith(".wrl") || lower.endsWith(".wrz")) {
-    out.push(p.replace(/\.(wrl|wrz)$/i, ".step"));
-    out.push(p.replace(/\.(wrl|wrz)$/i, ".stp"));
-  }
-  out.push(p);
-  if (!lower.endsWith(".step") && !lower.endsWith(".stp")) {
-    out.push(p + ".step");
-    out.push(p + ".stp");
-  }
-  return out;
+  const suffix = p.match(/\.(?:(?:step|stp)(?:\.gz)?|stpz|wr[zl])$/i)?.[0] ?? "";
+  const stem = suffix ? p.slice(0, -suffix.length) : p;
+  const siblings = [".step", ".stp", ".stpz", ".stpZ", ".step.gz", ".stp.gz"].map(ext => stem + ext);
+  if (suffix && !/^\.wr/i.test(suffix)) siblings.unshift(p);
+  return [...new Set(siblings)];
 }
 
-/** Resolve KiCad model path to an on-disk STEP/STP file, or "". */
-export function resolveModelPath(
-  pathRaw: string,
-  boardSourcePath: string,
-): string {
+/** 只读取 KiCad 支持的模型内容，压缩模型在内存中解开后再写工程。 */
+function readStepFile(file: string): Buffer {
+  const data = fs.readFileSync(file);
+  if (data[0] === 0x1f && data[1] === 0x8b) return gunzipSync(data);
+  if (data[0] === 0x50 && data[1] === 0x4b) return unwrapStepBlob(data);
+  return data;
+}
+
+/** 保留原工程模型优先级，迁移时仅按完整的库文件夹和文件名查找。 */
+export function resolveModelPath(pathRaw: string, boardSourcePath: string): string {
   const boardDir = boardSourcePath ? path.dirname(boardSourcePath) : "";
-  const expanded = expandVars(pathRaw.trim().replace(/^\$\{KIPRJMOD\}/, () => boardDir));
+  const raw = pathRaw.trim().replace(/\\/g, "/");
+  const expanded = expandVars(boardDir ? raw.replace(/^\$\{KIPRJMOD\}(?=\/)/, () => boardDir) : raw);
   if (!expanded) return "";
-  const roots = kicad3dRoots();
-  const probes: string[] = [];
-  for (const cand of stepCandidates(expanded)) {
-    if (path.isAbsolute(cand)) probes.push(cand);
-    if (boardDir && !path.isAbsolute(cand)) {
-      probes.push(path.resolve(boardDir, cand));
-    }
-    const stripped = cand.replace(
-      /^\$\{(?:KICAD\d*_?3DMODEL_DIR|KISYS3DMOD|KICAD_3DMODEL_DIR)\}\/?/i,
-      "",
-    );
-    for (const root of roots) {
-      probes.push(path.join(root, stripped));
-      probes.push(path.join(root, cand));
+  const candidates = stepCandidates(expanded);
+  const probes = new Set<string>();
+  for (const file of candidates) {
+    if (path.isAbsolute(file)) probes.add(file);
+    else if (boardDir) probes.add(path.resolve(boardDir, file));
+  }
+  for (const root of kicad3dRoots()) {
+    for (const file of candidates) {
+      if (!path.isAbsolute(file) && !file.includes("../")) probes.add(path.join(root, file));
+      // 旧安装路径、已迁移的库根仍有稳定的库目录后缀。不能只凭文件名替换私有模型。
+      const folder = path.basename(path.dirname(file));
+      if (/\.3dshapes$/i.test(folder)) probes.add(path.join(root, folder, path.basename(file)));
     }
   }
-  for (const p of probes) {
+  for (const file of probes) {
     try {
-      if (p && fs.existsSync(p) && fs.statSync(p).isFile()) {
-        const low = p.toLowerCase();
-        if (low.endsWith(".step") || low.endsWith(".stp")) return p;
-        // non-step: try sibling
-        for (const sib of stepCandidates(p)) {
-          if (sib !== p && fs.existsSync(sib) && fs.statSync(sib).isFile()) {
-            return sib;
-          }
-        }
-      }
-    } catch {
-      /* continue */
-    }
+      if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+    } catch { /* 不可访问的目录不应阻断其他库。 */ }
   }
   return "";
 }
@@ -222,7 +210,7 @@ export function writeModels(ctx: WriteCtx, board: KicadBoard = ctx.src) {
         if (resolved) {
           try {
             if (!blobs.has(resolved)) {
-              const step = fs.readFileSync(resolved);
+              const step = readStepFile(resolved);
               // 来自外部板的路径只能嵌入 STEP 模型。
               if (!step.subarray(0, 512).includes("ISO-10303-21")) throw Error("invalid STEP");
               blobs.set(resolved, encodeBlobCell(zipStoreFile("model.step", step, true)));

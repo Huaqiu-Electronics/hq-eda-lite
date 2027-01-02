@@ -5,7 +5,7 @@ import path from "node:path";
 import { asciiBool, asciiLenAu, asciiLenMm } from "./asciiFields.js";
 import { altiumLayerFromName } from "./layers.js";
 import { applyAltiumTextAnchor, applyAltiumTextJustAlignOnly, applyAutoKnockout, insetTextFrame, setFreeTextInkSize, strokeLocalInsetDeltaMm,
-  normalizeAltiumFontFamily, keepAltiumImportedText } from "./textUtil.js";
+  hasAltiumParameter, normalizeAltiumFontFamily, keepAltiumImportedText } from "./textUtil.js";
 import { AltiumFontType, AltiumStrokeFont, type AltiumBoard, type AltiumEmbeddedFont,
   type AltiumText } from "./types.js";
 import { altiumPlotMmFromAu, auToMmRaw, type PropMap } from "./util.js";
@@ -327,8 +327,13 @@ export function fillAsciiText(
       text.heightMm = size;
     }
   }
-  const hasJc = hasAxes && (isFrame || text.invertedRect || centeredTtf || inkAnchor);
-  const anchorMm = (key: string) => freeTtf ? auToMmRaw(lengthAu(key)) : asciiLenMm(props.get(key) ?? "");
+  // 工程参数的左侧捕捉点是局部墨区的外角。字号、笔宽和锚点都保留源 AU。
+  const variableStroke = free && stroke && hasAltiumParameter(text.text);
+  const snapStroke = variableStroke && text.compIndex < 0 && (justCode === 1 || justCode === 3) &&
+    hasAxes && asciiBool(props.get("ADVANCESNAPPING") ?? "");
+  if (snapStroke) text.fmt.strokeWidthMm = auToMmRaw(asciiLenAu(props.get("STROKEWIDTH") || props.get("WIDTH") || ""));
+  const hasJc = hasAxes && (isFrame || text.invertedRect || centeredTtf || inkAnchor || snapStroke);
+  const anchorMm = (key: string) => freeTtf || snapStroke ? auToMmRaw(lengthAu(key)) : asciiLenMm(props.get(key) ?? "");
   const jcX = hasJc ? anchorMm("JUSTIFICATIONCENETERX") : 0;
   const jcY = hasJc ? anchorMm("JUSTIFICATIONCENETERY") : 0;
   // 只有框角需要判定是否另有落点。无框时，即使两坐标相等，中心对齐方式仍然有效。
@@ -370,12 +375,13 @@ export function fillAsciiText(
       text.boxHeightMm = raw("INVRECTHEIGHT");
     }
     text.textBaseline = "baseline";
-  } else if (inkAnchor || jcMoved || (hasJc && centeredTtf)) {
+  } else if (inkAnchor || snapStroke || jcMoved || (hasJc && centeredTtf)) {
     text.xMm = jcX;
     text.yMm = jcY;
     applyAltiumTextJustAlignOnly(text, justCode);
   } else {
     applyAltiumTextAnchor(text, justCode, justValid, boxW);
+    if (variableStroke) text.textBaseline = "baseline";
   }
   // 自由字底中捕捉点只使用显式正字边距，反白描边不是正字的边距。
   if (centeredTtf && hasAxes && justCode === 6 && spacing === "0") {

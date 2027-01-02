@@ -86,6 +86,8 @@ export interface AllegroPadLayer {
   offsetXMm?: number;
   offsetYMm?: number;
   outline: AllegroPt[];
+  /** 圆环焊盘的局部孔轮廓。与钻孔、避让槽和焊盘外环分别存储。 */
+  holeOutline?: AllegroPt[];
   /**
    * Plane clearance flash (Native16 Regular − 2). Cadence Negative films use this
    * diameter for opposite-net antipads; Regular (sizeX/Y) stays for dark copper.
@@ -262,7 +264,7 @@ export interface AllegroText {
   angleDeg: number;
   onBottom?: boolean;
   /** silk | assembly | dimension | tooling — maps to graphic_label layer. */
-  use?: "pastemask" | "soldermask" | "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
+  use?: "outline" | "pastemask" | "soldermask" | "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
   /** use=etch 时的铜层序号（源 ETCH subclass，0=TOP）。 */
   copperLayer?: number;
   /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
@@ -310,6 +312,8 @@ export interface AllegroBoard {
   filmPinByLayer: boolean[];
   /** 铜胶片声明 VIA CLASS 时为真。缺席则该层不写过孔盘。无独立铜片时保持为真。 */
   filmViaByLayer: boolean[];
+  /** 仅单一复合正片具有有序过孔槽。不会改变物理孔跨。 */
+  filmViaMembers?: (number[] | undefined)[];
   /**
    * BRD 铜胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
    * 导出只读该字段，不读 Gerber 头。

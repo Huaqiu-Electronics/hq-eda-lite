@@ -288,8 +288,7 @@ function projectToBoardItems(proj) {
     if (nid && nname) netNames[nid] = nname;
   }
 
-  const owners = pinOwners(proj);
-  const bodies = new BodyContours();
+  const owners = pinOwners(proj), bodies = new BodyContours();
   /** @type {Map<string,any>} */
   const areaFigs = new Map();
   for (const row of proj.rows("area_figure")) {
@@ -309,7 +308,7 @@ function projectToBoardItems(proj) {
       oy: cellNum(row, "origin_y_mm"),
       width: cellNum(row, "width_mm"),
       height: cellNum(row, "height_mm"),
-      diameter: cellNum(row, "diameter_mm"),
+      diameter: cellNum(row, "diameter_mm"), bottom: /bot/i.test(row.corner_usage || ""),
       rotation: Number(row.rotation_deg || 0) || 0,
       is_filled: cellInt(row, "is_filled") !== 0,
     });
@@ -389,12 +388,12 @@ function projectToBoardItems(proj) {
       }
     }
     if (xs.length < 2) continue;
-    if (meta.figure_type === 5 && !emitted.has(figId)) bodies.add(owners.get(figId)?.id, meta.diameter, xs, ys);
+    const body = meta.figure_type === 5 && !emitted.has(figId), owner = owners.get(figId)?.id;
+    if (body && owner) bodies.add(owner, meta.diameter, xs, ys);
     items.push({
-      kind,
-      layer_id: lid,
-      xs,
-      ys,
+      kind, layer_id: lid, xs, ys,
+      // 独立机械体没有器件主键，沿原轮廓传递高度，不能借用最近的器件。
+      ...(body && !owner && { free_body: { height: meta.diameter / 1e6, bottom: meta.bottom } }),
       filled: meta.is_filled || kind === "area",
     });
     emitted.add(figId);

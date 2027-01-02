@@ -161,6 +161,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     plotNegByLayer: films.map(f => !!f?.negative),
     filmPinByLayer: films.map(f => f ? f.pin : true),
     filmViaByLayer: films.map(f => f ? f.via : true),
+    filmViaMembers: films.map(f => f?.viaMembers),
     etchAfterPadsByLayer: films.map(f => !!f?.etchAfterPads),
     filmOutlineByLayer: films.map(f => !!f?.outline),
     filmUndefZeroByLayer: films.map(f => !!f?.outline && f.width === 0),

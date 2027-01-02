@@ -1,4 +1,4 @@
-import { placedMaskArcs16 } from "../src/allegro/drawingShapes16.js";
+import { drawingShapes16, placedMaskArcs16 } from "../src/allegro/drawingShapes16.js";
 import { AllegroUnits } from "../src/allegro/units.js";
 import { drawingPlot16, plotLine16, plotText16 } from "../src/allegro/filmShapes16.js";
 import { emptyPt } from "../src/allegro/types.js";
@@ -6,9 +6,36 @@ import { manufacturingFilm16, processFilm16, silkFilm16 } from "../src/allegro/s
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { framedFilm172 } from "../src/allegro/films172.js";
+import { framedFilm172, standaloneSilk172 } from "../src/allegro/films172.js";
 
-test("17.2 无图签设计框仅允许完整同面属性丝印", () => {
+test("17.2 独立丝印可省位号，禁止借用另一面的成员或混入焊盘", () => {
+  const read = (...members:number[]) => standaloneSilk172(new Set(members));
+  for (const onBottom of [false, true]) {
+    const d = onBottom ? 256 : 0;
+    const board = 0xf101-d, pkg = 0xf709-d, ref = 0xfb0d-d;
+    assert.deepEqual(read(board, pkg), {use:"silk",onBottom});
+    assert.deepEqual(read(ref, pkg, board), {use:"silk",onBottom});
+    // 缺封装、混面、带导体 PIN 的装配图都不能清掉原有的独立丝印。
+    assert.equal(read(board, ref), undefined);
+    assert.equal(read(board, 0xf609+d), undefined);
+    assert.equal(read(board, pkg, 0xfa0d+d), undefined);
+    assert.equal(read(board, pkg, 12+d), undefined);
+    assert.equal(read(board, pkg, ref, 12+d), undefined);
+  }
+});
+
+test("17.2 独立板框须完整选择设计框和开槽，不能混入铜片或装配成员", () => {
+  const read = (...codes:number[]) => framedFilm172(new Set(codes));
+  const profile = {use:"outline",onBottom:false};
+  assert.deepEqual(read(0xea01,0xe901),profile);
+  assert.deepEqual(read(0xfd01,0xea01,0xe901),profile);
+  // 单独的旧式 OUTLINE 仍走原路径，不能用它替代 DESIGN_OUTLINE。
+  assert.equal(read(0xfd01,0xe901),undefined);
+  assert.equal(read(0xea01,0xe901,0x06),undefined);
+  assert.equal(read(0xea01,0xe901,0xfd09),undefined);
+});
+
+test("17.2 无图签设计框的属性丝印须同面完整", () => {
   for (const onBottom of [false,true]) {
     const d = onBottom ? 256 : 0;
     const members = [0xfb0d,0xf709,0xf101,0xfb02,0xfb03,0xfb10,0xfb11].map(c => c-d);
@@ -56,6 +83,68 @@ test("阻焊片按本面 PIN、BOARD 和显式成员选择，图签可以跨面�
     assert.equal(decode(0x104,0xfd01,0xfd0c,0xee01,extra),undefined);
   assert.equal(decode(0x104,0xfd01,0xfc0c,0xee01),undefined);
 });
+test("双面 AUTOSILK 各自选择器件类型，不能混入其他面或额外的焊盘", () => {
+  for (const onBottom of [false, true]) {
+    const d = onBottom ? 256 : 0;
+    const read = (...extra: number[]) => processFilm16(
+      new Set([0xfd01, 0xfb0d-d, 0xf709-d, ...extra]), [], [], 4);
+    // 每个成员均按源子类编号识别，缺省器件类型不补画文字。
+    const auto = 0xf407-d;
+    assert.deepEqual(read(auto), {use:"silk", onBottom});
+    assert.deepEqual(read(auto, 0xfb03-d), {use:"silk", onBottom});
+    assert.equal(read(0xf307+d), undefined);
+    assert.equal(read(auto, 0xfa03+d), undefined);
+    assert.equal(read(auto, 0xfb03-d, 12+d), undefined);
+  }
+});
+
+test("自动丝印的自定义文字层和双图签按完整成员取用", () => {
+  for (const bottom of [false,true]) {
+    const d = bottom ? 256 : 0, auto = 0xf407-d, silk = 0xf101-d;
+    const names = ["TITLE", "CTEXT_TOP", "CTEXT_BOTTOM"];
+    const read = (...cs:number[]) => processFilm16(new Set([auto,...cs]),names,[],4);
+    const key = {use:"silk",onBottom:bottom};
+    // 子类的编号顺序无约定，另一面、其他自定义名称都不表示本面文字。
+    assert.deepEqual(read(0x101+d),key);
+    assert.deepEqual(read(0x101+d,silk),key);
+    assert.equal(read(0x201-d,silk),undefined);
+    assert.equal(read(1,silk),undefined);
+    // 图签组合与自定义文字组合不能拼接，也不能把焊盘当成器件类型。
+    const frame=[0xfd01,0xfb04,0xfc04,silk,0xf709-d,0xfb0d-d];
+    assert.deepEqual(read(...frame),key);
+    assert.deepEqual(read(...frame,0xfb03-d),key);
+    assert.equal(read(...frame,0xfa03+d),undefined);
+    assert.equal(read(...frame,12),undefined);
+    assert.equal(read(...frame,0x101+d),undefined);
+  }
+});
+
+test("16.x 丝印内环允许直线携带位 30，其他状态和断链仍拒绝整个图形", () => {
+  const data = Buffer.alloc(640);
+  const put = (at:number,...words:number[]) => words.forEach((w,i)=>data.writeUInt32LE(w,at+i*4));
+  put(0,0x131504);
+  put(0x54,100,101);
+  put(192,0xf1010028,101,100,100,0,0,0,102,110,0,1);
+  put(256,0xf1010034,102,101,101,0,120);
+  // 三角形内外环使用各自的父键和尾哨兵。
+  for (const [at,id,parent,a,b] of [[288,110,101,0,900],[416,120,102,100,300]] as const) {
+    put(at,0x15,id,id+1,parent,0,0,a,a,b,a);
+    put(at+40,0x16,id+1,id+2,parent,0,0,b,a,a,b);
+    put(at+80,0x17,id+2,parent,parent,0,0,a,b,a,a);
+  }
+  const read = () => drawingShapes16(data,192,{units:new AllegroUnits(3,1000)},new Set(),
+    new Map([[0xf101,{use:"silk",process:true,onBottom:false,widthMm:0.1}]]));
+  const original = read();
+  assert.equal(original[0]?.holes?.[0]?.length,3);
+  put(456,0x40000016);
+  assert.deepEqual(read(),original);
+  // 未知高位不能通过只检查低字节混入图形，同样不能跨父键拼接。
+  put(456,0x20000016);
+  assert.deepEqual(read(),[]);
+  put(456,0x40000016,121,122,101);
+  assert.deepEqual(read(),[]);
+});
+
 const decode = (...codes: number[]) => processFilm16(new Set(codes), names, formats, 4);
 
 test("制造图签钻孔片只接受同一张片的全跨图例和板级尺寸", () => {

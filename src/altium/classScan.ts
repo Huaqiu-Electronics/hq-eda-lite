@@ -1,6 +1,6 @@
 /** Classes6 / DifferentialPairs6 (mirrors AltiumClassScan.cpp). */
 
-import type { AltiumDiffPair, AltiumNetClass } from "./types.js";
+import type { AltiumBoard, AltiumDiffPair, AltiumNetClass } from "./types.js";
 import { isTrue, parseProps, rd32 } from "./util.js";
 
 /** Classes6 和 ASCII Class 通过连续 M 序号给出直接成员。超类的成员不是位号。 */
@@ -19,8 +19,16 @@ export function collectComponentClass(props: Map<string, string>, classes: Map<s
   classes.set(name, members);
 }
 
+/** 两种输入使用同一套 M 序号。超类由源标记声明，不从类名推断。 */
+export function collectPadClass(props: Map<string, string>, pads: NonNullable<AltiumBoard["padClasses"]>) {
+  const name = props.get("NAME")?.trim().toUpperCase();
+  if (!name) return;
+  if (isTrue(props.get("SUPERCLASS") ?? "")) pads.supers.add(name);
+  else collectComponentClass(props, pads.members);
+}
+
 export function parseAltiumClasses(data: Buffer, classes: AltiumNetClass[], notes: string[] | null,
-  components?: Map<string, Set<string>>): void {
+  components?: Map<string, Set<string>>, pads?: AltiumBoard["padClasses"]): void {
   if (!data.length) return;
   let pos = 0;
   let skipped = 0;
@@ -42,6 +50,7 @@ export function parseAltiumClasses(data: Buffer, classes: AltiumNetClass[], note
     const kind = Number.parseInt(props.get("KIND") ?? "-1", 10);
     // 器件类单独建立索引，不能让位号进入网络类。
     if (kind === 1 && components) collectComponentClass(props, components);
+    if (kind === 3 && pads) collectPadClass(props, pads);
     if (kind !== 0 || isTrue(props.get("SUPERCLASS") ?? "")) continue;
     const cls: AltiumNetClass = { name: (props.get("NAME") ?? "").trim(), memberNames: [] };
     if (!cls.name) {

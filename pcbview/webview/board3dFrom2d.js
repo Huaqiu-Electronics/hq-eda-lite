@@ -812,8 +812,21 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     const pads = (key && padsByRoot.get(key)) || []
     // 有完整焊盘归属的板上，无引脚且无模型的丝印图形不生成虚构的实体。
     if (c.pin_bounds === null && !pads.length && !c.body_contours?.length && !c.com_def_id && !c.has_step) continue
-    // 仅有多边形铜区时，直接使用板坐标中的引脚范围，避免重复旋转。
-    const pins = !pads.length && Array.isArray(c.pin_bounds) && c.pin_bounds.length === 4 ? c.pin_bounds : null
+    // 自定义焊盘可能只出现在铜区。普通 pad 仅覆盖部分引脚时也要用完整的板坐标范围。
+    let pins = Array.isArray(c.pin_bounds) && c.pin_bounds.length === 4 && c.pin_bounds.every(Number.isFinite)
+      ? c.pin_bounds : null
+    if (pins && pads.length) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+      for (const p of pads) {
+        x0 = Math.min(x0, p.x)
+        y0 = Math.min(y0, p.y)
+        x1 = Math.max(x1, p.x)
+        y1 = Math.max(y1, p.y)
+      }
+      // 完整覆盖时仍按真实焊盘尺寸和角度生成，容许存储坐标取整。
+      if (x0 <= pins[0] + 0.001 && y0 <= pins[1] + 0.001 &&
+          x1 >= pins[2] - 0.001 && y1 >= pins[3] - 0.001) pins = null
+    }
     // 在封装轴上投影，避免斜放器件的世界轴包围盒遮住相邻器件。
     const angle = pins ? 0 : (Number(c.angle) || 0) * Math.PI / 180
     const ca = Math.cos(angle), sa = Math.sin(angle)
@@ -822,7 +835,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     let minBy = Infinity
     let maxBx = -Infinity
     let maxBy = -Infinity
-    for (const p of pads) {
+    for (const p of pins ? [] : pads) {
       const x = (p.x - ox) * ca + (p.y - oy) * sa
       const y = (p.y - oy) * ca - (p.x - ox) * sa
       const r = (Number(p.rot) || 0) * Math.PI / 180 - angle
@@ -834,7 +847,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
       maxBx = Math.max(maxBx, x + hw)
       maxBy = Math.max(maxBy, y + hh)
     }
-    if (pins && pins.every(Number.isFinite)) {
+    if (pins) {
       minBx = pins[0] - ox - 0.25
       minBy = pins[1] - oy - 0.25
       maxBx = pins[2] - ox + 0.25
@@ -879,6 +892,22 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     )
     if (p) {
       parts.push(p)
+      expand(verts)
+      bodyN++
+    }
+  }
+
+  // 与原生视图一致，独立装配轮廓单独挤出，不增加虚构位号或 STEP 请求。
+  for (const outline of sc2d.outlines || []) {
+    const body = outline.free_body
+    if (!body || outline.kind !== 'package' || !outline.points?.length || bodyN >= maxBody) continue
+    const h = Math.min(body.height > 1e-4 ? body.height : bodyH, 12)
+    const start = body.bottom ? -0.03 - h : thick + 0.03
+    const verts = []
+    if (!appendPrism(outline.points, [], start, start + h, verts)) continue
+    const part = packPart(`body_mechanical_${bodyN}`, 'body', [0.42, 0.44, 0.48], outline.layer_id, verts)
+    if (part) {
+      parts.push(part)
       expand(verts)
       bodyN++
     }

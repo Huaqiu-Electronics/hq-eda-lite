@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three'
 import { assemblyMesh } from './stepAssembly.js'
+import { readSolidBatches } from './stepBatches.js'
 
 let occtPromise = null
 
@@ -195,14 +196,70 @@ export function buildStepGroup(result) {
   return group
 }
 
+/**
+ * 单体 BREP 的表示坐标架不是装配变换。OCCT 会额外应用该架，
+ * 而封装已经给出完整姿态。只在临时解析副本中解除顶层坐标架引用，
+ * 保留几何面自身使用的坐标系与多件装配的父子关系。
+ */
+export function localBrepBytes(bytes) {
+  // 单字节解码确保正则位置对应原始字节，非 ASCII 名称无需重编码。
+  const text = new TextDecoder('latin1').decode(bytes)
+  // OCCT 按大写 E 识别 STEP 指数，小写 e 会把 6.19e-10 当成 6.19 mm。
+  // 仅规范参数中的数字。名称、注释和二进制字面量保持原始字节。
+  if (/[\d.]e[+-]?\d/.test(text)) {
+    const token = /'(?:''|[^'])*'|"[^"]*"|\/\*[\s\S]*?\*\/|[(,=\s][+-]?(?:\d+(?:\.\d*)?|\.\d+)(e)[+-]?\d+(?=\s*[,);])/g
+    let copy
+    for (const match of text.matchAll(token)) {
+      if (!match[1]) continue
+      copy ??= new Uint8Array(bytes)
+      copy[match.index + match[0].indexOf('e')] = 69
+    }
+    if (copy) bytes = copy
+  }
+  if (/NEXT_ASSEMBLY_USAGE_OCCURRENCE|MAPPED_ITEM|ITEM_DEFINED_TRANSFORMATION/i.test(text)) return bytes
+  const rep = /\bADVANCED_BREP_SHAPE_REPRESENTATION\s*\(\s*(?:'(?:''|[^'])*'|\$)\s*,\s*\(\s*(#\d+)(\s*,\s*)(#\d+)\s*\)\s*,/ig
+  const match = rep.exec(text)
+  if (!match || rep.exec(text)) return bytes
+  const item = id => new RegExp(id + '\\s*=\\s*([A-Z0-9_]+)\\s*\\(([^;]*)\\)\\s*;', 'i').exec(text)
+  const first = item(match[1]), second = item(match[3])
+  const axisFirst = first?.[1] === 'AXIS2_PLACEMENT_3D'
+  const axis = axisFirst ? first : second
+  if (axis?.[1] !== 'AXIS2_PLACEMENT_3D' || (axisFirst ? second : first)?.[1] !== 'MANIFOLD_SOLID_BREP') return bytes
+  const refs = axis[2].match(/#\d+/g)
+  if (refs?.length !== 3) return bytes
+  const vectors = refs.map(id => {
+    const data = item(id)?.[2].match(/\(([^()]+)\)\s*$/)
+    return data?.[1].split(',').map(Number) || []
+  })
+  if (vectors.some(v => v.length !== 3 || !v.every(Number.isFinite))) return bytes
+  const standard = [0, 0, 0, 0, 0, 1, 1, 0, 0]
+  if (vectors.flat().every((v, i) => Math.abs(v - standard[i]) < 1e-9)) return bytes
+  const end = match.index + match[0].lastIndexOf(match[3])
+  const start = end - match[2].length - match[1].length
+  const result = new Uint8Array(bytes)
+  result.fill(32, axisFirst ? start : start + match[1].length,
+    axisFirst ? end : end + match[3].length)
+  return result
+}
+
 /** 部分开壳样条按整体包围盒离散时会丢失小面。只对空索引网格尝试毫米级绝对精度。 */
 export function readOcctMesh(occt, bytes) {
-  const result = occt.ReadStepFile(bytes, null)
+  const local = localBrepBytes(bytes)
+  // 大型多实体文件先按完整拓扑分组。无法识别的表达仍交给原生整件读取。
+  if (local.length >= 48 * 1024 * 1024) {
+    try {
+      const batches = readSolidBatches(occt, new TextDecoder('latin1').decode(local))
+      if (batches) return batches
+    } catch {
+      // 某个分组不完整时丢弃全部中间结果，防止只显示前半件。
+    }
+  }
+  const result = occt.ReadStepFile(local, null)
   const meshes = result?.meshes || []
   if (!meshes.some(m => m.index?.array?.length === 0)) return result
   const count = list => list.filter(m => (m.index?.array?.length ?? m.attributes?.position?.array?.length ?? 0) > 0).length
   try {
-    const finer = occt.ReadStepFile(bytes, {
+    const finer = occt.ReadStepFile(local, {
       linearDeflectionType: 'absolute_value', linearDeflection: 0.01, angularDeflection: 0.25,
     })
     if (finer?.success && count(finer.meshes || []) > count(meshes)) return finer
