@@ -1,6 +1,6 @@
 import { u32, i32 } from "./buf.js";
 import { isNative16Family } from "./layout25.js";
-import { readRing16 } from "./ring16.js";
+import { readBoundaryRing } from "./ring16.js";
 import { kSubOutline, kSubDesignOut } from "./scanLimits.js";
 import { emptyPt, type AllegroPoly, type AllegroPt, type AllegroText } from "./types.js";
 import type { AllegroUnits } from "./units.js";
@@ -51,23 +51,28 @@ export function readFilmShapes16(data: Buffer, start: number, units: AllegroUnit
 
 /** 出片框只读板级链中的唯一 PHOTOPLOT_OUTLINE，不能用机械板框代替。 */
 function readShapes(data: Buffer, start: number, units: AllegroUnits, plot: boolean): AllegroPoly[] {
-  if (start < 0 || data.length < 0x7c || !isNative16Family(u32(data, 0))) return [];
-  const shapes = outlines(data, start, plot);
+  if (start < 0 || data.length < 0x7c) return [];
+  const modern = !plot && (u32(data,0) >>> 8) === 0x1404;
+  if (!modern && !isNative16Family(u32(data,0))) return [];
+  // 17.2 的 OUTLINE 开线只与同层的板级空心 SHAPE 合并，不引入 DESIGN_OUTLINE。
+  const shapes = outlines(data,start,plot).filter(at => !modern ||
+    (at+44 <= data.length && u32(data,at) === 0xfd010028 && !u32(data,at+20)));
+  const shift = modern ? 4 : 0;
   if (plot && shapes.length !== 1) return [];
   const parents = new Set(shapes.filter(at => data[at] === 0x28).map(at => u32(data, at + 4)));
   const edges = new Map<number, number>();
-  for (let i = start; parents.size && i + 40 <= data.length; i += 4) {
+  for (let i = start; parents.size && i + 40 + shift <= data.length; i += 4) {
     const h = u32(data, i);
     if (h !== 1 && h !== 0x40000001 && (h < 21 || h > 23)) continue;
     if (!parents.has(u32(data, i + 12))) continue;
     // 同键或有显式非零宽度的段不能按此零宽布局发布。
     const key = u32(data, i + 4);
-    if (key) edges.set(key, edges.has(key) || u32(data, i + 20) ? -1 : i);
+    if (key) edges.set(key, edges.has(key) || u32(data, i + 20 + shift) ? -1 : i);
   }
   const result: AllegroPoly[] = [];
   for (const at of shapes) {
     const pts = data[at] === 0x24 ? rectangle(data, at, units)
-      : readRing16(data, units, edges, u32(data, at + 4), u32(data, at + 32));
+      : readBoundaryRing(data,units,edges,u32(data,at+4),u32(data,at+32+2*shift),"outline",shift,false);
     if (!pts) return [];
     // 含圆角的图框也须达到记录的四个极值。弧顶越过端点时不猜测可见范围。
     if (plot && data[at] === 0x28) {

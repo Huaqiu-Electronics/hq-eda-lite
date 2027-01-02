@@ -5,6 +5,7 @@ import { inflateSync } from "node:zlib";
 import type { AltiumCfb } from "./cfb.js";
 import type { AltiumEmbeddedFont } from "./types.js";
 import { rd32 } from "./util.js";
+import { readSfntOs2Style } from "../infra/sfntStyle.js";
 
 function rdUtf16z(buf: Buffer, off: number, byteLen: number): string {
   let s = buf.subarray(off, off + byteLen).toString("utf16le");
@@ -24,32 +25,12 @@ function sniffFormat(blob: Buffer): string {
   return "ttf";
 }
 
-/** 从 SFNT OS/2 表读正式 usWeightClass 与 fsSelection（不依赖英文样式名，兼容 Fet/Fett）。 */
-function readSfntOs2Style(blob: Buffer): { weight: number; italic: number } | null {
-  if (blob.length < 12) return null;
-  const numTables = blob.readUInt16BE(4);
-  if (12 + numTables * 16 > blob.length) return null;
-  for (let i = 0; i < numTables; i++) {
-    const rec = 12 + i * 16;
-    if (blob.toString("ascii", rec, rec + 4) === "OS/2") {
-      const off = blob.readUInt32BE(rec + 8);
-      const len = blob.readUInt32BE(rec + 12);
-      if (len >= 64 && off + 64 <= blob.length) {
-        const usWeight = blob.readUInt16BE(off + 4);
-        const fsSel = blob.readUInt16BE(off + 62);
-        const italic = (fsSel & 0x0001) !== 0 ? 1 : 0;
-        const weight = usWeight >= 100 && usWeight <= 1000 ? usWeight : (fsSel & 0x0020) !== 0 ? 700 : 400;
-        return { weight, italic };
-      }
-      break;
-    }
-  }
-  return null;
-}
-
+// AD 的样式名可能是本地化文字或空串，优先取实际字面给出的字重和倾斜位。
+// 保留数值字重，不能在导入时将高字重的独立常规字面改写为 400。
 function styleFlags(styleName: string, blob?: Buffer): { weight: number; italic: number } {
   const os2 = blob ? readSfntOs2Style(blob) : null;
   if (os2) return os2;
+  // 缺少可读的 OS/2 表时才采用样式名，避免按族名中的字重词误判。
   const s = styleName.toLowerCase();
   const italic = s.includes("italic") || s.includes("oblique") ? 1 : 0;
   let weight = 400;
@@ -79,6 +60,7 @@ export function parseAltiumEmbeddedFonts(
     if (notes) notes.push("字体：无 EmbeddedFonts6/Data。");
     return;
   }
+  // Header 只提示条目数。字节边界仍由每段名字、样式及压缩长度确定。
   let countHint = 0;
   const hdr = cfb.stream("EmbeddedFonts6/Header");
   if (hdr.length >= 4) countHint = rd32(hdr, 0);
@@ -120,6 +102,7 @@ export function parseAltiumEmbeddedFonts(
       }
       break;
     }
+    // 压缩长度在流头前一个小端字，不能按解压后字体大小推进下一项。
     const compLen = rd32(data, zlibAt - 4);
     if (compLen <= 0 || zlibAt + compLen > data.length) {
       if (notes) notes.push(`字体：压缩长度非法 ${compLen} @${zlibAt}`);

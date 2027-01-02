@@ -98,7 +98,8 @@ export function islandHitsDisk(pts: AllegroPt[], cx: number, cy: number, r: numb
  * 同心规则不看网络；相交规则要求双方都有同一非空网名。BASE 不决定顺序。
  */
 export function resolvePourOrder(board: AllegroBoard) {
-  const orders=new Uint8Array(board.pours.length);
+  // 负片整层同时赋序，不能将深层嵌套截为 8 位。
+  const orders=Uint32Array.from(board.pours,p=>p.negativeOrder ?? 0);
   const positive=(p: AllegroPoly)=>p.layerIndex>=0 && p.layerIndex<board.copperCount &&
     !board.plotNegByLayer?.[p.layerIndex] && p.pts.length>=3;
   const center=(p: AllegroPoly, a: AllegroPt)=>[p.layerIndex,a.cxMm,a.cyMm].join("/");

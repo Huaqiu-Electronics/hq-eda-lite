@@ -1,3 +1,4 @@
+import { customPadMasks } from "./padMaskLayers.js";
 import { applyOutlineSize } from "./asciiRegion.js";
 import { importStackRegions } from "./stackRegions.js";
 import { projectPlotSettings } from "./plot.js";
@@ -491,7 +492,8 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.stack.copper,
     board.copperCount,
   );
-  parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes, nativeGrid);
+  const masks = customPadMasks(cfb.stream("CustomMaskShapes/Data"));
+  parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes, nativeGrid, masks);
   parseAltiumArcs(
     cfb.stream("Arcs6/Data"),
     netNames,

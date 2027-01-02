@@ -286,10 +286,8 @@ export function normalizeAltiumFontFamily(text: AltiumText): void {
 /**
  * Expand Altium special strings (`.Designator`, `.layer_name`, …).
  *
- * Project-parameter tokens (`.project_title`, `.revision`, …) are **left literal**:
- * AD004 gold Legend plots `.project_title` / `.revision` as text (OutJob did not
- * expand). Multi-token templates like `.project_title  .revision` wrap to one
- * token per line so they fit Texts6 box width (gold = 2 lines).
+ * 未解析的项目参数及其间距原样保留。仅保留原板的显式换行，
+ * 自动折行由出图阶段依据字体度量和可用框宽决定。
  *
  * `projectParams` (sibling `.PrjPcb`) is reserved for callers that opt in later.
  */
@@ -310,12 +308,6 @@ export function expandAltiumSpecialText(
     return;
   }
   if (!raw.startsWith(".")) return;
-
-  // 多枚特殊串（空白分隔）：金标按框宽折行，每枚一行（AD004 `.project_title` / `.revision`）。
-  if (/^(?:\.\w[\w.]*)(?:\s+\.\w[\w.]*)+$/i.test(raw)) {
-    text.text = raw.split(/\s+/).filter(Boolean).join("\n");
-    return;
-  }
 
   const key = raw.toLowerCase();
   if (key === ".designator" || key === ".name") {

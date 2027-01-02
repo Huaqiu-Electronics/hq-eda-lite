@@ -37,7 +37,7 @@ function usageRaw(gfx: AllegroGfx): string {
   if (use === "assembly") return "ALLEGRO_ASSEMBLY";
   if (use === "outline" || use === "etch") return "BOARD_GEOMETRY";
   if (use === "dimension") return "ALLEGRO_DIMENSION";
-  if (use === "keepout") return "ALLEGRO_KEEPOUT";
+  if (use === "keepout") return gfx.routeKeepoutAll ? "ALLEGRO_ROUTE_KEEPOUT:fd" : "ALLEGRO_KEEPOUT";
   if (use === "soldermask") return "ALLEGRO_SOLDERMASK";
   if (use === "pastemask") return "ALLEGRO_PASTEMASK";
   return "ALLEGRO_SILK";
@@ -46,7 +46,7 @@ function usageRaw(gfx: AllegroGfx): string {
 function layersOf(gfx: AllegroGfx): number[] {
   if (gfx.filmMember16) return [gfx.placementAll ? LayerType.PlacementAll : layerIdFor(gfx)];
   const use = gfx.use || "silk";
-  // KEEPIN 闭合填充几何尚未与金标对齐（误写会净增 PLACE 数百 mm²）；暂不进胶片。
+  // 禁布轮廓由写库入口单独分发，不进入贴装片。
   if (use === "keepout") return [];
   // 旧装配外形仍不进 AST；新几何带 placeWith 才写。
   if (use === "assembly" && !gfx.placeWith) return [];
@@ -600,11 +600,11 @@ function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
   ctx.edit.table("area_figure").add({
     id: figId,
     obj_type: "2",
-    figure_type: "0",
-    figure_name: gfx.filmOuters ? "allegro_film" : "allegro_silk_mark",
+    figure_type: gfx.routeKeepoutAll ? "2" : "0",
+    figure_name: gfx.routeKeepoutAll ? "allegro_keepout" : gfx.filmOuters ? "allegro_film" : "allegro_silk_mark",
     geometry_type: "4",
     layer_id: String(lid),
-    source_shape_type: "3",
+    source_shape_type: gfx.routeKeepoutAll ? "2" : "3",
     usage_raw: gfx.filmOuters ? "ALLEGRO_COMPOSITE_ETCH" : usageRaw(gfx),
     is_filled: "1",
   });
@@ -789,9 +789,9 @@ function writeFabNcLegend(ctx: WriteCtx): void {
 export function writeGfx(ctx: WriteCtx): void {
   const drillNodes = new Map<number,string>();
   for (const gfx of ctx.src.gfx) {
-    const use = gfx.use || "silk";
-    if (use === "keepout") continue;
-    if (gfx.drillGroup) writeStrokedOnLid(ctx,gfx,gfx.use==="etch" ? copperLayerId(gfx.layerIndex,ctx.copper) : fabricationLayer(gfx.fabSheet),drillNodes);
+    if (gfx.routeKeepoutAll) writeFilledOn(ctx, gfx, LayerType.Keepout1);
+    else if (gfx.use === "keepout") continue;
+    else if (gfx.drillGroup) writeStrokedOnLid(ctx,gfx,gfx.use==="etch" ? copperLayerId(gfx.layerIndex,ctx.copper) : fabricationLayer(gfx.fabSheet),drillNodes);
     else if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }

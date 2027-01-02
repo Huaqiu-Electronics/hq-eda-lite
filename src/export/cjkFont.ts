@@ -9,6 +9,7 @@ import { createHash } from "crypto";
 import { execFileSync } from "child_process";
 import { decodeBlobCell } from "../../orm/codec/plainText";
 import type { ProjectTables } from "../../orm";
+import { readSfntOs2Style } from "../infra/sfntStyle.js";
 
 /** fontconfig 族名探测缓存（KiCad 用同一套；文件名模糊命中≠fc 可解析）。 */
 const fcFamilyCache = new Map<string, boolean>();
@@ -567,6 +568,23 @@ export function resolveProjectFontFile(
       .toLowerCase();
     if (!rowFam || rowFam !== fam) continue;
     if (!styleMatch(row)) continue;
+    const hit = materializeRow(row);
+    if (hit) return hit;
+  }
+  // Black 等独立字族的常规面也可能是 900。先保留上面的精确样式优先级，
+  // 再核对内嵌字面的完整名称与 OS/2 Regular 位，不依据文件名猜测或跨族替代。
+  if (wantBold || wantItalic) return null;
+  for (const row of rows) {
+    if (String(row.family_name || "").trim().toLowerCase() !== fam ||
+        String(row.display_name || "").trim().toLowerCase() !== fam ||
+        !(Number(row.weight) >= 600) || Number(row.italic) || !row.data_blob) continue;
+    try {
+      const style = readSfntOs2Style(decodeBlobCell(row.data_blob));
+      if (!style?.regular || style.weight !== Number(row.weight)) continue;
+    } catch {
+      // 损坏的嵌入项不能阻止检查同族的其余字面。
+      continue;
+    }
     const hit = materializeRow(row);
     if (hit) return hit;
   }

@@ -4,7 +4,6 @@ import { asciiContact } from "./planeContact.js";
  * ASCII `.PcbDoc` 几何原语（对齐 V5 AltiumAsciiPrim.cpp）。
  * 裸数字长度默认 mil（≠ binary Board6 属性的 parseLenMm 裸数字=mm）。
  */
-
 import { altiumCopperIndex, altiumLayerFromName } from "./primScan.js";
 import {
   applyRoundShape,
@@ -15,6 +14,7 @@ import {
   type AltiumSeg,
   type AltiumVia,
 } from "./types.js";
+import { padMaskLayers } from "./padMaskLayers.js";
 import { auToMmRaw, altiumPlotMmFromAu, altiumFillBounds, auToMmFromOrigin, auToMmTrack, type AltiumOriginQuant, type PropMap } from "./util.js";
 
 import { asciiBool, asciiLenAu, asciiLenMm, asciiLenMmFlash, asciiLenMmDia,
@@ -550,6 +550,7 @@ export function commitAsciiPad(
     }
   }
   [pad.tentSolderTop, pad.tentSolderBot] = asciiTenting(props);
+  pad.customMaskLayers = padMaskLayers(props);
   pads.push(pad);
   return true;
 }
@@ -791,7 +792,7 @@ export function asciiWantType(type: string): boolean {
     case "class":
     case "differentialpair":
     case "componentbody":
-    case "embedded": case "model":
+    case "dimension": case "embedded": case "model":
       return true;
     default:
       return false;

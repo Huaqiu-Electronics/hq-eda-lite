@@ -552,6 +552,13 @@ function parseOneBody(body: Buffer, extended: boolean, out: AltiumBody): boolean
   let mid = (props.get("MODELID") ?? "").trim();
   if (mid.startsWith("{") && mid.endsWith("}")) mid = mid.slice(1, -1);
   out.modelId = mid.toUpperCase();
+  // 外链丢失或类型不明时不能把 STEP 投影当作独立外壳。
+  const type = props.get("MODEL.MODELTYPE")?.trim();
+  out.isExtrusion = type === "0";
+  if (type === "2") {
+    out.cylinderRadiusMm = bodyLenMm(props.get("MODEL.CYLINDER.RADIUS") ?? "");
+    out.cylinderHeightMm = bodyLenMm(props.get("MODEL.CYLINDER.HEIGHT") ?? "");
+  }
   out.modelName = (props.get("MODEL.NAME") ?? "").trim();
   out.heightMm = bodyLenMm(props.get("OVERALLHEIGHT") ?? "");
   out.standoffMm = bodyLenMm(props.get("STANDOFFHEIGHT") ?? "");

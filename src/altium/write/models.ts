@@ -127,13 +127,41 @@ export function writeModels(ctx: WriteCtx, src: AltiumBoard): void {
     inst.com_def_id = id;
     binds++;
   }
-  for (const key of new Set([...parts.keys(), ...oppositePrimary])) {
+  // 同一封装的引脚可来自 STEP，外壳来自独立拉伸体。省略缺省类型和失联模型的投影。
+  const extrusions = new Map<string, { name: string; x: number; y: number; z_min: number;
+    z_max: number; radius?: number; cx?: number; cy?: number; model_opposite?: boolean }[]>();
+  for (const [i, body] of src.bodies.entries()) {
+    // 圆柱须垂直板面，且轴向长度与源上下界一致。不能把倾斜圆柱画成竖直引脚。
+    const { cylinderRadiusMm: radius, cylinderHeightMm: height } = body;
+    const cylinder = radius && radius > 0 && Number.isFinite(radius) && height && height > 0 &&
+      body.rotXDeg % 180 === 0 && body.rotYDeg % 180 === 0 &&
+      Math.abs(body.heightMm - body.standoffMm - height) < .001;
+    if ((!body.isExtrusion && !cylinder) || body.pts.length < 3 || payloads.get(modelKey(body.modelId))) continue;
+    const inst = instances.get(ctx.compIdByIndex.get(body.compIndex) ?? "");
+    const host = src.comps[body.compIndex];
+    const { standoffMm: z_min, heightMm: z_max } = body;
+    if (!host || !inst || !Number(inst.com_def_id) || !(z_max > z_min) ||
+        !Number.isFinite(z_min) || !Number.isFinite(z_max)) continue;
+    // 沿用面积图形的名称和原点区分同名引脚，避免重复存储展开后的圆弧。
+    let x = Infinity, y = Infinity;
+    for (const p of body.pts) {
+      x = Math.min(x, p.xMm);
+      y = Math.min(y, p.yMm);
+    }
+    const opposite = body.projection != null && (body.projection === 1) !== !!host.onBottom;
+    if (!extrusions.has(inst.id)) extrusions.set(inst.id, []);
+    extrusions.get(inst.id)!.push({ name: body.name?.trim() || `body_${i}`, x, y, z_min, z_max,
+      ...(cylinder && { radius, cx: body.x2dMm, cy: body.y2dMm }),
+      model_opposite: opposite || undefined });
+  }
+  for (const key of new Set([...parts.keys(), ...oppositePrimary, ...extrusions.keys()])) {
     const inst = instances.get(key)!;
     // 用原有属性通道保存附属定义的字符串主键。
     try {
       const attrs = JSON.parse(inst.custom_attr_raw || "{}");
       if (attrs && typeof attrs === "object" && !Array.isArray(attrs))
         inst.custom_attr_raw = JSON.stringify({ ...attrs, model_parts: parts.get(key),
+          model_extrusions: extrusions.get(key),
           model_opposite: oppositePrimary.has(key) || undefined });
     } catch {
       // 保留旧版非 JSON 属性。

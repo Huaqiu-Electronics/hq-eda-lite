@@ -18,7 +18,7 @@ import {
   fillRegionWithHoleSegs,
 } from "./gerbvShapeGeometry";
 import type { GerbvSession } from "./gerbvSession";
-import { photoplotNestingDepths, projectPhotoplotOutline, renderNestedPhotoplotWindows, renderPhotoplotWindows, solderPadFrame } from "./gerbvPhotoplot";
+import { declaredNegativeDepths, photoplotNestingDepths, projectPhotoplotOutline, renderNestedPhotoplotWindows, renderPhotoplotWindows, solderPadFrame } from "./gerbvPhotoplot";
 
 /** 按铺铜正式段表绘制铜区，保留焊盘及过孔后续使用的铜区索引。 */
 export function renderGerbvCopperPours(context: GerbvSession) {
@@ -625,9 +625,10 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         if (!prepared.some((p) => p.lid === lid)) renderPhotoplotWindows(ensure(lid), photoplot, []);
         continue;
       }
-      const depths = photoplotNestingDepths(islands.map((p) => ({
-        outers: p.outers.map(ringMmFromSegs), holes: p.holes.map(ringMmFromSegs),
-      })));
+      const depths = declaredNegativeDepths(islands.map(p=>pourOrder.get(p.pourId) ?? 0)) ??
+        photoplotNestingDepths(islands.map((p) => ({
+          outers: p.outers.map(ringMmFromSegs), holes: p.holes.map(ringMmFromSegs),
+        })));
       if (depths.some((d) => d > 0)) {
         const levels: PreparedPour[][] = [];
         islands.forEach((p, i) => (levels[depths[i]!] ??= []).push(p));

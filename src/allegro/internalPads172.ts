@@ -1,7 +1,7 @@
 /** 16.x 负片热连接、16.6 修订 3 与 17.2 正片的分层普通盘。只使用放置属性和源端点链，不从铜面包络推算连接。 */
 import { i32, u32 } from "./buf.js";
 import { incident172 } from "./trackScan17.js";
-import type { AllegroBoard, AllegroPad } from "./types.js";
+import type { AllegroBoard, AllegroPad, AllegroPadLayer } from "./types.js";
 
 type Index = Map<number, number>;
 
@@ -43,6 +43,50 @@ function pinEndpoint(data:Buffer, at:number, links:Index, legacy:boolean): Alleg
   return result;
 }
 
+/** Compare complete sets in the ordinary PIN domain, never tool frequencies.
+ * For each positive layer DYNAMIC either retains every PIN or suppresses unused electrical PINs.
+ * A missing mandatory tool or an ambiguous set cannot authorise removing anything.
+ */
+function resolveDynamicPins(board: AllegroBoard, verified: Set<number>, retained: Set<number>,
+                            mirrored: Set<number>, connected: (p:AllegroPad)=>Set<number>|undefined) {
+  const scale = board.filmMetric ? 1 : 25.4;
+  const size = (mm:number) => Math.round(mm * 100000 / scale);
+  const hits = new Map<AllegroPad,Set<number>>();
+  for (let lid=1; lid+1<board.copperCount; ++lid) {
+    const tools=board.darkPinTools?.[lid];
+    if (!tools?.size || !board.filmPinByLayer[lid] || board.plotNegByLayer[lid] ||
+        !board.suppressDynamicByLayer[lid]) continue;
+    const all=new Set<string>(), required=new Set<string>(), unused: [AllegroPad,AllegroPadLayer][]=[];
+    let complete=true;
+    for (const pin of board.pads) {
+      if (!pin.drillMm || pin.boardLevel) continue;
+      const local=mirrored.has(pin.sourceInstKey) ? board.copperCount-1-lid : lid;
+      const slots=pin.layerGeometries.filter(g=>g.layerIndex===local);
+      if (!slots.length) continue;
+      const g=slots[0]!;
+      // Do not substitute a bounding box for an unknown tool or a thermal flash.
+      const kind=g.figType===2 ? "CIRCLE" : g.figType===5 ? "SQUARE" : g.figType===11 ? "OBLONG" : "";
+      if (!verified.has(pin.sourceInstKey) || slots.length!==1 || !kind ||
+          g.thermalConnected || g.suppressRegular || !(size(g.sizeXMm)>0 && size(g.sizeYMm)>0) ||
+          (g.figType!==11 && g.sizeXMm!==g.sizeYMm)) { complete=false; break; }
+      const key=kind+"/"+size(g.sizeXMm)+"/"+size(g.sizeYMm);
+      all.add(key);
+      // Keep mechanical pins, stack retention and explicit placement properties on every layer.
+      if (!pin.isMechanical && !pin.keepUnusedInternal && !retained.has(pin.sourceInstKey)) {
+        const layers=hits.get(pin) ?? connected(pin);
+        if (!layers) { complete=false; break; }
+        hits.set(pin,layers);
+        if (!layers.has(lid)) { unused.push([pin,g]); continue; }
+      }
+      required.add(key);
+    }
+    // Projection onto all must be exactly required, a strict subset of all.
+    if (!complete || required.size===all.size || [...all].some(k=>tools.has(k)!==required.has(k))) continue;
+    for (const [pin,slot] of unused)
+      pin.layerGeometries=pin.layerGeometries.map(g=>g===slot ? {...g,suppressRegular:true} : g);
+  }
+}
+
 export function resolveInternalPads172(data: Buffer, start: number, board: AllegroBoard, layers: Set<number>) {
   if (data.length < 4) return;
   const magic = u32(data,0);
@@ -51,20 +95,23 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
   // 静态 YES 的普通过孔单独核实。DYNAMIC 的 0x600 层由 layers 负责。
   const direct = new Set<number>();
   const rev4 = magic === 0x131504;
-  if (magic === 0x140400 || classic || rev4) for (let i=1; i+1<board.copperCount; ++i) {
-    // 修订 4 只处理明确含本层 VIA 的独立正片信号层。
-    if (rev4 && (board.layerTypes?.[i] !== "signal" || !board.filmViaByLayer?.[i] ||
+  const rev3 = magic === 0x131503;
+  const via16 = rev3 || rev4;
+  if (magic === 0x140400 || classic || via16) for (let i=1; i+1<board.copperCount; ++i) {
+    // 16.6 只处理明确含本层 VIA 的独立正片信号层。
+    if (via16 && (board.layerTypes?.[i] !== "signal" || !board.filmViaByLayer?.[i] ||
         board.filmViaMembers?.[i]?.length)) continue;
     if (board.viaSuppressByLayer?.[i] && board.suppressDynamicByLayer?.[i] === false &&
         !board.plotNegByLayer?.[i] && !layers.has(i)) direct.add(i);
   }
   const surface=magic===0x140400 && board.pads.some(p=>!p.drillMm && p.layerGeometries.some(l=>l.singleCopperSlot));
   // 16.6 修订 4 的 0x2d 和 0x32 均从 +40 入链，只读取已核实的实例坐标。
-  const supportsInstances=rev4 || magic===0x140400 || magic===0x131503;
+  const supportsInstances=via16 || magic===0x140400;
   const rotated=new Set(supportsInstances ? board.comps.filter(c=>c.angleDeg%90).map(c=>c.key) : []);
   const inspectInstances=surface || rotated.size>0;
-  // 即使已有 DYNAMIC 内层请求，也不能用修订 3 的电气连通表解释修订 4。
-  const extentOnly=rev4 || (!classic && !layers.size && !direct.size);
+  // 没有完整制片表时修订 4 仍只做实例检查及原有静态过孔选择。
+  const checkPins=rev4 && board.darkPinTools?.some(t=>t?.size);
+  const extentOnly=rev4 ? !checkPins : (!classic && !layers.size && !direct.size);
   if (classic ? !direct.size && !board.plotNegByLayer?.some(Boolean) :
       (extentOnly && !inspectInstances && !direct.size) || !supportsInstances) return;
   const symbols:Index=new Map(), links:Index=new Map(), instanceOwners=new Set<number>();
@@ -83,7 +130,7 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     if (rotated.size && tag===0x01010023 && at+52<=data.length) add(links,key,at);
     // 只核对实例时无需建立走线、过孔或属性索引。
     if (extentOnly && !direct.size && edgeType!==0x0c0032 && (tag&255)!==0x2d) continue;
-    if ((classic || direct.size) && (edgeType === 0x060005 || edgeType === 0x060009) &&
+    if ((classic || checkPins || direct.size) && (edgeType === 0x060005 || edgeType === 0x060009) &&
         at+(legacy ? 48 : 56) <= data.length) {
       const pos = at+(edgeType === 0x060005 ? (legacy ? 28 : 36) : (legacy ? 24 : 28));
       const a = u32(data,pos), b = u32(data,pos+12);
@@ -99,7 +146,7 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
       protectedVias.add(u32(data,at+12));
     if ((classic || direct.size) && edgeType === 0x060028 && at+36 <= data.length) add(shapes,key,at);
     else if ((type === 0x060005 || type === 0x060205) && at+68 <= data.length) add(tracks,key,at);
-    else if ((type === 0x060009 || ((classic || rev4) && type === 0x060209)) && at+48 <= data.length) add(contacts,key,at);
+    else if ((type === 0x060009 || ((classic || via16) && type === 0x060209)) && at+48 <= data.length) add(contacts,key,at);
     else if ((tag & 0xff) === 0x2d && data[at+1]! <= 2 && at+68 <= data.length) add(placements,key,at);
     else if ((tag & 65535) === 0x30 || ((tag & 65535) === 3 && (legacy || (at+24 <= data.length && !u32(data,at+20)))))
       add(properties,key,at);
@@ -108,7 +155,7 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
       const owner = u32(data,at+pinOwner);
       if (!pins.has(owner)) pins.set(owner,new Map());
       add(pins.get(owner)!,u32(data,at+pinOwner+8),at);
-    } else if ((!legacy || rev4) && (type & 0xff00ff) === 0x120033 && data[at+1]! <= 2 && at+80 <= data.length)
+    } else if ((!legacy || via16) && (type & 0xff00ff) === 0x120033 && data[at+1]! <= 2 && at+80 <= data.length)
       add(vias,key,at);
   }
   // 属性在 0x2d 的字串、属性混合链上。仅从正确链首可达的布尔属性可以保盘。
@@ -159,13 +206,13 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     if (at === undefined || at < 0 || !u32(data,at+4)) return;
     const keys = incident172(data,u32(data,at+4),at,tracks,contacts,offset);
     if (u32(data,at+offset) && !keys.size) return;
-    if ((classic || branch) && keys.size !== (incoming.get(u32(data,at+4)) ?? 0)) return;
+    if ((classic || checkPins || branch) && keys.size !== (incoming.get(u32(data,at+4)) ?? 0)) return;
     const out = new Set<number>();
     for (const key of keys) {
       const edge = tracks.get(key) ?? contacts.get(key)!;
       let lid = data[edge+3]!;
       // 修订 4 允许其它层接到元件脚。端点链仍须完整，跨层 SHAPE 不能充当本层证据。
-      if (rev4 && lid >= board.copperCount) return;
+      if (via16 && lid >= board.copperCount) return;
       if (branch && tracks.has(key) && u32(data,edge+12) !== branch) return;
       if ((classic || branch) && contacts.has(key)) {
         // 另一端必须唯一指向同一分支的实铜岛。17.2 还要求 CONTACT 层与岛一致。
@@ -174,7 +221,7 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
         const shape = shapes.get(other) ?? -1;
         if (rev4 && !direct.has(lid) && !shapes.has(other)) continue;
         if (shape < 0 || !u32(data,at+12) || u32(data,shape+12) !== u32(data,at+12)) return;
-        if (branch && (!legacy || rev4) && lid !== data[shape+3]) return;
+        if (branch && (!legacy || via16) && lid !== data[shape+3]) return;
         lid = data[shape+3]!;
       }
       if (lid >= board.copperCount) return;
@@ -183,6 +230,9 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     return out;
   }
   if (rev4) {
+    // 引脚只读取本实例的 TRACK 和 CONTACT 层，静态过孔策略不变。
+    if (checkPins) resolveDynamicPins(board,verified,retained,mirrored,
+      pin=>connected(pins.get(pin.sourceInstKey)?.get(pin.sourcePinKey),pinOwner+4));
     // 逐孔验证整层后一次性提交，任一孔为盲埋、间接、断链或无普通槽时保留原定义。
     if (!board.vias.length || !direct.size) return;
     const nets = new Set(board.nets.map(n=>n.key)), selected: Set<number>[] = [];
@@ -254,12 +304,18 @@ export function resolveInternalPads172(data: Buffer, start: number, board: Alleg
     for (const via of board.vias) {
       const at = vias.get(via.sourceKey) ?? -1, stack = stacks.get(via.padKey) ?? -1;
       // 只认板级直接引用、完整普通栈和已登记的网络。保盘属性、放置实例与间接栈不在此分支。
-      if (at < 0 || stack < 0 || u32(data,at+44) !== via.padKey || u32(data,at+28) ||
-          (data[at+3]! & 0x80) || protectedVias.has(via.sourceKey) ||
+      if (at < 0 || stack < 0 || protectedVias.has(via.sourceKey)) continue;
+      // 16.6 修订 3 的 +36 直指栈，+43 为允许抑制，+50 是物理跨层数。
+      // 混合孔跨的板只能逐孔确认，不能关闭整层开关或更改盲埋孔的端盘。
+      if (rev3) {
+        if (u32(data,at+36)!==via.padKey || data[stack+43]!==2 ||
+            data.readUInt16LE(stack+50)!==board.copperCount ||
+            via.layerFromIndex!==0 || via.layerToIndex!==board.copperCount-1) continue;
+      } else if (u32(data,at+44) !== via.padKey || u32(data,at+28) || (data[at+3]! & 0x80) ||
           u32(data,stack+32) !== 1 || u32(data,stack+44) !== board.copperCount) continue;
       const branch = u32(data,at+12), parent = branches.get(branch) ?? -1;
       if (!branch || parent < 0 || !nets.has(u32(data,parent+12))) continue;
-      const hits = connected(at,40,branch);
+      const hits = connected(at,rev3 ? 32 : 40,branch);
       if (!hits?.size) continue;
       // 保留孔跨、两端和其它层槽。不能影响同栈其他实例或整层的 PIN 抑制。
       via.layerGeometries = via.layerGeometries.map(l => {

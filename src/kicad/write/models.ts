@@ -138,7 +138,11 @@ function readStepFile(file: string): Buffer {
 /** 保留原工程模型优先级，迁移时仅按完整的库文件夹和文件名查找。 */
 export function resolveModelPath(pathRaw: string, boardSourcePath: string): string {
   const boardDir = boardSourcePath ? path.dirname(boardSourcePath) : "";
-  const raw = pathRaw.trim().replace(/\\/g, "/");
+  // KiCad 的 :库别名: 相对路径也应走同一套变量展开与工程优先规则。
+  const raw = pathRaw.trim().replace(/\\/g, "/").replace(
+    /^:(KICAD\d*_3DMODEL_DIR|KISYS3DMOD|KIPRJMOD):\/*(?=[^/])/,
+    (_, key: string) => "${" + key + "}/",
+  );
   const expanded = expandVars(boardDir ? raw.replace(/^\$\{KIPRJMOD\}(?=\/)/, () => boardDir) : raw);
   if (!expanded) return "";
   const candidates = stepCandidates(expanded);

@@ -12,6 +12,75 @@ async function drill(text: string) {
   return doc.layers[0];
 }
 
+test("带 N 行号的换刀、运动、消息与停机和原始钻铣程序等效", async () => {
+  const head = "METRIC\nT1C0.6\nT2C0.9\n%\n";
+  // 槽后换刀，继承 X，再按孔距重复一次。消息续行和停车后的坐标不能产生孔。
+  const numbered = await drill(head + "N001T1\n N002\tX1.0Y2.0\nN003M47,CHECK X9Y9\n"
+    + "N004 M45,NOTE\\\nN005M30\nN006G00X3.0Y2.0\nN007G01X5.0\nN008G05\n"
+    + "N009T2\nN010Y4.0\nN011R1X1.0\nN012 M30X0Y0\nX99Y99\n");
+  const plain = await drill(head + "T1\nX1.0Y2.0\nG00X3.0Y2.0\nG01X5.0\nG05\nT2\nX5.0Y4.0\nX6.0Y4.0\n");
+  assert.equal(numbered.svg, plain.svg);
+  assert.deepEqual(numbered.notes, plain.notes);
+});
+
+test("带 BOM 的自定义钻孔文件支持 CR 和混合换行，保留所有孔槽", async () => {
+  const plain = await drill("METRIC\nT1C0.6\n%\nT1\nX1.0Y2.0\nX3.0Y2.0G85X5.0Y2.0\nG05\nY3.0\nY4.0\n");
+  // 旧文件用空格或制表符对齐字段。单行消息与注释中的示例坐标不参与钻孔。
+  const raw = "\uFEFFM48\rMETRIC , LZ , 00.0000\rT1 C0.6\r%\rT1\rX01 Y02\rM47,CHECK X9 Y9\r"
+    + " X03 Y02 G87 X05 Y02 Z-0.5 U1.0 ; X99 Y88\rG05\rR2\tY01\rM30\r";
+  for (const source of [raw, raw.replace("T1\rX", "T1\r\nX").replace("G05\r", "G05\n")]) {
+    const doc = await plotGerber(await openFilms([{ name: "legacy.film", read: async () => Buffer.from(source) }]));
+    assert.equal(doc.layers.length, 1);
+    assert.equal(doc.layers[0].svg, plain.svg);
+    assert.deepEqual(doc.layers[0].notes, []);
+  }
+});
+
+test("带注释的钻孔文件头、刀号及模式保持原义，保留独立的位数声明", async () => {
+  const source = "M48 ; drill\r\nMETRIC ;FILE_FORMAT=3:3\r\n;FILE_FORMAT=2:4\r\nT1C0.6\r\n"
+    + "M95 ; body\r\nG90 ; X5Y9\r\nT1 ; X99Y999\r\nX010000Y020000\r\n"
+    + "G00X030000Y020000\r\nM15\r\nG01X050000Y020000\r\nM16\r\nG05 ; drill\r\nY040000\r\nM30\r\n";
+  const doc = await plotGerber(await openFilms([{ name: "custom.layer", read: async () => Buffer.from(source) }]));
+  assert.equal(doc.layers.length, 1);
+  const plain = await drill("METRIC\nT1C0.6\n%\nG90\nT1\nX1.0Y2.0\nX3.0Y2.0G85X5.0Y2.0\nY4.0\n");
+  assert.equal(doc.layers[0].svg, plain.svg);
+  // FILE_FORMAT 只指定位数，未声明省零方式时仍需提示。明确 TZ 后几何相同且无需猜测。
+  assert.ok(doc.layers[0].notes.some(note => note.includes("zero suppression missing")));
+  const explicit = await drill(source.slice(source.indexOf("METRIC")).replace("METRIC ", "METRIC,TZ "));
+  assert.equal(explicit.svg, plain.svg);
+  assert.deepEqual(explicit.notes, []);
+});
+
+test("G87 分步铣槽与同一中心线的 G85 俯视轮廓一致", async () => {
+  // 槽后省略 X 的孔应沿用槽终点，Z 和 U 不影响平面范围。
+  const head = "METRIC\nT1C0.6\n%\nG90\nT1Z-0.1\n";
+  const slot = await drill(head + "X1.0Y2.0G87X5.0Y3.0Z-0.5U1.0 ; slot\nG05\nY4.0\n");
+  const plain = await drill(head + "X1.0Y2.0G85X5.0Y3.0\nX5.0Y4.0\n");
+  assert.equal(slot.svg, plain.svg);
+  const inch = "INCH,LZ\nT1C0.02\n%\nG91\nT1\n";
+  const step = await drill(inch + "X01Y02G87X005Y-01Z-.05U.1\n");
+  assert.equal(step.svg, (await drill(inch + "X01Y02G85X005Y-01\n")).svg);
+});
+
+test("G93 工作零点只平移绝对孔槽，R 孔距和省略轴保留实际落点", async () => {
+  const head = "METRIC\nT1C0.6\n%\nG90\nT1\n";
+  const shifted = await drill(head + "G93X10.0Y-4.0\nX1.0Y2.0\nR2X1.0\nY5.0\n"
+    + "G93X-2.0Y1.0\nX8.0\nX4.0Y1.0G85X6.0Y1.0\n");
+  const plain = await drill(head + "X11.0Y-2.0\nX12.0Y-2.0\nX13.0Y-2.0\nX13.0Y1.0\n"
+    + "X6.0Y1.0\nX2.0Y2.0G85X4.0Y2.0\n");
+  assert.equal(shifted.svg, plain.svg);
+  assert.deepEqual(shifted.notes, []);
+});
+
+test("英制 LZ 的 G93 是增量起点，M47 和跨行 M45 的内容不能参与加工", async () => {
+  const head = "INCH,LZ\r\nT1C0.02\r\n%\r\nG91\r\nT1\r\n";
+  const actual = await drill(head + "G93X01Y-02\r\nX005Y005\r\nM47,X99999999\r\n"
+    + "M45,SET\\\r\n;FILE_FORMAT=1:5\\\r\nM30\r\nX005\r\n");
+  const plain = await drill(head + "X015Y-015\r\nX005\r\n");
+  assert.equal(actual.svg, plain.svg);
+  assert.deepEqual(actual.notes, []);
+});
+
 test("停车坐标和后续程序不参与宽度检测、重复孔展开或绘制", async () => {
   const start = "METRIC,LZ\nT1C0.6\n%\nT1\nX010Y005\n";
   const one = await drill(start);

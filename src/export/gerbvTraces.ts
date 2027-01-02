@@ -209,7 +209,10 @@ export function renderGerbvTraces(context: GerbvSession, afterPads = false) {
   }
 
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
-  if (!afterPads && filmOutlineLayerIds.size > 0) {
+  // 同一板框在每张片上只进入一个阶段。旧工程未声明的层保持原有顺序。
+  const outlines = [...filmOutlineLayerIds].filter(lid =>
+    (allegroNeg(lid) && context.outlineAfterPadsLayerIds.has(lid)) === afterPads);
+  if (outlines.length) {
     const outlineFigIds = new Set<string>();
     /** 源 LINE 线宽。hqpcbx `diameter_mm` 与其它长度字段同为 DBU，导出描边用 mm；0 = 源未定义宽。 */
     const figWidthMm = new Map<string, number>();
@@ -244,7 +247,7 @@ export function renderGerbvTraces(context: GerbvSession, afterPads = false) {
       }
       // 源 LINE 有宽按源宽；宽为 0 时按胶片 Undefined line width（6 mil；头为 0 则不出图）。
       const undefStrokeMm = 0.1524;
-      for (const lid of filmOutlineLayerIds) {
+      for (const lid of outlines) {
         const img = ensure(lid);
         for (const [cid, segs] of segsByContour) {
           if (!segs.length) continue;

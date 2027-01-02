@@ -106,14 +106,19 @@ export function appendCopperDimension(board: AltiumBoard, row: PropMap): boolean
   return true;
 }
 
+/** 中心和距离标注均要求源长度携带单位。 */
+function dimensionMm(value: string): number {
+  return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:mil|mm)$/i.test(value) ?
+    Number.parseFloat(value) * (/mil$/i.test(value) ? 0.0254 : 1) : NaN;
+}
+
 /** 中心标注：以 X1/Y1 为圆心，按 HEIGHT 全长和 ANGLE 画出互相垂直的两臂。 */
 export function appendCenterDimension(board: AltiumBoard, row: PropMap): boolean {
   const val = (key: string) => row.get(key)?.trim() ?? "";
   if (val("DIMENSIONKIND") !== "7") return false;
   const layer = altiumLayerFromName(val("DIMENSIONLAYER") || val("LAYER"));
   if (layer <= 0) return false;
-  const mm = (k: string) => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:mil|mm)$/i.test(val(k)) ?
-    Number.parseFloat(val(k)) * (/mil$/i.test(val(k)) ? 0.0254 : 1) : NaN;
+  const mm = (k: string) => dimensionMm(val(k));
   const cx = mm("X1"), cy = mm("Y1"), height = mm("HEIGHT"), width = mm("LINEWIDTH");
   const angle = Number(val("ANGLE"));
   if (![cx, cy, height, width, angle].every(Number.isFinite) || !(height > 0) || !(width > 0)) return false;
@@ -125,5 +130,41 @@ export function appendCenterDimension(board: AltiumBoard, row: PropMap): boolean
     { x1Mm: cx + hy, y1Mm: cy - hx, x2Mm: cx - hy, y2Mm: cy + hx, widthMm: width, altiumLayer: layer, keepout: false },
   ];
   board.lines.push(...arms);
+  return true;
+}
+
+/** 旧 ASCII 独立距离标注。二进制已有子图元，此处只处理 Dimension 记录。 */
+export function appendDistanceLines(board: AltiumBoard, row: PropMap): boolean {
+  const val = (key: string) => row.get(key)?.trim() ?? "";
+  const layer = altiumLayerFromName(val("DIMENSIONLAYER"));
+  if (val("DIMENSIONKIND") !== "8" || val("REFERENCES_COUNT") !== "0" ||
+      val("STYLE") !== "Brackets" || val("ARROWPOSITION") !== "Inside" ||
+      val("TEXTPOSITION") !== "Auto" || val("TEXT1MIRROR") !== "FALSE" ||
+      (layer !== 33 && layer !== 34)) return false;
+  const ax = dimensionMm(val("X1")), ay = dimensionMm(val("Y1"));
+  const bx = dimensionMm(val("X2")), by = dimensionMm(val("Y2"));
+  const tx = dimensionMm(val("TEXT1X")), ty = dimensionMm(val("TEXT1Y"));
+  const pen = dimensionMm(val("LINEWIDTH")), gap = dimensionMm(val("TEXTGAP"));
+  const arrow = dimensionMm(val("ARROWSIZE")), arrowPen = dimensionMm(val("ARROWLINEWIDTH"));
+  const ext = dimensionMm(val("EXTENSIONOFFSET")), extPen = dimensionMm(val("EXTENSIONLINEWIDTH"));
+  const length = Math.hypot(bx - ax, by - ay);
+  if (![length, tx, ty, pen, gap, arrow, arrowPen, ext, extPen].every(Number.isFinite) ||
+      !(length > 0 && gap >= 0 && pen > 0 && arrow > 0 && arrowPen > 0 && ext > 0 && extPen > 0)) return false;
+  // TEXT1 是基线起点。投影到尺寸轴，消去垂直偏移，另一断点由 Auto 对称给出。
+  const ux = (bx - ax) / length, uy = (by - ay) / length;
+  const half = length / 2;
+  const run = half - Math.abs((tx - ax) * ux + (ty - ay) * uy - half) - gap;
+  if (!(run > arrow && run < half)) return false;
+  for (const [x, y, sign] of [[ax, ay, 1], [bx, by, -1]] as const) {
+    const line = (s: number, t: number, end: number, offset: number, widthMm: number) => board.lines.push({
+      x1Mm: x + s * ux - t * uy, y1Mm: y + s * uy + t * ux,
+      x2Mm: x + end * ux - offset * uy, y2Mm: y + end * uy + offset * ux,
+      altiumLayer: layer, widthMm, keepout: false,
+    });
+    // 尺寸线、端部短线和内箭头各用自己的笔宽。没有测量字符串时保留文字空隙。
+    line(0, 0, sign * run, 0, pen);
+    line(0, -ext, 0, ext, extPen);
+    for (const side of [-1, 1]) line(0, 0, sign * arrow, side * arrow / 3, arrowPen);
+  }
   return true;
 }

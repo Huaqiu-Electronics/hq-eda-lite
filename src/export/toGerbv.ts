@@ -33,6 +33,10 @@ import {
   type LayerKind,
   MASK_LAYER_BOTTOM,
   MASK_LAYER_TOP,
+  PASTE_LAYER_TOP,
+  PASTE_LAYER_BOTTOM,
+  SILK_LAYER_TOP,
+  SILK_LAYER_BOTTOM,
 } from "./gerbvCommon";
 import { fillPolyPoints } from "./gerbvShapeGeometry";
 import type { PinPadGeom } from "./gerbvPadState";
@@ -84,7 +88,9 @@ function projectToGerbvLayers(
     allegroArtworkLayers ? { skipLayers: allegroArtworkLayers } : undefined,
   );
   context.tBench = renderGerbvVias(context);
-  if (session.exportProfile.vendor === "allegro" && session.etchAfterPadsLayerIds.size)
+  // 负片板框可以晚于盘类，即使该片的 ETCH 排在盘类之前。
+  if (session.exportProfile.vendor === "allegro" &&
+      (session.etchAfterPadsLayerIds.size || session.outlineAfterPadsLayerIds.size))
     renderGerbvTraces(session, true);
   context.tBench = renderGerbvGraphics(context);
   if (allegroArtworkLayers) {
@@ -112,12 +118,28 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     tBench,
   } = context;
   // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
+  // 日期属于制片作业。按作业提供的历日和书写格式排版，不能依赖系统时钟或文件时间。
+  const date = exportProfile.vendor === "altium" ? exportProfile.altiumPrintDate : undefined;
+  if (date !== undefined) {
+    const fields = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(date);
+    const [year, month, day] = [Number(fields?.[1]), Number(fields?.[2]), Number(fields?.[3])];
+    const calendar = new Date(Date.UTC(year, month - 1, day));
+    // UTC 只用于检查月份、闰年和日数，不转换当地日期。
+    if (!fields || calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 ||
+        calendar.getUTCDate() !== day) throw new Error("Invalid Altium print date");
+  }
   const labels = proj.rows("graphic_label");
   const captions = barcodeCaptions(proj);
   const plot = captions.size && exportProfile.vendor === "altium"
     ? barcodePlotter(proj, altiumStrokeOrigin(proj)) : undefined;
   const layout = createTextLayout(proj, labels, pins.owners, exportProfile);
-  for (const row of labels) {
+  for (const source of labels) {
+    const parent = captions.get(String(source.id));
+    // 仅展开独立变量，旧式单引号同义。保留原标签和条码正文，排版与出片使用同一份文字。
+    const variable = date && !parent
+      ? /^(?:\.print_date|'\.print_date')(\r\n|\r|\n)?$/i.exec(String(source.text || ""))
+      : null;
+    const row = variable ? { ...source, text: date + (variable[1] ?? "") } : source;
     const text = String(row.text || "");
     // 仅已按对象树与圆环共同出片的 NC 字符不再单独描一次。
     if (context.plottedDrillLabels.has(String(row.id))) continue;
@@ -150,7 +172,6 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     }
     const clear = exportProfile.vendor === "allegro" && context.planeNegLayerIds.has(lid);
     const { xMm, yMm, textOpts } = layout(row, props, clear);
-    const parent = captions.get(String(row.id));
     const code = parent && barcodeLayout(parent, row, xMm, yMm);
     if (code) {
       // 条码和注字在同一局部坐标中一次绘制，镜像与旋转只做一次。
@@ -205,6 +226,17 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     }
   }
 
+  // 全层制片按工程声明补建空图像，仍由同一个 RS-274X 写出器生成单位、坐标格式和结束码。
+  // 所有图元处理完才补建，避免空图像参与负片、开窗或丝印运算。无声明的层不创建。
+  if (exportProfile.vendor === "altium" && exportProfile.altiumIncludeEmptyLayers) {
+    const processLayers = new Set([
+      MASK_LAYER_TOP, MASK_LAYER_BOTTOM, PASTE_LAYER_TOP, PASTE_LAYER_BOTTOM,
+      SILK_LAYER_TOP, SILK_LAYER_BOTTOM,
+    ]);
+    for (const [lid, layer] of meta) {
+      if (layer.conductor || processLayers.has(lid)) ensure(lid);
+    }
+  }
   const layers: GerbvBuiltLayer[] = [];
   for (const [lid, img] of images) {
     const m = meta.get(lid) || {

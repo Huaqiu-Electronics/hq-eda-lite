@@ -452,8 +452,12 @@ export function parseAltiumTexts(
         }
       }
     }
-    // 源文本的 CR、LF 和 CRLF 都是换行。单独的 CR 不能当成缺字方框。
-    text.text = text.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    // 有 Frame 位、声明自由笔画字且给出墨区时，单行内的 CR 占一个字格。
+    // 旧记录无 Frame 位，仍须让下方的段落处理恢复换行和排版范围。
+    text.text = text.text.replace(/\r\n/g, "\n");
+    const inlineStroke = body.length > 230 && !isFrame && text.fmt.fontType === AltiumFontType.Stroke &&
+      !text.text.includes("\n") && rdI32(body, 124) > 0 && rdI32(body, 128) > 0;
+    if (!inlineStroke) text.text = text.text.replace(/\r/g, "\n");
     // 自由文字的落笔点与字号在字形变换之前保留源 AU 精度。
     const legacyLines = body.length === 230 && text.fmt.fontType === AltiumFontType.Stroke &&
       text.text.includes("\n") && rdI32(body, 124) > 0 && rdI32(body, 128) > 0;

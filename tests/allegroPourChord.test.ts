@@ -1,15 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { NativeIndex } from "../src/allegro/objects";
 import { AllegroUnits } from "../src/allegro/units";
 import { renderGraphicPaths } from "../src/export/gerbvGraphicPaths";
 import { writeGfx } from "../src/allegro/write/gfx";
-import { readBoundaryRing } from "../src/allegro/ring16";
+import { allRouteKeepouts16, readBoundaryRing } from "../src/allegro/ring16";
 import { etchCircle } from "../src/allegro/polyScan";
 import { renderGerbvCopperPours } from "../src/export/gerbvCopperPours";
 import { GERBER_EXPORT_PROFILES } from "../src/export/gerberExportProfile";
 import type { GerbvSession } from "../src/export/gerbvSession";
 import { writePours } from "../src/allegro/write/pours";
 import type { WriteCtx } from "../src/allegro/write/context";
+
+// ROUTE_KEEPOUT/ALL 位于板级表或已放置实例中。空槽、库定义、断链均不能污染铜层。
+test("16.x 全层布线禁布保留原始轮廓并单独写入禁布层", () => {
+  const data = Buffer.alloc(704), units = new AllegroUnits(3, 1000);
+  const put = (at: number, ...words: number[]) => words.forEach((w, i) => data.writeUInt32LE(w, at + i * 4));
+  put(0, 0x131504);
+  put(0x54, 75);
+  put(128, 0xfd0f0028, 90, 75, 75);
+  put(160, 101, 0, 1);
+  // 直段回指 SHAPE，最后的下一键回到同一实体。
+  put(208, 0x15, 101, 102, 90, 0, 0, 0, 0, 2000, 0);
+  put(252, 0x16, 102, 103, 90, 0, 0, 2000, 0, 0, 1000);
+  put(296, 0x17, 103, 90, 90, 0, 0, 0, 1000, 0, 0);
+  // FDEF 77 指向无位号的机械实例 76。只接受放置链中的实例键。
+  put(400, 0x2b, 77, 88);
+  put(436, 76);
+  put(480, 0x2d, 76, 77, 0);
+  const index = new NativeIndex(data, new Map([[88, "MECH"]]), 112);
+  const read = () => allRouteKeepouts16(data, 112, units, index.owners);
+  const gfx = read();
+  assert.deepEqual(gfx[0]?.pts.map(p => [p.xMm,p.yMm]), [[0,0],[2,0],[0,1]]);
+  let id = 0;
+  const rows: Record<string,Record<string,string>[]> = {};
+  const edit = {nextId:()=>String(++id), addNode:()=>{}, table:(name:string)=>({
+    add:(row:Record<string,string>) => (rows[name]??=[]).push(row) })};
+  writeGfx({edit,src:{gfx,texts:[],comps:[]},copper:2,stats:{filledWritten:0}} as unknown as WriteCtx);
+  assert.deepEqual(rows.area_figure?.map(r => [r.layer_id, r.figure_type, r.usage_raw]),
+    [["5000","2","ALLEGRO_ROUTE_KEEPOUT:fd"]]);
+  assert.equal(rows.area_figure_segment?.length,3);
+  // 同一轮廓可由实例持有。换成定义、其他 class、单层、排线或有孔面时拒绝实填。
+  put(128, 0xfd0f0228);
+  assert.equal(read().length,1);
+  put(140, 76);
+  assert.equal(read().length,1);
+  for (const [at, value] of [[140,77],[128,0xfd0f0428],[128,0xfd130028],[128,0x000f0028],[168,2],[156,5],
+      [264,88],[304,101],[332,2],[272,100],[208,1]] as const) {
+    const original = data.readUInt32LE(at);
+    put(at,value);
+    assert.equal(read().length,0);
+    put(at,original);
+  }
+});
 
 // 两个独立孔共享端点数，弧从不同端开始。按轮廓键核对 BASE 和 ACTUAL，防止跨岛拼边。
 test("铜岛保留弧弦孔的闭合边和方向，拒绝两条重合直线", () => {

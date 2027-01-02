@@ -499,3 +499,27 @@ test("via masks require a complete positive predicate and honor All priority", (
     assert.deepEqual(widths.sort((a,b) => a-b), [500000,700000]);
   }
 });
+
+test("Altium rotates unequal octagon axes CCW before plotting and preserves clear polarity", () => {
+  for (const vendor of ["altium", "kicad"]) {
+    const render = createGerbvPadFlash({exportProfile:{vendor},fromKicad:vendor==="kicad"} as never,0,0,()=>{});
+    let flashed = false;
+    const img = {addFlashFreePoly: (x:number, y:number, pts:{x:number;y:number}[], angle:number, clear:boolean) => {
+      assert.deepEqual([x,y,clear],[2,3,true]);
+      // 局部首点为 (-1.5, -1)。旋转方向由两轴的投影共同验证。
+      const first = pts[0]!;
+      if (vendor === "altium") {
+        assert.equal(angle,0);
+        assert.ok(Math.abs(first.x + 0.25*Math.SQRT2) < 1e-12);
+        assert.ok(Math.abs(first.y + 1.25*Math.SQRT2) < 1e-12);
+      } else {
+        assert.equal(angle,315);
+        assert.deepEqual(first,{x:-1.5,y:-1});
+      }
+      flashed = true;
+    }};
+    render(img as never,{w:4000000,h:2000000,x:2000000,y:3000000,angle:45,shape:"octagon",
+      layer:"1"} as never,true,undefined,false);
+    assert.ok(flashed);
+  }
+});

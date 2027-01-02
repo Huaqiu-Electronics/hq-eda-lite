@@ -9,7 +9,7 @@ import { emptyPt, type AllegroBoard, type AllegroGfx } from "./types.js";
  * SHAPE flags at +40 are independent of the width of the first segment. */
 export function drawingShapes16(data: Buffer, start: number, board: Pick<AllegroBoard, "units">,
                                 placed: ReadonlySet<number>, films: ReadonlyMap<number, import("./silkFilm16.js").OutlineFilm16>,
-                                compKeys?: ReadonlyMap<number,number>): AllegroGfx[] {
+                                compKeys?: ReadonlyMap<number,number>, nativeOpenings = false): AllegroGfx[] {
   const result: AllegroGfx[] = [];
   if (!films.size || start < 0 || data.length < 0x7c) return result;
   // 17.2 RECT gains one word, instance list and SHAPE first-edge fields gain two.
@@ -86,8 +86,14 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
       const tag = u32(data,at), layer = tag >>> 16, type = tag & 65535;
       const id = key;
       key = u32(data,at+8);
+      // 无工艺片时只补已验证的实填 SHAPE。16.6 使用板头链，17.2 使用已放置实例链。
+      if (nativeOpenings && (!filled || pkg !== v17 || type !== 0x28 || at+44 > data.length || u32(data,at+(v17 ? 20 : 40)) !== 1)) continue;
       const film = films.get(layer), cls = layer & 255;
-      if (!film || (!film.process && cls !== 1 && cls !== 15 && ((!pkg && !v17) || (cls !== 9 && cls !== 13)))) continue;
+      if (!film) continue;
+      // 16.x 板级实填链可以直接持有同面的封装丝印，坐标已在板上，不再套实例变换。
+      const boardSilk = (u32(data,0) >>> 16) === 0x13 && filled && type === 0x28 &&
+        film.use === "silk" && layer === (film.onBottom ? 0xf609 : 0xf709);
+      if (!film.process && !boardSilk && cls !== 1 && cls !== 15 && ((!pkg && !v17) || (cls !== 9 && cls !== 13))) continue;
       const { use, onBottom } = film;
       if (at + (type === 0x24 ? 52+shift : 44+shift*2) > data.length) return;
       const widthMm = filled ? 0 : film.widthMm;
@@ -138,7 +144,10 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         if (!edges) return;
         // 仅板框制片上的 CUTOUT 描边可用两条对弧。保留原始弧端点和方向。
         const cutout = (u32(data,0) >>> 8) === 0x1404 && layer === 0xe901 && use === "outline" && !filled;
-        const ring = readBoundaryRing(data,board.units,edges,id,first,cutout ? "cutout" : "outline",shift,false);
+        // 17.2 实填丝印允许一弧一弦闭合，保留内孔。普通板框和铜层仍须满足原有条件。
+        const chord = (u32(data,0) >>> 8) === 0x1404 && filled && use === "silk";
+        const role = cutout ? "cutout" : chord ? "drawingChord" : "outline";
+        const ring = readBoundaryRing(data,board.units,edges,id,first,role,shift,false);
         if (!ring) return;
         // +28 is the VOID list, distinct from the outer segment key at +32.
         gfx.holes = [];
@@ -149,7 +158,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
           visited.add(k);
           const holeEdges = edgesByParent.get(k);
           if (!holeEdges) return;
-          const inner = readBoundaryRing(data,board.units,holeEdges,k,u32(data,hole+20+shift),"drawingHole",shift,false);
+          const inner = readBoundaryRing(data,board.units,holeEdges,k,u32(data,hole+20+shift),"drawingChord",shift,false);
           if (!inner) return;
           const firstHole = holeEdges.get(u32(data,hole+20+shift))!;
           gfx.holes.push(u32(data,firstHole+8) === k && inner[1]!.isArc ? inner.slice(-1) : inner.slice(1));
@@ -200,6 +209,27 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
     list(id,u32(data,at+52+shift*2),true,true);
   }
   return result;
+}
+
+/** 仅供已确认无独立工艺片的原板使用。复用父键、闭环和孔洞校验，绝不移除 PIN 或 VIA 的工艺槽。 */
+export function nativeOpenings(data: Buffer, start: number, board: Pick<AllegroBoard,"units" | "gfx">,
+                               placed: ReadonlySet<number>, definitions?: ReadonlyMap<number,number>) {
+  const modern = (u32(data,0) >>> 8) === 0x1404;
+  const layers = new Map<number,import("./silkFilm16.js").OutlineFilm16>();
+  for (const onBottom of [false,true]) {
+    const side = onBottom ? 256 : 0;
+    for (const use of ["soldermask","pastemask"] as const) {
+      if (!modern && use === "pastemask") continue;
+      // 已由通用图形扫描发布的封装开窗不可再次落到同面。
+      if (modern && board.gfx.some(g => g.use === use && !!g.onBottom === onBottom && g.filled)) continue;
+      const code = (modern ? use === "pastemask" ? 0xed09 : 0xf409 : 0xee01) - side;
+      if (data.indexOf(Buffer.from([0x28,0,code & 255,code >>> 8]),start) >= 0)
+        layers.set(code,{ use, onBottom, widthMm:0, process:true });
+    }
+  }
+  // 原生实填开窗沿用正式外环和内环写入路径，不生成描边。
+  for (const g of drawingShapes16(data,start,board,placed,layers,definitions,true))
+    board.gfx.push({ ...g, filmMember16:true });
 }
 
 /** 无本面制片声明时，读取放置实例填充链中以弧起笔的阻焊开窗。

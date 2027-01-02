@@ -143,6 +143,10 @@ export interface GerberFontParams {
 /** 单套完整导出参数（采样 + 字体 + 行为开关 + 图像精度）。 */
 export interface GerberExportProfile {
   vendor: GerberExportVendor;
+  /** 作业明确提供的本地制片日期（YYYY/M/D 或 YYYY/MM/DD）。缺省保留 .Print_Date 原文。 */
+  altiumPrintDate?: string;
+  /** 全制造层作业同时输出工程已声明但没有曝光图元的铜、丝印、阻焊和锡膏层。 */
+  altiumIncludeEmptyLayers?: boolean;
   sample: GerberSampleParams;
   font: GerberFontParams;
   /**

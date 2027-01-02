@@ -1,6 +1,6 @@
 import type { AltiumArc, AltiumBoard, AltiumLine, AltiumPt, AltiumSheet } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
-import { LayerType, mapAltiumLayerId, mapKeepoutLayer, mmToStore } from "../layers.js";
+import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mapKeepoutLayer, mmToStore } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
 import { auToMmTrack } from "../util.js";
 import { writeRoutedArc } from "./traces.js";
@@ -596,15 +596,16 @@ export function writeBodies(ctx: WriteCtx, src: AltiumBoard): void {
       skipped++;
       continue;
     }
-    // ComponentBody 的 TOP/BOTTOM 描述安装面，器件体投影归入装配图。
-    const layerId = body.altiumLayer === 1 ? LayerType.AssemblyTop
-      : body.altiumLayer === 32 ? LayerType.AssemblyBottom
-      : mapAltiumLayerId(body.altiumLayer, copper, stackCu);
+    // ComponentBody 在制造层上的投影只用于装配。机械层仍保留原图层。
+    const source = body.altiumLayer;
+    const onBottom = src.comps[body.compIndex]?.onBottom ?? [32, 34, 36, 38].includes(source);
+    const manufacturing = isAltiumCopperLayer(source) || (source >= 33 && source <= 38);
+    const layerId = manufacturing ? (onBottom ? LayerType.AssemblyBottom : LayerType.AssemblyTop)
+      : mapAltiumLayerId(source, copper, stackCu);
     if (layerId == null) {
       skipped++;
       continue;
     }
-    const onBottom = src.comps[body.compIndex]?.onBottom ?? (body.altiumLayer === 32);
     const parent = ctx.compNodeByIndex.get(body.compIndex);
     const name = body.name?.trim() || `body_${i}`;
     const h3d = body.heightMm > 1e-4 ? body.heightMm : 1.0;

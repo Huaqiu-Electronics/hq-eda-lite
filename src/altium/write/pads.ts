@@ -328,7 +328,10 @@ function ensureStack(
   const paste = maskLayer == null && !onPasteLayer ? padExpansion(ctx.src, pad, false) : undefined;
   const pasteExp = paste?.mm ?? 0;
   // 栈缓存要区分由区域负责的工艺层，防止同尺寸普通焊盘丢失开窗。
-  const variant = (regions?.top ? "_rt" : "") + (regions?.bottom ? "_rb" : "") +
+  // 独立工艺层必须参与分栈，避免相同尺寸的普通焊盘复用自定义盘栈。
+  const maskLayers = pad.customMaskLayers;
+  const owned = maskLayers ? "_spm" + [...maskLayers].sort().join("_") : "";
+  const variant = owned + (regions?.top ? "_rt" : "") + (regions?.bottom ? "_rb" : "") +
     (regions?.paste ? "_rp" : "") +
     (pad.thruHole && paste?.top ? "_pt" : "") + (pad.thruHole && paste?.bottom ? "_pb" : "") +
     (pad.innerContours ? "_contour" + Array.from(pad.innerContours.values(), r => r.source).join("_") : "");
@@ -512,10 +515,10 @@ function ensureStack(
   // 锡膏按各面铜盘计算，必须在阻焊改用孔径之前取尺寸。
   const pasteSize = onBottom ? botMask : topMask;
   if (pad.thruHole && !pad.holeOnlyPad && !regions?.paste && !onMidOnly) {
-    if (paste?.top && mmToStore(Math.min(topMask.x, topMask.y) + 2 * pasteExp) > 0) {
+    if (!maskLayers?.has(35) && paste?.top && mmToStore(Math.min(topMask.x, topMask.y) + 2 * pasteExp) > 0) {
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, topMask, pad.shapeTop);
     }
-    if (paste?.bottom && mmToStore(Math.min(botMask.x, botMask.y) + 2 * pasteExp) > 0) {
+    if (!maskLayers?.has(36) && paste?.bottom && mmToStore(Math.min(botMask.x, botMask.y) + 2 * pasteExp) > 0) {
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, botMask,
         pad.shapeBot || pad.shapeTop);
     }
@@ -528,12 +531,12 @@ function ensureStack(
     topMask = { x: hx, y: hy };
     botMask = { x: hx, y: hy };
   }
-  const pasteAlive = !regions?.paste &&
+  const pasteAlive = !regions?.paste && !maskLayers?.has(onBottom ? 36 : 35) &&
     Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6;
   // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
   // 独立阻焊区域和盘开窗各自贡献正片。仅按盘的盖油标志与外扩后的实际尺寸决定开窗。
-  const topOpen = !regions?.top && !pad.tentSolderTop && mmToStore(Math.min(topMask.x, topMask.y) + 2 * maskExpTop) > 0;
-  const botOpen = !regions?.bottom && !pad.tentSolderBot &&
+  const topOpen = !maskLayers?.has(37) && !regions?.top && !pad.tentSolderTop && mmToStore(Math.min(topMask.x, topMask.y) + 2 * maskExpTop) > 0;
+  const botOpen = !maskLayers?.has(38) && !regions?.bottom && !pad.tentSolderBot &&
     mmToStore(Math.min(botMask.x, botMask.y) + 2 * maskExpBot) > 0;
   // 内层 SMD 无阻焊/锡膏 Gerber（AD046 Mid1 NetTie）。
   if (!onMidOnly) {

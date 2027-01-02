@@ -4,7 +4,7 @@ import { readDrillSymbols172 } from "./drillSymbols172.js";
 import { chain, fabricationPages16, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
 import { filmFrameFaces } from "./filmFrames.js";
-import { drawingShapes16 } from "./drawingShapes16.js";
+import { drawingShapes16, nativeOpenings } from "./drawingShapes16.js";
 import type { AllegroBoard } from "./types.js";
 import type { CopperFilm } from "./copperFilm.js";
 
@@ -24,14 +24,75 @@ export function standaloneSilk172(codes: ReadonlySet<number>) {
   }
 }
 
+/** 17.2 自定义图签的编号随板变化，必须同时核对定位角、图签名称和同面成员。 */
+export function cartFilm172(codes: ReadonlySet<number>, names?: readonly string[]) {
+  if (!codes.has(0xfa01)) return;
+  const standard = new Set<number>(), labels = new Set<string>();
+  for (const code of codes) {
+    // BOARD SILKSCREEN 的两个系统编号也位于 0xf9 以下。
+    if ((code & 255) !== 1 || (code >>> 8) >= 0xf9 || code === 0xf101 || code === 0xf001) {
+      standard.add(code);
+      continue;
+    }
+    const name = names?.[code >>> 8];
+    if (!name || labels.has(name)) return;
+    labels.add(name);
+  }
+  const exact = (...group: number[]) => standard.size === group.length && group.every(c => standard.has(c));
+  for (const onBottom of [false, true]) {
+    const d = onBottom ? 256 : 0;
+    if (!labels.has(onBottom ? "CART_BOTTOM" : "CART_TOP")) continue;
+    if (labels.size === 1 && exact(0xfa01, 0xfb0d-d, 0xf709-d, 0xf101-d))
+      return {use:"silk", onBottom} as const;
+    // 钢网必须有本面文字、PIN 和 VIA。不能把未选中的封装图形补入片中。
+    if (labels.size !== 2 || !labels.has(onBottom ? "TEXT_EBP" : "TEXT_ETP")) continue;
+    const paste = [0xfa01, 0xfb0c-d, 0xfb12-d];
+    if (exact(...paste) || exact(...paste, 0xed09-d)) return {use:"pastemask", onBottom} as const;
+  }
+}
+
+/** 17.2 的图签子类号按板分配。只接受同面图签、板框和完整工艺成员。 */
+export function titledFilm172(codes: ReadonlySet<number>, formats?: readonly string[], boardNames?: readonly string[]) {
+  const frame = [0xfd01, 0xfd07, 0xfd04, 0xfc04];
+  if (!frame.every(c => codes.has(c))) return;
+  const members = [...codes].filter(c => !frame.includes(c));
+  const titles = members.filter(c => (c & 255) === 4 && (c >>> 8) < 0xf9);
+  if (titles.length !== 1) return;
+  const title = formats?.[titles[0]! >>> 8];
+  // 图签名称只限定用途，不能替代同面板级、封装和引脚成员的核对。
+  const exact = (...group: number[]) => members.length === group.length + 1 && group.every(k => codes.has(k));
+  for (const onBottom of [false, true]) {
+    const d = onBottom ? 256 : 0;
+    // 装配位号和装配图形只有随本面 BOARD 丝印同时声明才可并入。
+    if (title === (onBottom ? "TITLE_DATA_SSB" : "TITLE_DATA_SST") && exact(0xf101-d, 0xfd09-d, 0xfd0d-d))
+      return { use: "silk", onBottom } as const;
+    if (title === (onBottom ? "TITLE_DATA_SMB" : "TITLE_DATA_SMT") && exact(0xee01-d, 0xf409-d, 0xfd0c-d, 0xfd12-d))
+      return { use: "soldermask", onBottom } as const;
+    // 钢网允许附带一个明确命名的同面板级开窗，不能按自定义序号猜测。
+    if (title !== (onBottom ? "TITLE_DATA_PMB" : "TITLE_DATA_PMT")) continue;
+    const paste = [0xed09-d, 0xfb0c-d, 0xfb12-d];
+    const board = members.find(c => (c & 255) === 1 && (c >>> 8) < 0xf9 &&
+      boardNames?.[c >>> 8] === (onBottom ? "PASTEMASK_BOTTOM" : "PASTEMASK_TOP"));
+    if (exact(...paste) || (board !== undefined && exact(...paste, board)))
+      return { use: "pastemask", onBottom } as const;
+  }
+}
+
 /** 识别含 DESIGN_OUTLINE 的单面工艺组。分类后仍按原始成员投影，不能借用普通 OUTLINE。 */
 export function framedFilm172(codes: ReadonlySet<number>) {
   if (!codes.has(0xea01)) return;
   // 独立设计框和开槽片可以同时选择旧式 OUTLINE。铜片上的轮廓另按物理层处理。
-  if (codes.has(0xe901) && (codes.size === 2 || (codes.size === 3 && codes.has(0xfd01))))
+  // 含两种 KEEPIN/ALL 的复合板框同时选择旧式板框。保留成员自己的描边线宽。
+  const keepins = codes.size === 5 && codes.has(0xfd0e) && codes.has(0xfd0a);
+  if (codes.has(0xe901) && (codes.size === 2 || (codes.has(0xfd01) && (codes.size === 3 || keepins))))
     return {use:"outline", onBottom:false} as const;
   for (const onBottom of [false,true]) {
     const d = onBottom ? 256 : 0;
+    // 带 DRC 成员的阻焊片用 PIN、VIA 和 DRC 三者确定输出面。
+    // 板级与封装图形可共同取自另一面，仍按片中实际选择的成员读取。
+    if (codes.size === 6 && [0xfd0c-d, 0xfd12-d, 0xfa05-d].every(c => codes.has(c)) &&
+        [0, 256].some(side => codes.has(0xee01-side) && codes.has(0xf409-side)))
+      return { use: "soldermask", onBottom } as const;
     // 不带图签的属性丝印须同时声明器件类型、数值、公差和用户料号，且与位号同面。
     const silk = [0xfb0d,0xf709,0xf101,0xfb02,0xfb03,0xfb10,0xfb11];
     if (codes.size === silk.length+1 && silk.every(c => codes.has(c-d)))
@@ -99,7 +160,8 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const codes = new Set(ids.map(i => u32(data,i) >>> 16));
     const raw = i32(data,at+24);
     if (raw < 0 || ids.length !== codes.size) continue;
-    const member = (!newer ? standaloneSilk172(codes) ?? framedFilm172(codes) : undefined) ??
+    const member = (!newer ? standaloneSilk172(codes) ?? framedFilm172(codes) ??
+      titledFilm172(codes,board.drawingSubNames,board.boardSubNames) ?? cartFilm172(codes,board.boardSubNames) : undefined) ??
       processFilm16(codes,board.boardSubNames,board.drawingSubNames,board.copperCount,board.manufacturingSubNames);
     // 17.2 也允许无板框的技术片。独立丝印的位号可省，制造笔层必须来自当前板。
     function publish(use: Film["use"], onBottom: boolean, copper?: number) {
@@ -152,6 +214,8 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   // 17.2 有 FILM 哨兵但首键为空时，按同面 PACKAGE、BOARD 和 REFDES 读取丝印。
   // 有首键的断链不能视作无制片。零宽默认笔径先取整到原板网格。
   if (!newer && u32(data,0xac) && !u32(data,0xb0)) {
+    // 无制片声明时读取实例自己的阻焊与钢网实填链，不投影封装定义。
+    nativeOpenings(data,start,board,placed,definitions);
     const grid = board.units.rawToMm(1);
     const widthMm = Math.max(1,Math.round(0.1/grid))*grid;
     for (const onBottom of [false,true]) {

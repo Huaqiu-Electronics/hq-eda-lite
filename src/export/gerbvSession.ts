@@ -303,6 +303,8 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
   /** 金标胶片 ETCH 在 PIN/VIA 之后：Clear 后再铺无孔碎岛。 */
   const etchAfterPadsLayerIds = new Set<number>();
   const filmOutlineLayerIds = new Set<number>();
+  // 缺省工程仍在闪盘之前描边，只执行工程中显式保存的后置阶段。
+  const outlineAfterPadsLayerIds = new Set<number>();
   const filmUndefZeroLayerIds = new Set<number>();
   const copperLids = [...meta.entries()]
     .filter(([, m]) => m.conductor)
@@ -365,6 +367,8 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     }
     if (fpc.split(/\s+/).includes("film_outline")) {
       filmOutlineLayerIds.add(lid);
+      if (planeNegLayerIds.has(lid) && fpc.split(/\s+/).includes("outline_after_pads"))
+        outlineAfterPadsLayerIds.add(lid);
     }
     if (fpc.split(/\s+/).includes("film_undef_zero")) {
       filmUndefZeroLayerIds.add(lid);
@@ -637,6 +641,7 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     ensure,
     kicadPlot,
     filmOutlineLayerIds,
+    outlineAfterPadsLayerIds,
     filmUndefZeroLayerIds,
     gerbv,
     imageOpts,

@@ -5,6 +5,8 @@ import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
 import { emptyAltiumBoard, type AltiumBoard } from "../src/altium/types";
 import { strokeSegs } from "../src/export/gerbvShapeGeometry";
 import type { GerbvImage } from "../src/export/gerbvNative";
+import { customPadMasks } from "../src/altium/padMaskLayers";
+import { parseAltiumPads } from "../src/altium/primScan";
 import { commitAsciiPad } from "../src/altium/asciiPrim";
 import { boardOutlineFromProps } from "../src/altium/asciiRegion";
 import { pushAltiumToBoard } from "../src/altium/write/push";
@@ -187,4 +189,65 @@ test("through-hole pads retain direct, thermal and isolated connections on the s
   assert.ok(openings.every(g => g.layer_scope === "Inner_1"));
   const relief = openings.find(g => g.pad_use_type === "4")!;
   assert.equal(saved.rows("pad_geometry_contour").filter(c => c.pad_geometry_id === relief.id).length, 4);
+});
+
+test("component body projections on manufacturing layers stay on the assembly side", () => {
+  const src = emptyAltiumBoard();
+  const pts = [[0,0],[2,0],[1,1]].map(([x,y]) => ({xMm:x!, yMm:y!, isArc:false,
+    cxMm:0, cyMm:0, radiusMm:0, clockwise:false}));
+  src.comps.push({refdes:"J1", pattern:"connector", libRef:"", sourceDesc:"", fpDesc:"",
+    xMm:0, yMm:0, angleDeg:0, onBottom:true, nameOn:false, commentOn:false});
+  // 父器件优先。无父对象时按明确的底面层号选择安装面，机械层保留原归属。
+  for (const altiumLayer of [2,33,36,37,38,39,57]) {
+    src.bodies.push({name:"projection"+altiumLayer, altiumLayer,
+      compIndex:altiumLayer === 37 ? 0 : -1, pts, modelId:"", modelName:"", heightMm:1.2,
+      standoffMm:0, rotXDeg:0, rotYDeg:0, rotZDeg:0, dzMm:0, x2dMm:0, y2dMm:0, rot2dDeg:0});
+  }
+  const areas = roundTrip(src).rows("area_figure").filter(r => r.figure_type === "5");
+  assert.equal(areas.length, 7);
+  const byName = new Map(areas.map(r => [r.figure_name, Number(r.layer_id)]));
+  for (const key of [2,33,39]) assert.equal(byName.get("projection"+key), 2002);
+  for (const key of [36,37,38]) assert.equal(byName.get("projection"+key), 2003);
+  assert.ok(![2002,2003].includes(byName.get("projection57")!));
+  assert.ok(areas.every(r => Number(r.diameter_mm) === 1200000));
+});
+
+test("SPM layers own only their declared process flash and use the original Pads6 index", () => {
+  const src = emptyAltiumBoard();
+  const record = (s: Buffer) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(s.length);
+    return Buffer.concat([size, s]);
+  };
+  const props = (layer: string) => record(Buffer.from("|PRIMITIVEINDEX=1|SPM3.LAYER=" +
+    layer + "|SPM3.SHAPE=ROUND|SPM3.XSIZE=680000|SPM3.YSIZE=680000"));
+  const masks = customPadMasks(Buffer.concat([props("BOTTOMSOLDER"), props("TOPPASTE"),
+    record(Buffer.from("|PRIMITIVEINDEX=0|SPM1.LAYER=TOPSOLDER"))]));
+  // 损坏的首条记录不能让后续的自定义工艺层错位。
+  const padRecord = (body: Buffer) => Buffer.concat([Buffer.from([2]), ...Array.from(
+    {length: 6}, (_, n) => record(n === 4 ? body : Buffer.alloc(0)))]);
+  const body = Buffer.alloc(120);
+  body[0] = 1;
+  for (const offset of [21,25,29,33,37,41]) body.writeInt32LE(400000, offset);
+  parseAltiumPads(Buffer.concat([padRecord(Buffer.alloc(0)), padRecord(body)]), [], src.pads, [], false, masks);
+  assert.equal(src.pads.length, 1);
+  assert.deepEqual(src.pads[0]!.customMaskLayers, new Set([38, 35]));
+  assert.equal(masks.size, 1);
+
+  // 同尺寸的普通焊盘和独立开窗焊盘必须分栈。零尺寸的自定义钢网不取消顶阻焊。
+  src.pads.length = 0;
+  for (const layer of ["", "TOPSOLDER", "TOPPASTE", "BOTTOMSOLDER"]) {
+    const attrs = new Map(Object.entries({LAYER:"TOP", X: src.pads.length * 100 + "mil",
+      Y:"0mil", XSIZE:"40mil", YSIZE:"40mil", SHAPE:"ROUND"}));
+    if (layer) for (const [k, v] of Object.entries({LAYER:layer, SHAPE:"ROUND", XSIZE:"0", YSIZE:"0"})) {
+      attrs.set("SPM2." + k, v);
+    }
+    assert.ok(commitAsciiPad(attrs, [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  const geom = roundTrip(src).rows("pad_geometry");
+  const count = (kind: string) => geom.filter(g => g.layer_scope === kind).length;
+  assert.equal(count("Begin"), 4);
+  assert.equal(count("Solder_Top"), 3);
+  assert.equal(count("Paste_Top"), 3);
+  assert.equal(count("Solder_Bottom"), 0);
 });

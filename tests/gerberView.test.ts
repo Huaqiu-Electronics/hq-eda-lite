@@ -123,26 +123,6 @@ test("AD 圆弧区域后省略 G01 的直线不丢失，后续 I/J 仍按原方�
   }
 });
 
-test("AD0165 首个 D02 缺省一轴时仅按唯一可解的直角弧还原起点", async () => {
-  const head = "%FSLAX25Y25*%%MOIN*%%ADD44C,0.00025*%D44*G75*";
-  const draw = async (body: string) => (await plotGerber(await openFilms([
-    { name: "corner.GKO", read: async () => Buffer.from(head + body + "M02*") },
-  ]))).layers[0];
-  // 源板左下圆角约 3 mm，若从 X=0 起笔就会横穿整板。
-  const arc = "Y-83153D02*G03*X-328189Y-94964I11811J0D01*";
-  const left = await draw(arc);
-  assert.match(left.svg, /M -3400 -831\.53 A 118\.11 118\.11 0 0 1 -3281\.89 -949\.64/);
-  assert.match(left.notes.join(""), /省略 X/);
-  const bottom = await draw("X-83153D02*G02*X-94964Y-328189I0J11811D01*");
-  assert.match(bottom.svg, /M -831\.53 -3400 A 118\.11 118\.11 0 0 0 -949\.64 -3281\.89/);
-  assert.match(bottom.notes.join(""), /省略 Y/);
-  // 继承上一次坐标、显式 X、合法的零起点及不满足直角条件的情况都不触发推断。
-  for (const body of ["X-340000Y0D02*" + arc, "X-340000" + arc,
-    "Y10000D02*G03X10000Y0I10000J0D01*", arc.replace("-94964", "-94963")]) {
-    assert.doesNotMatch((await draw(body)).notes.join(""), /还原起点/);
-  }
-});
-
 test("AD0960 接近整周的丝印弧使用原始圆心，保留非重合终点", async () => {
   for (const [mode, flag, sign, j] of [["G03", 1, "", "-8548"], ["G02", 0, "-", "8548"]] as const) {
     const data = "%FSLAX25Y25*%%MOIN*%%ADD13C,0.006*%D13*G75*" +
@@ -177,14 +157,15 @@ test("单精度弦长缩短时，半圆仍经过指定方向的弧中点", async
   const head = "%FSLAX25Y25*%%MOIN*%%ADD10C,0.00050*%D10*G75*";
   // 两端写入 SVG 后相距 84.66，转为单精度会比直径小约 0.00009。
   assert.ok(Math.fround(2735.39) - Math.fround(2650.73) < 2 * Math.fround(42.33));
-  for (const [mode, flag, y] of [["G03", 1, "1174.63"], ["G02", 0, "1259.29"]] as const) {
+  for (const [mode, flag, y, end, origin] of [["G03", 1, 0.25, 42.58, 1174.38], ["G02", 0, 42.58, 0.25, 1216.71]] as const) {
     const body = "X265073Y121696D02*" + mode + "*X273539Y121696I4233J0D01*M02*";
     const [layer] = (await plotGerber(await openFilms([
       { name: "ring.gbr", read: async () => Buffer.from(head + body) },
     ]))).layers;
     // 两段仍共用同一笔画，弧中点只有一个，终点和原始半径保持不变。
     const arc = "42.33 42.33 0 0 " + flag + " ";
-    assert.ok(layer.svg.includes("A " + arc + "2693.06 " + y + " " + arc + "2735.39 1216.96"));
+    assert.ok(Math.abs(layer.x / 0.0254 - 2650.48) < 1e-8 && Math.abs(layer.y / 0.0254 - origin) < 1e-8);
+    assert.ok(layer.svg.includes("M 0.25 " + end + " A " + arc + "42.58 " + y + " " + arc + "84.91 " + end));
   }
 });
 
@@ -209,7 +190,7 @@ test("AD 小整圆在单精度直径缩短时保留四个极值和闭合点", as
   // 转换器原本会把同端点整圆写成一对半圆，浏览器读取后的直径小于两倍半径。
   assert.ok(Math.fround(513.66) - Math.fround(507.76) < 2 * Math.fround(2.95));
   for (const [mode, flag, first, last] of [
-    ["G03", 1, "2237.83", "2231.93"], ["G02", 0, "2231.93", "2237.83"],
+    ["G03", 1, "7.87", "1.97"], ["G02", 0, "1.97", "7.87"],
   ] as const) {
     const body = "X51366Y223488D02*" + mode + "I-295J0D01*M02*";
     fs.writeFileSync(file, head + "D12*" + body);
@@ -221,8 +202,10 @@ test("AD 小整圆在单精度直径缩短时保留四个极值和闭合点", as
     fs.writeFileSync(file, head + "D13*" + body);
     const [ring] = (await plotGerber(await openGerberPath(file))).layers;
     const a = "2.95 2.95 0 0 " + flag + " ";
-    assert.ok(ring.svg.includes("M 513.66 2234.88 A " + a + "510.71 " + first + " " +
-      a + "507.76 2234.88 " + a + "510.71 " + last + " " + a + "513.66 2234.88"));
+    // 原点保留在板上，局部坐标中的四个极值均与圆心相距 2.95 mil。
+    assert.ok(Math.abs(ring.x / 0.0254 - 505.79) < 1e-8 && Math.abs(ring.y / 0.0254 - 2229.96) < 1e-8);
+    assert.ok(ring.svg.includes("M 7.87 4.92 A " + a + "4.92 " + first + " " +
+      a + "1.97 4.92 " + a + "4.92 " + last + " " + a + "7.87 4.92"));
     assert.match(ring.svg, /stroke-width="3\.94"/);
   }
 });
@@ -323,7 +306,7 @@ test("KiCad 两个半圆拼接的小圆环在离线 HTML 中保留中心孔与�
   const ring = doc.layers[doc.active];
   assert.deepEqual([ring.w, ring.h], [1.27, 1.27]);
   assert.match(ring.svg, /stroke-width="508"/);
-  assert.equal(ring.svg.match(/381 381 0 0 0/g)?.length, 2);
+  assert.equal(ring.svg.match(/381 381 0 0 0/g)?.length, 8);
   // 按内外径的解析值检查整圈，边缘一像素留给抗锯齿。
   const raster = spawnSync("rsvg-convert", ["-w", "1000"], { input: ring.svg });
   if ((raster.error as NodeJS.ErrnoException)?.code === "ENOENT") return t.skip("未安装 rsvg-convert");

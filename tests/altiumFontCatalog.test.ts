@@ -5,6 +5,32 @@ import os from "node:os";
 import path from "node:path";
 import { resolveAltiumBoldBase, resolveAltiumRegular, resolveProjectFontFile } from "../src/export/cjkFont";
 
+test("内嵌高字重的常规字面按完整族名选用，拒绝样式标志冲突", () => {
+  const data = fs.readFileSync(path.join(__dirname, "../assets/fonts/altium/OpenSans-Regular.ttf"));
+  const family = "Sample Heavy";
+  // 在内存副本中设置高字重及常规样式，保留原始字体文件。
+  let pos = 0;
+  for (let i = 12; i < 12 + 16 * data.readUInt16BE(4); i += 16) {
+    if (data.toString("ascii", i, i + 4) === "OS/2") pos = data.readUInt32BE(i + 8);
+  }
+  assert.ok(pos > 0);
+  data.writeUInt16BE(900, pos + 4);
+  const row = { family_name: family, display_name: family, weight: "900", data_blob: "" };
+  const project = { path: "", kind: "hqpcbx", rows: () => [row],
+    tableNames: () => [], stepBlob: () => null };
+  const resolve = (flags: number) => {
+    data.writeUInt16BE(flags, pos + 62);
+    row.data_blob = data.toString("base64");
+    return resolveProjectFontFile(project, { family });
+  };
+  assert.deepEqual(fs.readFileSync(resolve(0xc0)!), data);
+  assert.equal(resolveProjectFontFile(project, { family: "Sample" }), null);
+  assert.equal(resolveProjectFontFile(project, { family, italic: true }), null);
+  for (const flags of [0, 0x20, 0x60, 0x41, 0x240]) assert.equal(resolve(flags), null);
+  row.display_name = "Sample Heavy Bold";
+  assert.equal(resolve(0x40), null);
+});
+
 test("AD font catalogs keep a family together and reject partial matches", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-fonts-"));
   const before = process.env.HQPCB_FONT_DIR;

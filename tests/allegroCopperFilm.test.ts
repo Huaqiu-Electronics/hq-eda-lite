@@ -42,6 +42,22 @@ function fixture(rows: number[][], inline: boolean | number = false) {
 const copper = [0x112,0x10c,0x106];
 const read = (b: Buffer) => copperFilms(b,start,names,layers);
 
+test("负片板框只按本层最后一个盘类确定后置阶段，独立于 ETCH",()=>{
+  for (const inline of [false,true]) {
+    const late = read(fixture([[0x106,0x10c,0x112,0xfd01]],inline))[1]!;
+    assert.equal(late.etchAfterPads,false);
+    assert.equal(late.outlineAfterPads,true);
+    for (const kind of [0x112,0x10c])
+      assert.equal(read(fixture([[kind,0xfd01,0x106]],inline))[1]?.outlineAfterPads,true);
+    // 无盘、无板框、夹在两类盘中或正片，都不应写入这个阶段。
+    for (const codes of [[0x106,0xfd01],copper,[0x112,0xfd01,0x10c,0x106],[0xfd01,...copper]])
+      assert.equal(read(fixture([codes],inline))[1]?.outlineAfterPads,undefined);
+    const positive=fixture([[...copper,0xfd01]],inline);
+    positive.writeUInt32LE(0x01000038,start);
+    assert.equal(read(positive)[1]?.outlineAfterPads,undefined);
+  }
+});
+
 test("铜片可以只声明 ETCH 与 VIA CLASS，缺席的 PIN 不得补进该层", () => {
   const film = read(fixture([[0x112, 0x106]]))[1];
   assert.equal(film?.pin, false);

@@ -39,7 +39,13 @@ test("KiCad 编辑导入按旋转后的原始角点展开虚线", t => {
   const hqpcbxPath = path.join(dir, "board.hqpcbx");
   fs.writeFileSync(kicadPath, source);
   convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
-  const segments = loadProject(hqpcbxPath).rows("graphic_path_segment");
+  const project = loadProject(hqpcbxPath);
+  // 编辑导入的可见文字和制片相同，保留未解析的焊盘号及前导零。
+  const labels = new Set(project.rows("graphic_label").map(label => label.text));
+  assert.ok(labels.has("/bus/CLK CLK"));
+  assert.ok(labels.has("GND ${NET_NAME(1)}"));
+  assert.ok(labels.has("Board|First||Author"));
+  const segments = project.rows("graphic_path_segment");
   // 旋转 -90 度后首边从右向左，0.1 mm 笔宽下首段长度为 1.1 mm。
   assert.ok(segments.some(s => Number(s.x1_mm) === 21000000 && Number(s.y1_mm) === -8000000 &&
     Number(s.x2_mm) === 19900000 && Number(s.y2_mm) === -8000000));

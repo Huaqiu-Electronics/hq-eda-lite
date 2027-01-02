@@ -15,6 +15,8 @@ export interface CopperFilm {
   rectOversize?: number;
   width: number;
   etchAfterPads: boolean;
+  /** 仅在负片板框位于所有本层盘类之后时声明。 */
+  outlineAfterPads?: boolean;
   outline: boolean;
   tooling: boolean;
   composite: boolean;
@@ -127,7 +129,11 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     // 0x39 +56 是负片外扩量。成员占用组尾、截断和负值都不能解释为距离。
     const margin = isNative16Family(layout) && (u32(data,at) & 0x10000) &&
       pos+60 <= data.length && entries.every(m=>m<pos || m>=pos+60) ? i32(data,pos+56) : -1;
+    // 只比较本层实际声明的盘类，忽略同名工艺子类。板框和 ETCH 有独立的成员位置。
+    const lastPad = Math.max(codes.indexOf(layer*256+12),codes.indexOf(layer*256+18));
+    const lateOutline = !!(u32(data,at)&0x10000) && lastPad>=0 && codes.indexOf(0xfd01)>lastPad;
     choices[layer]!.push({
+      ...(lateOutline ? { outlineAfterPads:true } : {}),
       ...(margin >= 0 ? { rectOversize: margin } : {}),
       ...(suppress ? { suppressUnused:true } : {}),
       ...(formats ? { drawingFormats: formats } : {}),

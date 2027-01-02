@@ -85,6 +85,14 @@ function bounds(r: Ring) {
   return { minX, minY, maxX, maxY };
 }
 
+/** 从正式铺铜次序恢复批次。只接受整层完整的连续层级，避免旧工程被部分重排。 */
+export function declaredNegativeDepths(orders:readonly number[]):number[] | undefined {
+  if (!orders.length || orders.some(n=>!Number.isSafeInteger(n) || n<1 || n>orders.length)) return;
+  const levels=new Set(orders);
+  if (orders.some(n=>n>levels.size)) return;
+  return orders.map(n=>n-1);
+}
+
 function inside(r: Ring, x: number, y: number) {
   let hit = false;
   for (let i = 0, j = r.xs.length - 1; i < r.xs.length; j = i++) {

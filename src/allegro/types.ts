@@ -190,11 +190,15 @@ export interface AllegroPoly {
   sourceOuter?: AllegroPt[];
   /** BASE 永久孔与 ACTUAL 孔列分别保存。 */
   sourceHoles?: AllegroPt[][];
+  /** 经整层包含链验证的负片曝光次序，1 为板框内首批清除。 */
+  negativeOrder?: number;
   /** 板框 LINE 源线宽（mm）；0 = 源未定义宽，按胶片 UndefLineWidth 出图。 */
   lineWidthMm?: number;
 }
 
 export interface AllegroGfx {
+  /** 仅原板明确声明的 ROUTE_KEEPOUT/ALL 可将实填轮廓写到公共禁布层。 */
+  routeKeepoutAll?: boolean;
   /** 复合铜片的其余实填轮廓。与首环共用同一曝光次序，所有开窗紧随实填轮廓。 */
   filmOuters?: AllegroPt[][];
   /** LINE 所属的放置实例已经通过父键校验，不能按装配层的相似笔画删除。 */
@@ -312,6 +316,8 @@ export interface AllegroBoard {
   plotNegByLayer: boolean[];
   /** 铜胶片声明 PIN 时为真。缺席则该层不写元件盘。无独立铜片时保持为真。 */
   filmPinByLayer: boolean[];
+  /** 仅导入期间核对正片 DYNAMIC 的普通 PIN 暗光圈，不写入工程。 */
+  darkPinTools?: (ReadonlySet<string> | undefined)[];
   /** 铜胶片声明 VIA CLASS 时为真。缺席则该层不写过孔盘。无独立铜片时保持为真。 */
   filmViaByLayer: boolean[];
   /** 仅单一复合正片具有有序过孔槽。不会改变物理孔跨。 */
@@ -326,6 +332,8 @@ export interface AllegroBoard {
    * 导出只读该字段，把已导入板框描到对应铜层。
    */
   filmOutlineByLayer: boolean[];
+  /** 负片铜层的 OUTLINE 晚于该片的全部本层盘类。 */
+  outlineAfterPadsByLayer?: boolean[];
   /** 同片原生笔宽=0：源宽 0 的 film outline 链不出笔画。 */
   filmUndefZeroByLayer: boolean[];
   /**

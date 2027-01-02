@@ -49,10 +49,14 @@ export type GerbvTextOptions = {
   boxOrigin?: { x: number; y: number };
   /** 来自 GerberExportProfile.font → js-gerbv Altium TTF */
   inkSize?: { width: number; height: number } | "auto";
+  /** 原笔画字是单行，保留回车对应的字格。 */
+  altiumSingleLineStroke?: boolean;
   altiumStrokeOriginAu?: { x: number; y: number };
   altiumInkGroup?: InkGroup;
   /** 当前工程同一正体字面的本地量度，全部以整数 AU 表示。 */
   altiumFaceGroup?: Array<{ text: string; size: number; width: number; height: number; frame: boolean; baseline?: boolean }>;
+  /** 同族正体与粗体并存时，供单色轮廓核验的源墨区，单位 AU。 */
+  altiumBoldFace?: { regular: string; rows: Array<{ text: string; size: number; width: number; height: number }> };
   altiumDeviceEm?: number;
   ttfMaxChordMm?: number;
   ttfMaxChordDeviceUnits?: number;

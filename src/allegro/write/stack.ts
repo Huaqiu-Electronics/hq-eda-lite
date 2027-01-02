@@ -60,6 +60,9 @@ export function writeStack(ctx: WriteCtx): void {
       fpc_layer: [
         etchAfter.length === copper && etchAfter[i] ? "etch_after_pads" : "",
         filmOutline.length === copper && filmOutline[i] ? "film_outline" : "",
+        // 已按片展开的板框不能再触发共享板框的第二次曝光。
+        neg && filmOutline.length === copper && filmOutline[i] && ctx.src.outlineAfterPadsByLayer?.[i]
+          ? "outline_after_pads" : "",
         filmOutline.length === copper && filmOutline[i] && filmUndefZero[i] ? "film_undef_zero" : "",
         filmTooling.length === copper && filmTooling[i] ? "film_tooling" : "",
         ctx.src.filmMetric ? "film_metric" : "",

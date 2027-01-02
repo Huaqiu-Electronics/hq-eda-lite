@@ -11,18 +11,46 @@ function attributes(raw: string) {
   }
 }
 
+type Contour = { ring: number[][]; height: number };
+type Figure = { name: string; ox: number; oy: number };
+
 /** 收集已有装配外轮廓。输入为板坐标 DBU，场景只保存毫米。 */
 export class BodyContours {
-  readonly byOwner = new Map<string, { ring: number[][]; height: number }[]>();
+  readonly byOwner = new Map<string, Contour[]>();
+  // 标识只在装配阶段使用，不随普通封装发送到视图。
+  private readonly figures = new WeakMap<Contour, Figure & { diameter: number }>();
 
-  add(id: string | undefined, diameter: number, xs: number[], ys: number[]) {
+  add(id: string | undefined, diameter: number, xs: number[], ys: number[], figure?: Figure) {
     if (!id || !(diameter > 0) || xs.length < 3 || xs.length !== ys.length) return;
     const ring = xs.map((x, i) => [x / 1e6, ys[i]! / 1e6]);
     if (xs[0] === xs[xs.length - 1] && ys[0] === ys[ys.length - 1]) ring.pop();
     if (ring.length < 3 || !ring.every(pt => pt.every(Number.isFinite))) return;
     // figure_type=5 复用直径列表示挤出高度，限制与原生视图一致。
     if (!this.byOwner.has(id)) this.byOwner.set(id, []);
-    this.byOwner.get(id)!.push({ ring, height: Math.min(diameter / 1e6, 12) });
+    const contour = { ring, height: Math.min(diameter / 1e6, 12) };
+    this.byOwner.get(id)!.push(contour);
+    if (figure) this.figures.set(contour, { name: figure.name, ox: figure.ox, oy: figure.oy, diameter });
+  }
+
+  /** 混合装配仅保留明确标识的独立拉伸体。轮廓原点及总高允许一单位 DBU 的量化误差。 */
+  extrusions(id: string, entries: unknown) {
+    if (!Array.isArray(entries)) return;
+    const result = [];
+    for (const contour of this.byOwner.get(id) || []) {
+      const f = this.figures.get(contour);
+      if (!f) continue;
+      const item = entries.find(v => v?.name === f.name && [v.x, v.y, v.z_min, v.z_max].every(Number.isFinite)
+        && v.z_max > v.z_min && Math.abs(f.ox - v.x * 1e6) <= 1 && Math.abs(f.oy - v.y * 1e6) <= 1
+        && Math.abs(f.diameter - (v.z_max > 1e-4 ? v.z_max : 1) * 1e6) <= 1);
+      // 从真实上下界恢复穿板部分，不能沿用普通占位体的高度限制。
+      if (!item) continue;
+      const { cx, cy, radius } = item;
+      if (radius != null && (!(radius > 0) || ![cx, cy, radius].every(Number.isFinite))) continue;
+      result.push({ ring: contour.ring, height: item.z_max - item.z_min,
+        standoff: item.z_min, model_opposite: item.model_opposite === true,
+        ...(radius != null && { cx, cy, radius }) });
+    }
+    return result.length ? result : undefined;
   }
 }
 
@@ -76,7 +104,8 @@ export function sceneComponents(proj: ProjectTables, owners?: ReturnType<typeof 
         if (p?.has_step) parts.push(p);
       }
     }
-    // 有 STEP 的器件只需轻量预览，避免重复发送复杂投影。
-    return { ...c, ...main, body_contours: main.has_step ? undefined : c.body_contours, model_parts: parts.length ? parts : undefined };
+    // STEP 自身的二维投影不重复挤出。旧工程缺少类型标记时继续使用原预览策略。
+    const contours = main.has_step ? bodies?.extrusions(row.id, attrs.model_extrusions) : c.body_contours;
+    return { ...c, ...main, body_contours: contours, model_parts: parts.length ? parts : undefined };
   });
 }

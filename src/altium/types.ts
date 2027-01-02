@@ -185,6 +185,8 @@ export interface AltiumPad {
   /** Pads6 body[1] 的 0x20 和 0x40 分别控制顶面和底面阻焊。锡膏不受影响。 */
   tentSolderTop: boolean;
   tentSolderBot: boolean;
+  /** SPM 指定了独立开窗的工艺层。基本铜盘在这些层上不再生成外扩闪光。 */
+  customMaskLayers?: Set<number>;
   isCircle: boolean;
   /** Pads6 ROUND 且宽高不等 → 胶囊/obround（金标常 %ADD…O,%） */
   isOval: boolean;
@@ -522,6 +524,11 @@ export interface AltiumEmbeddedFont {
 }
 
 export interface AltiumBody {
+  /** 仅显式拉伸体能与同一封装的 STEP 一起显示。 */
+  isExtrusion?: boolean;
+  /** 圆柱的轴向长度与半径以毫米记录，用于区分圆柱和矩形投影。 */
+  cylinderRadiusMm?: number;
+  cylinderHeightMm?: number;
   name: string;
   altiumLayer: number;
   compIndex: number;

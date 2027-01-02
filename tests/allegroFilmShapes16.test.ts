@@ -4,6 +4,8 @@ import { silkLines16 } from "../src/allegro/silkLines16";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { placedBoardRects16, readFilmShapes16 } from "../src/allegro/filmShapes16";
+import { readPours } from "../src/allegro/polyScan";
+import type { AllegroBoard } from "../src/allegro/types";
 import { AllegroUnits } from "../src/allegro/units";
 
 const units = new AllegroUnits(3, 1000);
@@ -26,6 +28,45 @@ function source() {
   put(440, 22, 202, 91, 91, 0, 0, 3000, 4000, 0, 0);
   return b;
 }
+
+test("17.2 同层板框在 +40 取首段，拒绝异层、错宽、断链和非板级形状", () => {
+  const b=Buffer.alloc(640);
+  const put=(at:number,...v:number[])=>v.forEach((x,i)=>b.writeUInt32LE(x>>>0,at+4*i));
+  put(0,0x140400); put(0x74,90,91);
+  put(192,0xfd010028,91,90,90); put(232,120);
+  // 17.2 每段形状载荷在 +28 起。三个有向边必须归属于同一个 SHAPE。
+  const xy=[0,0,900,0,0,900,0,0];
+  for (let i=0;i<3;i++) {
+    const at=288+64*i;
+    put(at,21,120+i,i===2 ? 91 : 121+i,91);
+    put(at+28,...xy.slice(i*2,i*2+4));
+  }
+  assert.deepEqual(read(b).map(p=>p.pts.length),[4]);
+  // 模拟完整文件，验证真正的制片入口。闭合板框与同层开放 LINE 必须同时出现在制片路径。
+  const full=Buffer.alloc(0x1500);
+  b.copy(full,0,0,128);
+  b.copy(full,0x1200,192);
+  const line=(at:number,...v:number[])=>v.forEach((x,i)=>full.writeUInt32LE(x>>>0,at+i*4));
+  line(0x5c,150,151);
+  line(0x1400,0xfd010014,151,150,150,0,0,160);
+  line(0x1440,21,160,151,151,0,0,0,0,0,900,0);
+  const scan=()=>{
+    const board={units,segLayout16:false,copperCount:2,nets:[],comps:[],notes:[],fpDefKeys:new Set()} as unknown as AllegroBoard;
+    readPours(board,full);
+    return board.filmOutlines.map(p=>p.pts.length);
+  };
+  assert.deepEqual(scan(),[2,4]);
+  // 局部 LINE 和另一子类的线不能触发 FD01 的板级补绘。
+  line(0x140c,152);
+  assert.deepEqual(scan(),[2]);
+  line(0x140c,150); line(0x1400,0xea010014);
+  assert.deepEqual(scan(),[2]);
+  for (const [at,v] of [[192,0xea010028],[200,99],[204,99],[212,1],[232,0],[312,90],[424,99]] as const) {
+    const bad=Buffer.from(b);
+    bad.writeUInt32LE(v,at);
+    assert.equal(read(bad).length,0);
+  }
+});
 
 test("独立 SHAPE 和 RECT 按板级归属发布，保留负坐标和闭合边", () => {
   const shapes = read(source());

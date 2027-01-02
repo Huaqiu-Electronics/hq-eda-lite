@@ -769,3 +769,28 @@ test("整圆裁剪只排除严格相离的邻岛圆孔，外接框角部重叠�
     assert.equal((cover!.sourceHoles ?? cover!.holes)[0],inner);
   }
 });
+
+test("后画同网无孔岛共享同向源边时裁圆，共点、反向、近边和弧弦不合并",()=>{
+  for (const mode of ["shared","reorder","point","reverse","offset","arc","split","vertical"]) {
+    const b=notchBoard(),[owner,peer]=b.pours;
+    b.etchAfterPadsByLayer=[true];
+    // 无孔岛的底边从右向左，完整受原边约束，另两条有限直边切入圆内。
+    owner!.pts=[point(-9,-7),point(-9,9),point(9,9),point(9,-7),point(7,-7),point(-7,-7),point(-9,-7)];
+    if (mode==="reorder") b.pours.reverse();
+    if (mode==="point") owner!.pts[4]!.yMm=-8;
+    if (mode==="split" || mode==="vertical") owner!.pts.splice(4,2,point(4,-7),point(-3,-7));
+    if (mode==="vertical") for (const poly of b.pours) for(const p of poly.pts)
+      [p.xMm,p.yMm]=[-p.yMm,p.xMm];
+    if (mode==="reverse") owner!.pts.reverse();
+    if (mode==="offset") for (const p of owner!.pts) p.yMm-=0.001;
+    if (mode==="arc") Object.assign(owner!.pts[5]!,{isArc:true,radiusMm:7,cyMm:-7,clockwise:true});
+    const original=owner!.holes[0]!, points=peer!.pts;
+    normalizeCoveredAllegroVoids(b);
+    if (mode==="vertical") assert.equal(owner!.holes[0]!.length,5);
+    else if (mode==="shared" || mode==="reorder" || mode==="split") {
+      assert.equal(owner!.sourceHoles![0],original);
+      assert.deepEqual(owner!.holes[0]!.map(p=>[p.xMm,p.yMm]),[[-4,-3],[-3,-3],[3,-3],[4,-3],[-4,-3]]);
+    } else assert.equal(owner!.holes[0],original,mode);
+    assert.equal(peer!.pts,points);
+  }
+});

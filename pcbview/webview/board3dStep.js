@@ -168,7 +168,8 @@ export function buildStepGroup(result) {
         if (!bins.has(key)) bins.set(key, { color: col, indices: [] })
         const bin = bins.get(key)
         const i0 = Math.max(0, f.first | 0)
-        const i1 = Math.max(i0, f.last | 0)
+        // OCCT 的空面为 last < first，不能把下一面的首个三角形重复画到当前颜色。
+        const i1 = f.last | 0
         for (let ti = i0; ti <= i1; ti++) {
           const o = ti * 3
           if (o + 2 >= idx.length) break
@@ -197,13 +198,89 @@ export function buildStepGroup(result) {
 }
 
 /**
+ * OCCT 在部分自交环面的内叶上会补出两层未裁剪外壳。用同一母圆绕原轴旋转，
+ * 保留原面的编号、边界和颜色。仅改解析副本，带二维参数裁剪的面仍保留原定义。
+ */
+function spindleFaces(bytes, text) {
+  if (!/\bDEGENERATE_TOROIDAL_SURFACE\s*\(/i.test(text) || /\bPCURVE\s*\(/i.test(text)) return bytes
+  const data = /\bDATA\s*;/i.exec(text)
+  if (!data || !/\bENDSEC\s*;/i.test(text.slice(data.index))) return bytes
+  const entities = new Map(), surfaces = []
+  let next = 0
+  // 搜索时跳过注释和名称内的伪引用，新增编号必须在现有编号之外。
+  const token = /'(?:''|[^'])*'|\/\*[\s\S]*?\*\/|#(\d+)\s*=\s*(?:(CARTESIAN_POINT|DIRECTION|AXIS2_PLACEMENT_3D|DEGENERATE_TOROIDAL_SURFACE)\s*\(\s*(?:'(?:''|[^'])*'|\$)\s*,\s*([^;']*)\)\s*;)?/gi
+  for (const m of text.matchAll(token)) {
+    if (!m[1]) continue
+    next = Math.max(next, Number(m[1]))
+    const type = m[2]?.toUpperCase()
+    if (type === 'DEGENERATE_TOROIDAL_SURFACE') surfaces.push(m)
+    else if (type) entities.set('#' + m[1], [type, m[3]])
+  }
+  if (!surfaces.length || next + 6 * surfaces.length > 2147483647) return bytes
+  const vector = (id, type) => {
+    const rec = entities.get(id)
+    if (rec?.[0] !== type) return null
+    const xyz = /^\s*\(([^()]*)\)\s*$/.exec(rec[1])?.[1].split(',').map(Number)
+    return xyz?.length === 3 && xyz.every(Number.isFinite) ? new THREE.Vector3(...xyz) : null
+  }
+  // 用 STEP 实数而非整数表示方向分量和半径。
+  const real = n => Number.isInteger(n) && Math.abs(n) < 1e20 ? n + '.' : String(n).toUpperCase()
+  const coords = v => v.toArray().map(real).join(',')
+  const chunks = []
+  let offset = 0
+  for (const m of surfaces) {
+    const args = m[3].split(',').map(x => x.trim())
+    const [frame, r, t, outer] = args
+    const axis = entities.get(frame), major = Number(r), minor = Number(t)
+    if (args.length !== 4 || outer.toUpperCase() !== '.F.' || !Number.isFinite(minor) ||
+        !(minor > major && major > 0) || axis?.[0] !== 'AXIS2_PLACEMENT_3D') continue
+    const [originId, axisId, refId] = axis[1].split(',').map(x => x.trim())
+    const center = vector(originId, 'CARTESIAN_POINT'), z = vector(axisId, 'DIRECTION')?.normalize()
+    if (!center || !z?.lengthSq()) continue
+    const x = refId === '$' ? (Math.abs(z.x) < .9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0))
+      : vector(refId, 'DIRECTION')
+    if (!x) continue
+    x.addScaledVector(z, -x.dot(z)).normalize()
+    if (!x.lengthSq()) continue
+    // 内叶在旋转轴的另一侧。母圆法向取径向与轴向的叉积，保持原有正反面。
+    center.addScaledVector(x, -major)
+    const normal = x.clone().cross(z).normalize()
+    const id = next + 1
+    next += 6
+    const replacement = [
+      '#' + id + "=CARTESIAN_POINT('',(" + coords(center) + '));',
+      '#' + (id+1) + "=DIRECTION('',(" + coords(normal) + '));',
+      '#' + (id+2) + "=DIRECTION('',(" + coords(x) + '));',
+      '#' + (id+3) + "=AXIS2_PLACEMENT_3D('',#" + id + ',#' + (id+1) + ',#' + (id+2) + ');',
+      '#' + (id+4) + "=CIRCLE('',#" + (id+3) + ',' + real(minor) + ');',
+      '#' + (id+5) + "=AXIS1_PLACEMENT(''," + originId + ',' + axisId + ');',
+      '#' + m[1] + "=SURFACE_OF_REVOLUTION('',#" + (id+4) + ',#' + (id+5) + ');',
+    ].join('\n')
+    chunks.push(bytes.subarray(offset, m.index), new TextEncoder().encode(replacement))
+    offset = m.index + m[0].length
+  }
+  if (!offset) return bytes
+  // 直接拼接未改动的字节，保留厂商名称和非 ASCII 属性。
+  chunks.push(bytes.subarray(offset))
+  const result = new Uint8Array(chunks.reduce((sum, part) => sum + part.length, 0))
+  let pos = 0
+  for (const part of chunks) { result.set(part, pos); pos += part.length }
+  return result
+}
+
+/**
  * 单体 BREP 的表示坐标架不是装配变换。OCCT 会额外应用该架，
  * 而封装已经给出完整姿态。只在临时解析副本中解除顶层坐标架引用，
  * 保留几何面自身使用的坐标系与多件装配的父子关系。
  */
 export function localBrepBytes(bytes) {
   // 单字节解码确保正则位置对应原始字节，非 ASCII 名称无需重编码。
-  const text = new TextDecoder('latin1').decode(bytes)
+  let text = new TextDecoder('latin1').decode(bytes)
+  const expanded = spindleFaces(bytes, text)
+  if (expanded !== bytes) {
+    bytes = expanded
+    text = new TextDecoder('latin1').decode(bytes)
+  }
   // OCCT 按大写 E 识别 STEP 指数，小写 e 会把 6.19e-10 当成 6.19 mm。
   // 仅规范参数中的数字。名称、注释和二进制字面量保持原始字节。
   if (/[\d.]e[+-]?\d/.test(text)) {
@@ -242,6 +319,97 @@ export function localBrepBytes(bytes) {
   return result
 }
 
+/** 锥尖附近的浮点残差可能让 OCCT 只丢一个面，整件仍返回成功。 */
+function retryConeFaces(occt, bytes, result) {
+  const meshes = result?.meshes || []
+  const empty = f => f.last < f.first
+  if (!meshes.some(m => m.brep_faces?.some(empty))) return result
+  const text = new TextDecoder('latin1').decode(bytes)
+  if (!/\bCONICAL_SURFACE\s*\(/i.test(text)) return result
+  // 点与方向的残差必须同时消除。保持单位、参数角、注释和名称不变。
+  const point = /'(?:''|[^'])*'|"[^"]*"|\/\*[\s\S]*?\*\/|\b(?:CARTESIAN_POINT|DIRECTION)\s*\(\s*(?:'(?:''|[^'])*'|\$)\s*,\s*\(([+\-\d.,Ee\s]+)\)/gi
+  let clean
+  for (const m of text.matchAll(point)) {
+    if (!m[1]) continue
+    // 方向比未必归一化，不将短向量压成零向量。
+    if (/^DIRECTION/i.test(m[0]) && !m[1].split(',').some(x => Math.abs(Number(x)) >= 1e-6)) continue
+    const start = m.index + m[0].lastIndexOf(m[1])
+    for (const v of m[1].matchAll(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?/g)) {
+      const n = Math.abs(Number(v[0]))
+      if (!(n > 0 && n < 1e-12)) continue
+      clean ??= new Uint8Array(bytes)
+      const i = start + v.index
+      clean.fill(32, i, i + v[0].length)
+      clean[i] = 48
+      clean[i + 1] = 46
+    }
+  }
+  if (!clean) return result
+  try {
+    const fixed = occt.ReadStepFile(clean, null)
+    if (!fixed?.success || fixed.meshes?.length !== meshes.length) return result
+    let recovered = false
+    // 逐面确认原有网格未丢失，重读无收益时仍返回原始结果。
+    for (const [i, mesh] of meshes.entries()) {
+      const before = mesh.brep_faces || [], after = fixed.meshes[i].brep_faces || []
+      if (before.length !== after.length) return result
+      for (let j = 0; j < before.length; j++) {
+        if (!empty(before[j]) && empty(after[j])) return result
+        if (empty(before[j]) && !empty(after[j])) recovered = true
+      }
+    }
+    return recovered ? fixed : result
+  } catch {
+    return result
+  }
+}
+
+/** OCCT 默认按整件尺寸取精度，长连接器的小圆角可能出现肉眼可见的折线。 */
+function coarseCurves(meshes) {
+  let count = 0
+  for (const m of meshes) {
+    const p = m.attributes?.position?.array, n = m.attributes?.normal?.array
+    const a = m.index?.array
+    if (!a || !p || n?.length !== p.length) continue
+    for (let i = 0; i < a.length; i++) {
+      const j = 3 * a[i], k = 3 * a[i % 3 === 2 ? i - 2 : i + 1]
+      // 排除尖棱。圆弧弦在两端法线上的投影应大小接近、方向相反。
+      if (n[j]*n[k] + n[j+1]*n[k+1] + n[j+2]*n[k+2] < 0.8) continue
+      const x = p[k] - p[j], y = p[k+1] - p[j+1], z = p[k+2] - p[j+2]
+      const u = x*n[j] + y*n[j+1] + z*n[j+2], v = x*n[k] + y*n[k+1] + z*n[k+2]
+      // 小角度下弦高约为投影差的 1/8。多个边同时超过 9 微米才重读。
+      const diff = Math.abs(u - v)
+      if (diff > 8 * 0.009 && Math.abs(u + v) < diff * 0.25 && ++count >= 6) return true
+    }
+  }
+  return false
+}
+
+/** 限制 WebView 二次解析开销，只有原实体和已有面都保留时才采用新网格。 */
+function refineCurves(occt, bytes, result) {
+  const meshes = result?.meshes || []
+  const size = list => list.reduce((sum, m) => sum + (m.index?.array?.length || 0) / 3, 0)
+  const initial = size(meshes)
+  if (!result?.success || bytes.length > 8 * 1024 * 1024 || initial > 80000 || !coarseCurves(meshes)) return result
+  try {
+    const fine = occt.ReadStepFile(bytes, {
+      linearDeflectionType: 'absolute_value', linearDeflection: 0.003, angularDeflection: 0.15,
+    })
+    if (!fine?.success || fine.meshes?.length !== meshes.length) return result
+    const total = size(fine.meshes)
+    if (total <= initial || total > 400000) return result
+    for (const [i, m] of meshes.entries()) {
+      const next = fine.meshes[i]
+      if (!next.index?.array?.length) return result
+      const a = m.brep_faces || [], b = next.brep_faces || []
+      if (a.length !== b.length || a.some((f, j) => f.last >= f.first && b[j].last < b[j].first)) return result
+    }
+    return fine
+  } catch {
+    return result
+  }
+}
+
 /** 部分开壳样条按整体包围盒离散时会丢失小面。只对空索引网格尝试毫米级绝对精度。 */
 export function readOcctMesh(occt, bytes) {
   const local = localBrepBytes(bytes)
@@ -254,9 +422,9 @@ export function readOcctMesh(occt, bytes) {
       // 某个分组不完整时丢弃全部中间结果，防止只显示前半件。
     }
   }
-  const result = occt.ReadStepFile(local, null)
+  const result = retryConeFaces(occt, local, occt.ReadStepFile(local, null))
   const meshes = result?.meshes || []
-  if (!meshes.some(m => m.index?.array?.length === 0)) return result
+  if (!meshes.some(m => m.index?.array?.length === 0)) return refineCurves(occt, local, result)
   const count = list => list.filter(m => (m.index?.array?.length ?? m.attributes?.position?.array?.length ?? 0) > 0).length
   try {
     const finer = occt.ReadStepFile(local, {

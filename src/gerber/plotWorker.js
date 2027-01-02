@@ -106,14 +106,42 @@ function correctArcOffset(stream, coord) {
   }
 }
 
+// 有些 SVG 光栅器把 90° 圆弧转为一段三次贝塞尔，最大径向误差约为半径的 0.0273%。
+// 超过线宽的 1/32 或 V5 的 0.002 mm 弦高上限时，沿原始圆心等分为至多 45° 的 SVG 圆弧。
+function appendShortArcs(parts, arc) {
+  const [cx, cy] = arc.center;
+  const angle = Math.atan2(arc.start[1] - cy, arc.start[0] - cx);
+  const count = Math.ceil(arc.sweep / (Math.PI / 4));
+  const sweep = arc.sweep / count;
+  const step = arc.dir === "ccw" ? sweep : -sweep;
+  let start = arc.start;
+  for (let j = 1; j <= count; j++) {
+    // 不累计旋转误差，末端使用原片坐标，与紧随的线或弧保持连接。
+    const a = angle + j * step;
+    const end = j === count ? arc.end : [cx + arc.radius * Math.cos(a), cy + arc.radius * Math.sin(a)];
+    parts.push({ ...arc, start, end, sweep });
+    start = end;
+  }
+}
+
 // SVG 根据起终点和半径反推圆心。半圆半径向上舍入也会引入横向偏移。
-function centerSemicircles(command) {
+function prepareSvgArcs(command, units) {
   if (!command.path) return;
   let parts, first = 0;
   const single = v => Math.fround(Math.round(v * 1e10) / 1e7);
   for (let i = 0; i < command.path.length; i++) {
     const arc = command.path[i];
     if (arc.type !== "arc") continue;
+    // 粗线也可能有很大的半径。绝对误差按文件单位换算，与线宽的相对约束同时生效。
+    const limit = units === "in" ? 0.002 / 25.4 : 0.002;
+    if (command.type === "stroke" && arc.sweep > Math.PI / 4 &&
+        arc.radius * 0.000273 > Math.min(command.width / 32, limit)) {
+      parts ??= [];
+      for (; first < i; first++) parts.push(command.path[first]);
+      appendShortArcs(parts, arc);
+      first = i + 1;
+      continue;
+    }
     // 接近整周时，短弦的量化误差会放大为明显的圆心偏移。按 I/J 画前三个象限，
     // 余弧至少留 45°。整圆也走这条路径，避免序列化成两个半圆后再反推圆心。
     const longArc = arc.sweep >= 7 * Math.PI / 4;
@@ -199,6 +227,25 @@ function regionCrossing(path) {
 
 // 停车坐标只移动机台。先截断程序，再检测位宽、展开重复孔，避免读取下一个程序。
 function drillProgram(source) {
+  // 按行处理消息、格式和坐标之前，统一旧式 CR、CRLF 与 LF，避免相邻指令合并。
+  source = source.replace(/\r\n?/g, "\n");
+  // N 行号可以直接接指令。须在过滤消息、判断结束行和展开重复孔之前还原程序块。
+  // 与 V5 一样，保留注释、换行和字段内部的数字。
+  source = source.replace(/^[ \t]*N[0-9]+[ \t]*(?=[GMRT][0-9]|[XY][+-]?[0-9.])/gm, "");
+  // M47 是单行操作员消息，M45 可以用反斜杠续行。正文可能包含坐标、M30 或格式提示。
+  if (/^[ \t]*M4[57],/m.test(source)) {
+    let continued = false;
+    source = source.split("\n").map(line => {
+      const multi = continued || /^[ \t]*M45,/.test(line);
+      if (!multi && !/^[ \t]*M47,/.test(line)) return line;
+      continued = multi && line.trimEnd().endsWith("\\");
+      return "";
+    }).join("\n");
+  }
+  // 保留独立的格式注释。其余行的分号后不再解析刀号、坐标或格式指令。
+  // 只合并逗号两侧及两个字段之间的空白，不能把分开的数字拼成一个坐标。
+  const gap = /(?<=,)[ \t]+|(?<=\S)[ \t]+(?=,)|(?<=[\d.])[ \t]+(?=[CGFSXYIJZUR][+-]?[\d.])/g;
+  source = source.replace(/^[ \t]*([^; \t\n][^;\n]*)(?:;[^\n]*)?/gm, (_, code) => code.trimEnd().replace(gap, ""));
   // 只认头部的 FMAT，格式 2 的 M02 用于图案，格式 1 的 M00 仅暂停。
   const legacy = /^[ \t]*(?:FMAT,[ \t]*([12])|%|M95)[ \t]*(?=;|\r?$)/m.exec(source)?.[1] === "1";
   const end = legacy ? /^[ \t]*M(?:30|02)[ \t]*(?=[XY;]|\r?$)/m : /^[ \t]*M(?:30|00)[ \t]*(?=[XY;]|\r?$)/m;
@@ -228,7 +275,7 @@ function drillCoordinates(source) {
     if (trailing && value.length > width && /^[XY]/.test(token)) return { overflow: true };
     fixed = true;
   }
-  return { decimal: found && !fixed };
+  return { decimal: found && !fixed, places: hint && [Number(hint[1]), Number(hint[2])] };
 }
 
 // Excellon 的 R 给出相对上一孔的步距，坐标仍使用文件本身的单位、位宽及省零方向。
@@ -270,6 +317,8 @@ function drillModes(source) {
   source = repeatHoles(source);
   // 同行换刀后还可能有空移或钻孔。先分出刀号，让后面的 G00 等模式位于行首。
   source = source.replace(/^(T\d+)[ \t]*(?=(?:G0[01235])?[XY][+-]?[\d.])/gm, "$1\n");
+  // G87 的 Z、U 只决定分步进深，俯视几何与相同起终点和刀径的 G85 一致。
+  source = source.replace(/^((?:[XY][+-]?[\d.]+){1,2})G87(?=[XY])/gm, "$1G85");
   let mode = "";
   return source.replace(/^(G0[01235])?(?=[XY]|[ \t]*\r?$)/gm, (match, g, at) => {
     if (g) mode = g;
@@ -277,6 +326,36 @@ function drillModes(source) {
     const prefix = mode;
     mode = "";
     return prefix;
+  });
+}
+
+// gerber-parser 会把 G93 当作普通运动。沿用它的位宽和省零解码，再按展开后的行号区分零点。
+function trackWorkZero(stream, source) {
+  const zero = /^[ \t]*G93[XY]/m;
+  if (!zero.test(source)) return;
+  const lines = new Set();
+  source.split("\n").forEach((block, i) => {
+    if (zero.test(block)) lines.add(i + 1);
+  });
+  let x = 0, y = 0, positioned = false;
+  stream.parser.prependListener("data", command => {
+    if (command.type !== "op") return;
+    const coord = command.coord;
+    const relative = stream.plotter.nota === "I";
+    if (lines.has(command.line)) {
+      // G93 始终相对机器原点，不能累计。首次运动前让增量起点跟随工作零点。
+      command.op = "move";
+      const nextX = coord.x ?? 0, nextY = coord.y ?? 0;
+      command.coord = positioned ? {} : { x: nextX - (relative ? x : 0), y: nextY - (relative ? y : 0) };
+      x = nextX;
+      y = nextY;
+      return;
+    }
+    // 只偏移绝对坐标中实际给出的轴。孔距、增量、圆心偏移都不重复平移。
+    positioned = true;
+    if (relative) return;
+    if (coord.x != null) coord.x += x;
+    if (coord.y != null) coord.y += y;
   });
 }
 
@@ -358,17 +437,58 @@ function trackCommands(stream, drill, notes) {
   return () => skipped;
 }
 
-// 远离原点的微小多边形在浏览器的单精度路径中会坍缩。把转换器生成的绝对直线
-// 坐标平移到图层左下角，外层布局仍使用原始毫米位置。蒙版和反相层共享原点，不能单独平移。
-function localPolygons(stream) {
+// 平移会改变单精度端点的舍入方向。弦长达到直径时，SVG 规范用弦中点作圆心，
+// 直接据此分段，避免浏览器重新反推圆心，也能限制高倍率下的贝塞尔逼近误差。
+function localArc(out, params, start, end) {
+  const [rx, ry, , , direction] = params;
+  const diameter = Math.hypot(end[0] - start[0], end[1] - start[1]);
+  if (rx !== ry || !(+rx > 0) || Math.round(diameter * 1e7) < Math.round(2 * rx * 1e7)) {
+    out.push(...params, ...end);
+    return;
+  }
+  const center = start.map((v, i) => (v + end[i]) / 2);
+  const parts = [];
+  appendShortArcs(parts, {
+    start, end, center, radius: diameter / 2, sweep: Math.PI, dir: direction === "1" ? "ccw" : "cw",
+  });
+  for (const part of parts) {
+    out.push(rx, ry, 0, 0, direction, ...part.end.map(v => Math.round(v * 1e7) / 1e7));
+  }
+}
+
+// 单精度路径放大后，远离原点的小多边形会坍缩，圆弧描边甚至会被整段裁掉。
+// 仅调整独立的绝对路径。蒙版、反相层和图像变换仍用共享坐标，叠层仍按原始毫米位置对齐。
+function localPaths(stream) {
   const [x, y, w, h] = stream.viewBox;
-  if (Math.max(Math.abs(x), Math.abs(y)) <= 4096 * Math.max(w, h) || stream.defs.length) return false;
-  if (!stream.layer.every(path => /^<path d="M [ML\d .e+-]+"\/>$/.test(path))) return false;
-  // 用转换器保留的七位小数做差，避免将大坐标的浮点尾差带入局部视口。
-  stream.layer = stream.layer.map(path => path.replace(/-?[\d.]+(?:e[+-]?\d+)? -?[\d.]+(?:e[+-]?\d+)?/g, pair => {
-    const [u, v] = pair.split(" ").map(Number);
-    return Math.round((u - x) * 1e7) / 1e7 + " " + Math.round((v - y) * 1e7) / 1e7;
-  }));
+  const offset = Math.max(Math.abs(x), Math.abs(y)) / Math.max(w, h);
+  // 约 1000 像素的视口放大 100 倍后，原点偏移 16 个图幅就只剩约 1/8 像素精度。
+  if (stream.defs.length || offset <= 16) return false;
+  if (offset <= 4096 && !stream.layer.some(path => path.includes(" A "))) return false;
+  const paths = [];
+  for (const path of stream.layer) {
+    const match = path.match(/^<path d="(M [MLA\d .e+-]+)"(?: fill="none" stroke-width="[\d.e+-]+")?\/>$/);
+    if (!match) return false;
+    // gerber-to-svg 省略连续同类命令。A 的前五项为半径、旋转和标志，只平移最后的端点。
+    const args = match[1].split(" "), out = [];
+    let arc = false, start;
+    for (let i = 0; i < args.length;) {
+      if (/^[MLA]$/.test(args[i])) {
+        arc = args[i] === "A";
+        out.push(args[i++]);
+      }
+      const params = arc ? args.slice(i, i + 5) : null;
+      if (arc) i += 5;
+      const u = Number(args[i++]), v = Number(args[i++]);
+      if (!Number.isFinite(u) || !Number.isFinite(v)) return false;
+      // 按转换器的七位小数精度取整，避免引入大坐标的浮点尾差。
+      const end = [Math.round((u - x) * 1e7) / 1e7, Math.round((v - y) * 1e7) / 1e7];
+      if (arc) localArc(out, params, start, end);
+      else out.push(...end);
+      start = end;
+    }
+    paths.push(path.replace(match[1], out.join(" ")));
+  }
+  stream.layer = paths;
   stream.viewBox = [0, 0, w, h];
   return true;
 }
@@ -407,9 +527,9 @@ parentPort.on("message", ({ data, drill, color }) => {
   let source = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8").replace(/^\uFEFF/, "");
   const fail = error => parentPort.postMessage({ error: String(error.message || error).slice(0, 200) });
   if (!source.trim() || source.includes("\0")) return fail("空文件或二进制文件");
-  const hasHeader = /^\s*M48\s*$/im.test(source);
-  if (hasHeader || drill) source = drillProgram(source);
-  const format = /%FS[^*%]*X\d\dY\d\d/i.test(source);
+  const hasHeader = /^[ \t]*M48[ \t]*(?:;[^\r\n]*)?\r?$/im.test(source);
+  // 后缀可能是 TXT。先区分光绘与钻孔，勿用钻孔注释规则裁掉 Gerber 参数。
+  const format = !hasHeader && /%FS[^*%]*X\d\dY\d\d/i.test(source);
   drill = !format && (drill || hasHeader);
   if (!drill && !format) return fail("缺少 RS-274X 坐标格式 FS");
   const image = { mx: 1, my: 1, dx: 0, dy: 0 };
@@ -418,17 +538,20 @@ parentPort.on("message", ({ data, drill, color }) => {
   let zero, places, intersection, disk;
   let dark = true, exposed = false;
   if (drill) {
+    source = drillProgram(source);
     // KiCad 在分号后留空格，gerber-parser 仅识别紧邻分号的 FORMAT。
     // 保留原始位数和省零方式，避免完整定点值被当作默认的 3.3 或 2.4。
-    source = source.replace(/^;[ \t]+(?=FORMAT=\{\d:\d\/)/gm, ";");
+    source = source.replace(/^[ \t]*;[ \t]*(?=FORMAT=\{\d:\d\/|FILE_FORMAT=\d:\d)/gm, ";");
     // 显式小数不需要根据前几个孔猜测零抑制方式。
     const coords = drillCoordinates(source);
     if (coords.overflow) return fail("LZ 钻孔坐标超出定点位数，请核对格式或用小数坐标重新出片");
     if (coords.decimal) zero = "L";
+    // 单位行先于 FILE_FORMAT 时，解析器会提前采用默认位数。先传入独立声明的格式。
+    if (coords.places) places = coords.places;
     // V5 NcDrillExport 默认输出 3.5 完整定点数，不带 FILE_FORMAT。按实际字宽保留末两位。
     if (/^G92\s+M48\s+(?:METRIC|INCH)\s+FMAT,2\s/m.test(source) && /^DETECT,ON\s+ATC,ON\s+%/m.test(source)) {
       const digits = source.match(/^[XY][+-]?(\d{8})(?=[XY]|\s|$)/m);
-      if (digits && !/;FILE_FORMAT=/.test(source)) {
+      if (digits && !places) {
         places = [3, 5];
         zero = "L";
       }
@@ -480,13 +603,14 @@ parentPort.on("message", ({ data, drill, color }) => {
     // 负片待所有层给出范围后再合成。正片和钻孔只在实际变换或修正蒙版时重新序列化。
     const drawing = image.ip === "IPNEG"
       ? { defs: collapseRepeatedFills(stream.defs.join("")), artwork: collapseRepeatedFills(stream.layer.join("")) }
-      : { svg: collapseRepeatedFills(solid || moved || clear || split || localPolygons(stream) ? convert.render(stream, attributes) : svg) };
+      : { svg: collapseRepeatedFills(solid || moved || clear || split || localPaths(stream) ? convert.render(stream, attributes) : svg) };
     parentPort.postMessage({
       ...drawing, drill, unit, format: places ? places.join(".") : "", notes: [...notes],
       x: x * k, y: y * k, w: w * k, h: h * k,
     });
   });
   const skippedDrills = trackCommands(stream, drill, notes);
+  if (drill) trackWorkZero(stream, source);
   stream.plotter.prependListener("data", command => {
     if (command.type === "polarity") {
       dark = command.polarity === "dark";
@@ -505,7 +629,7 @@ parentPort.on("message", ({ data, drill, color }) => {
         disk = `<circle cx="${shift(x)}" cy="${shift(y)}" r="${shift(arc.radius + command.width / 2)}"/>`;
       }
     }
-    centerSemicircles(command);
+    prepareSvgArcs(command, stream.plotter.format.units);
     // 只报告首个确定的交点。保留文件的曝光路径，不根据间距猜测电气连接。
     if (!intersection && command.type === "fill") intersection = regionCrossing(command.path);
   });

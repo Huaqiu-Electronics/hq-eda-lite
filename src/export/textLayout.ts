@@ -93,6 +93,38 @@ function faceGroups(labels: Row[], owners: Map<string, Row>) {
   return byLabel;
 }
 
+// 粗体和常规体可以同时嵌入。只采集独立、未反白的自由字墨区，
+// 框尺寸、参数占位符及未放置元件都不能证明某种粗体轮廓。
+function boldFaces(labels: Row[], owners: Map<string, Row>, proj: ProjectTables) {
+  type Group = NonNullable<GerbvTextOptions["altiumBoldFace"]>;
+  const faces = new Map<string, Group & { family: string }>();
+  const result = new Map<Row, Group>();
+  for (const row of labels) {
+    if (row.font_type !== "truetype" || !row.font_family || !cellInt(row, "is_bold") ||
+        cellInt(row, "is_italic") || !row.text || isUnplacedOwned(owners, String(row.id))) continue;
+    const family = String(row.font_family);
+    const key = JSON.stringify([family, row.font_id]);
+    let group = faces.get(key);
+    if (!group) {
+      group = { family, regular: "", rows: [] };
+      faces.set(key, group);
+    }
+    result.set(row, group);
+    if (cellInt(row, "is_inverted") || cellInt(row, "is_inverted_rect") ||
+        cellNum(row, "box_width_mm") || cellNum(row, "box_height_mm") ||
+        /[\r\n\t]/.test(row.text) || hasAltiumParameter(row.text)) continue;
+    const au = (key: string) => Math.round(mm(cellNum(row, key)) / 0.00000254);
+    const width = au("text_width_mm"), height = au("text_height_mm"), size = au("font_size_mm");
+    if (width > 0 && height > 0 && size > 0) group.rows.push({ text: row.text, size, width, height });
+  }
+  for (const group of faces.values()) {
+    if (new Set(group.rows.map(o => o.size)).size < 2) continue;
+    const { family } = group;
+    group.regular = resolveProjectFontFile(proj, { family }) || resolveAltiumRegular(family) || "";
+  }
+  return result;
+}
+
 /** 同一批行只计算一次字面分组，保持对象键与 SQLite 读取的行一致。 */
 function inkGroups(labels: Row[], owners: Map<string, Row>, strokeOrigin?: { x: number; y: number }) {
   const groups = new Map<string, InkGroup>();
@@ -257,7 +289,12 @@ function measureLabel(row: Row, props: Record<string, unknown> | null, clear: bo
     fontFamily: String(row.font_family || ""),
     preferStroke: !isAltiumLabel || fontTypeRaw === "stroke",
   });
-  const multiline = /\r\n|\r|\n/.test(text);
+  // V5 文本帧将 CR 编码为 LF，单行声明仍由导入器写入。按显式行模式处理字格，
+  // 不对工程参数展开后的段落、未声明行模式的旧记录或正式文字框改变换行行为。
+  const inlineControl = !!strokeOrigin && isAltiumLabel && fontTypeRaw === "stroke" && !wantTtf &&
+    String(row.is_mult_line) === "0" && !boxWForAlign && !cellNum(row, "box_height_mm") &&
+    !hasAltiumParameter(text) && /[\r\n]/.test(text);
+  const multiline = !inlineControl && /[\r\n]/.test(text);
   const boxWidthMm = boxWForAlign;
   const boxHeightMm = mm(cellNum(row, "box_height_mm"));
   const hasTextBox = boxWidthMm > 0 || boxHeightMm > 0;
@@ -305,6 +342,7 @@ function measureLabel(row: Row, props: Record<string, unknown> | null, clear: bo
     // Cadence Mode Negative 把图签笔画按 LPC 清除，不画阴文 knockout 框。
     clear,
   };
+  if (inlineControl) textOpts.altiumSingleLineStroke = true;
   // PCB_TEXT 以声明笔宽排版，只有挖空轮廓和边距使用有效笔宽。
   if (isKicadLabel && !isAllegroStick && !wantTtf && textOpts.inverted && declaredStrokeMm > 0) {
     textOpts.layoutStrokeWidth = declaredStrokeMm;
@@ -352,6 +390,7 @@ export function createTextLayout(
   const strokeOrigin = exportProfile.vendor === "altium" ? altiumStrokeOrigin(proj) : undefined;
   const byLabel = inkGroups(labels, owners, strokeOrigin);
   const byFace = strokeOrigin && faceGroups(labels, owners);
+  const byBold = strokeOrigin && boldFaces(labels, owners, proj);
   const faces = new Map<string, ReturnType<typeof resolveFace>>();
   return (row: Row, props: Record<string, unknown> | null, clear = false) => {
     const { textOpts, xMm, yMm, text, mirrored, isAltiumLabel, isKicadLabel, wantTtf, hasTextBox, multiline,
@@ -375,7 +414,11 @@ export function createTextLayout(
       if (isAltiumLabel) {
         textOpts.layout = "altium";
         // 仅原字面可以校验保存的尺寸，替代字体不能提供设备标尺。
-        if (!substituted) textOpts.altiumFaceGroup = byFace?.get(row);
+        if (!substituted) {
+          textOpts.altiumFaceGroup = byFace?.get(row);
+          const bold = byBold?.get(row);
+          if (bold?.regular && bold.regular !== textOpts.fontFile) textOpts.altiumBoldFace = bold;
+        }
         // 墨高可能超过字号，基线字仍按原字号排版。
         if (textOpts.altiumFaceGroup?.[0]?.baseline) textOpts.height = mm(cellNum(row, "font_size_mm"));
         if (strokeOrigin && !hasTextBox && !multiline && !textOpts.inverted && !textOpts.invertedRect) {

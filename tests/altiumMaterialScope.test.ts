@@ -52,6 +52,15 @@ test("two opposite semicircles require exact DBU identities", () => {
   }
 });
 
+test("未解析的 AD 字段沿用原文空白，不把字段分隔符改成强制换行", () => {
+  const label = emptyText();
+  for (const source of [".title  .revision", ".title\n.revision", " .title   .rev ", ".title\t.rev"]) {
+    label.text = source;
+    expandAltiumSpecialText(label, null, "Top Overlay");
+    assert.equal(label.text, source);
+  }
+});
+
 test("layer references are complete words and inserted layer names stay literal", () => {
   const t = emptyText();
   t.text = "Layer: .Layer_name  .LAYER_NAME .layer_name2";

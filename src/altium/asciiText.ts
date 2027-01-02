@@ -235,8 +235,13 @@ export function fillAsciiText(
   // 优先 WIDESTRING：TEXT 常为 UTF-8 被按 latin1 读入（AD001「Testing – Neil」→ mojibake）。
   const wideBody = fromWideCsv(props.get("WIDESTRING") ?? "");
   let body = wideBody || props.get("TEXT") || "";
-  // 源文本的 CR、LF 和 CRLF 都是换行。单独的 CR 不能当成缺字方框。
-  body = body.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  // 正式段落和 TrueType 保持换行。单行笔画字的独立墨区包含控制字符的字格，
+  // 保留原字符供字库处理。CRLF 仍作为一个换行，不能拆成两个码位。
+  body = body.replace(/\r\n/g, "\n");
+  const inlineStroke = !isFrame && text.fmt.fontType === AltiumFontType.Stroke &&
+    !body.includes("\n") && asciiLenAu(props.get("INVRECTWIDTH") ?? "") > 0 &&
+    asciiLenAu(props.get("INVRECTHEIGHT") ?? "") > 0;
+  if (!inlineStroke) body = body.replace(/\r/g, "\n");
   text.text = body;
 
   const comp = (props.get("COMPONENT") ?? "").trim();

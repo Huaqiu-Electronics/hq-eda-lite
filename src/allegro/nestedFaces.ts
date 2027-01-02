@@ -1,93 +1,89 @@
 import { mmToStore } from "./layers.js";
 import { ringContainsPin } from "./thermalConnection.js";
-import { emptyPt, type AllegroBoard, type AllegroPoly, type AllegroPt } from "./types.js";
+import type { AllegroBoard, AllegroPoly, AllegroPt as P } from "./types.js";
 
-type Ring = AllegroPt[];
-const vertex=(xMm:number,yMm:number)=>({...emptyPt(),xMm,yMm});
+type Ring=P[];
 
-/** 在不经过顶点或弧的竖线上分割闭环。只接受两条水平交边，保留原生弧。 */
-function paths(ring:Ring,x:number): Ring[] | undefined {
-  const cuts:number[]=[];
-  for (let i=0;i<ring.length;i++) {
-    const a=ring[(i+ring.length-1)%ring.length]!, b=ring[i]!;
-    if (b.xMm===x || (b.isArc && Math.abs(b.cxMm-x)<=b.radiusMm)) return;
-    if ((a.xMm<x)===(b.xMm<x)) continue;
-    if (b.isArc || a.yMm!==b.yMm) return;
-    cuts.push(i);
+/** 端点与有向弧上的径向极值共同确定在单位轴上的投影。 */
+function project(a:P,b:P,x:number,y:number) {
+  const u=a.xMm*x+a.yMm*y,v=b.xMm*x+b.yMm*y;
+  let lo=Math.min(u,v),hi=Math.max(u,v);
+  if (b.isArc) for (const sign of [-1,1]) {
+    const px=b.cxMm+sign*b.radiusMm*x,py=b.cyMm+sign*b.radiusMm*y;
+    const side=(b.xMm-a.xMm)*(py-a.yMm)-(b.yMm-a.yMm)*(px-a.xMm);
+    if (side!==0 && (side>0)!==b.clockwise) continue;
+    const dot=px*x+py*y;
+    lo=Math.min(lo,dot);
+    hi=Math.max(hi,dot);
   }
-  if (cuts.length!==2) return;
-  const result:Ring[]=[];
-  for (const i of cuts) {
-    const j=cuts[0]===i ? cuts[1]! : cuts[0]!;
-    const run=[vertex(x,ring[i]!.yMm)];
-    for (let k=i;k!==j;k=(k+1)%ring.length) run.push(ring[k]!);
-    run.push(vertex(x,ring[j]!.yMm));
-    result[Number(ring[i]!.xMm>x)]=run;
-  }
-  return result;
+  return {lo,hi};
 }
 
-/** 反向时把到达点的弧属性一并移到新的终点。 */
-function reverse(run:Ring):Ring {
-  const out=[run.at(-1)!];
-  for(let i=run.length-1;i>0;i--) {
-    const a=run[i-1]!, b=run[i]!;
-    out.push({...b,xMm:a.xMm,yMm:a.yMm,clockwise:b.isArc && !b.clockwise});
-  }
-  return out;
+/** 只用分离轴证明不接触，向外包至整数纳米，不能用弧弦近似边界。 */
+function apart(a:P,b:P,c:P,d:P) {
+  const axis=(x:number,y:number)=>{
+    const len=Math.hypot(x,y);
+    if (!(len>0)) return false;
+    const s=project(a,b,x/len,y/len),t=project(c,d,x/len,y/len);
+    return Math.ceil(s.hi*1e6)<Math.floor(t.lo*1e6) || Math.ceil(t.hi*1e6)<Math.floor(s.lo*1e6);
+  };
+  return axis(1,0) || axis(0,1) || axis(a.yMm-b.yMm,b.xMm-a.xMm) || axis(c.yMm-d.yMm,d.xMm-c.xMm);
 }
 
-function open(r:Ring) {
-  return r.length>1 && r[0]!.xMm===r.at(-1)!.xMm && r[0]!.yMm===r.at(-1)!.yMm ? r.slice(1) : r;
-}
-
-/** 按顶点和弧支撑圆的投影端点枚举开区间。切口两侧共用精确端点，无新增线宽。 */
-function faces(outer:Ring,inner:Ring):Ring[] | undefined {
-  const a=open(outer), b=open(inner), events=new Set<number>();
-  for (const p of [...a,...b]) {
-    events.add(mmToStore(p.xMm));
-    if (p.isArc) {
-      events.add(mmToStore(p.cxMm-p.radiusMm));
-      events.add(mmToStore(p.cxMm+p.radiusMm));
+function separated(outer:Ring,hole:Ring) {
+  const same=(a:P,b:P)=>a.xMm===b.xMm && a.yMm===b.yMm;
+  const first=(r:Ring)=>same(r[0]!,r.at(-1)!) ? 1 : 0;
+  const invalid=(a:P,b:P)=>b.widthMm || (b.isArc && !(b.radiusMm>0)) || same(a,b);
+  for (let i=first(outer);i<outer.length;i++) {
+    const a=outer.at(i-1)!,b=outer[i]!;
+    if (invalid(a,b)) return false;
+    for (let j=first(hole);j<hole.length;j++) {
+      const c=hole.at(j-1)!,d=hole[j]!;
+      if (invalid(c,d) || !apart(a,b,c,d)) return false;
     }
   }
-  const xs=[...events].sort((x,y)=>x-y);
-  for(let i=1;i<xs.length;i++) {
-    const low=xs[i-1]!, high=xs[i]!;
-    if (high-low<2) continue;
-    const x=(low+Math.floor((high-low)/2))/1e6;
-    const holes=paths(b,x);
-    if (!holes) continue;
-    const sides=paths(a,x);
-    if (!sides) continue;
-    const span=(r:Ring)=>[r[0]!.yMm,r.at(-1)!.yMm].sort((u,v)=>u-v);
-    const bounds=span(sides[0]!), window=span(holes[0]!);
-    if (!(bounds[0]!<window[0]! && window[1]!<bounds[1]!)) continue;
-    // 同侧外边与孔边相向连接，得到两条不自交的材料闭环。
-    return sides.map((run,k)=>{
-      const hole=holes[k]!, up=(r:Ring)=>r[0]!.yMm<r.at(-1)!.yMm;
-      return [...run,...(up(run)===up(hole) ? reverse(hole) : hole),run[0]!];
-    });
-  }
+  return true;
 }
 
-/** 负片多级嵌套的中间岛转为无孔实铜面。只分 ACTUAL，保留同一原始 BASE。 */
-export function normalizeNestedFaces(board: AllegroBoard):void {
-  if (!board.plotNegByLayer.some(Boolean)) return;
-  const contains=(hole:Ring,p:AllegroPoly)=>p.pts.length>=3 && p.pts.every(q=>
-    ringContainsPin(hole,mmToStore(q.xMm),mmToStore(q.yMm))===true);
+/** 一层一次提交。每个岛所有宿主的深度必须恰好构成从零开始的单链。 */
+function assign(group:AllegroPoly[]) {
+  if (group.length<3) return;
+  const ancestors=group.map(()=>new Set<number>());
+  for (const [j,host] of group.entries()) {
+    if (!host.sourceKey || host.pts.length<3) return;
+    for (const h of host.holes) {
+      if (h.length<3) continue;
+      for (const [i,{pts}] of group.entries()) {
+        if (i===j || pts.length<3 || !pts.every(q=>
+          ringContainsPin(h,mmToStore(q.xMm),mmToStore(q.yMm))===true)) continue;
+        // 所有顶点在孔内仍可能跨过凹口。必须逐边排除穿出、相切和重复归属。
+        if (!separated(pts,h) || ancestors[i]!.has(j)) return;
+        ancestors[i]!.add(j);
+      }
+    }
+  }
+  if (!ancestors.some(chain=>chain.size>=2)) return;
+  for (const chain of ancestors) {
+    const levels=new Set<number>();
+    for (const j of chain) {
+      const above=ancestors[j]!;
+      if (above.size>=chain.size || [...above].some(parent=>!chain.has(parent))) return;
+      levels.add(above.size);
+    }
+    if (levels.size!==chain.size) return;
+  }
+  // 正式次序由 1 开始，0 留给没有导入顺序的工程。
+  group.forEach((p,i)=>{p.negativeOrder=ancestors[i]!.size+1;});
+}
+
+/** 多级负片只记录曝光次序。原始环和孔、BASE 及热焊盘连接均不变。 */
+export function normalizeNestedFaces(board:AllegroBoard):void {
   const groups=new Map<number,AllegroPoly[]>();
-  for (const p of board.pours) if (board.plotNegByLayer[p.layerIndex]) {
+  for (const p of board.pours) {
+    delete p.negativeOrder;
+    if (!board.plotNegByLayer[p.layerIndex]) continue;
     if (!groups.has(p.layerIndex)) groups.set(p.layerIndex,[]);
     groups.get(p.layerIndex)!.push(p);
   }
-  board.pours=board.pours.flatMap(p=>{
-    const list=groups.get(p.layerIndex);
-    if (!list || list.length<3 || !p.sourceKey || !p.sourceOuter?.length || !p.sourceHoles || p.holes.length!==1) return [p];
-    const hole=p.holes[0]!;
-    // 几何包含仅决定是否需要拆面，不改变网络、源键或孔的父子引用。
-    if (!list.some(q=>q!==p && q.holes.some(h=>contains(h,p))) ||
-        !list.some(q=>q!==p && contains(hole,q))) return [p];
-    return faces(p.pts,hole)?.map(pts=>({...p,pts,holes:[]})) ?? [p];
-  });
+  for (const group of groups.values()) assign(group);
 }

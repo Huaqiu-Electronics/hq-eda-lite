@@ -158,6 +158,18 @@ export function renderGerbvPins(
       typeof holeY === "number" ? holeY : cellNum(row, "abs_y_mm"),
     );
     const pinNet = String(row.net_id ?? "");
+    // 钻孔盘栈的两个端盘取自实际铜面。零尺寸端面没有几何，孔跨越的板层
+    // 与铜盘跨越的板层可以不同。按物理层序求首尾，不能使用投影数组顺序。
+    let firstLand = copperOrder.length, lastLand = -1;
+    if (fromAltium && context.midCopper && hole > 0) {
+      for (const q of pads) {
+        if (!(q.w > 0 && q.h > 0)) continue;
+        const index = copperOrder.indexOf(normalizeCopperLayerId(q.layer));
+        if (index < 0) continue;
+        firstLand = Math.min(firstLand, index);
+        lastLand = Math.max(lastLand, index);
+      }
+    }
     for (const p of pads) {
       // Zero-size / null Allegro pads (no conductor slot) must not plot.
       if (!(Number(p.w) > 0) || !(Number(p.h) > 0)) continue;
@@ -435,7 +447,10 @@ export function renderGerbvPins(
       // 注意：不可对全部通孔（hole>0）豁免抑制——14/24/48 会 liteOnly 过闪数百 mm²。
       // 正片内层只检查跨层盘。无孔并不等于有连接，独立孔壁也能连接分层铜盘。
       if (context.midCopper) {
-        if (context.pinSuppressLayerIds.has(padLid) && !outerCopperKeys.has(layerKey) &&
+        // 只抑制两个端盘之间的未连接盘。上游的显式移除位优先，无孔分层盘仍检查孔壁。
+        const endLand = firstLand <= lastLand &&
+          (layerKey === copperOrder[firstLand] || layerKey === copperOrder[lastLand]);
+        if (context.pinSuppressLayerIds.has(padLid) && !outerCopperKeys.has(layerKey) && !endLand &&
             pads.some(q => q.layer !== p.layer && copperOrder.includes(normalizeCopperLayerId(q.layer))) &&
             !context.midCopper.connected(padLid,pinNet,p,owner?.id) &&
             !(hole === 0 && onBarrel(layerKey, pinNet, p.x, p.y, Math.min(p.w, p.h)))) continue;

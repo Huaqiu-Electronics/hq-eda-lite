@@ -205,13 +205,52 @@ export function plottedFilmNames(brdPath: string): Set<string> {
 /** The BRD owns polarity and identifies the only eligible plot block. */
 export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[]) {
   const blocks = exactBlocks(text);
+  const parameters = (name:string) => [...text.matchAll(new RegExp("^[ \\t]*"+name+"[ \\t]+(\\S+)[ \\t]*\\r?$","gm"))];
+  const scale=parameters("SCALE"), units=parameters("OUTPUT-UNITS");
+  const single = scale.length===1 && Number(scale[0]![1])===1 && units.length===1 &&
+    (units[0]![1]==="MM" || units[0]![1]==="INCHES");
   return films.map(film => {
     let body = film ? blocks.get(film.name) ?? "" : "";
     if (PLOT_NEG.exec(body)?.[1]?.toUpperCase() !== (film?.negative ? "YES" : "NO")) body = "";
     const mode = SUPPRESS.exec(body)?.[1]?.toUpperCase();
-    return { declared: mode === "YES" || mode === "NO" || mode === "DYNAMIC",
+    const tools=single && mode==="DYNAMIC" && film?.pin && !film.negative ? darkPinTools(body) : undefined;
+    return { tools, declared: mode === "YES" || mode === "NO" || mode === "DYNAMIC",
       suppress: mode === "YES" || mode === "DYNAMIC", dynamic: mode === "DYNAMIC", pins: pinOptions(body) };
   });
+}
+
+/** Only a complete, unscaled positive film can exclude an unused PIN tool.
+ * Tool dimensions are printed to five decimals in OUTPUT-UNITS, independent of FORMAT.
+ * The table has no coordinates. It cannot identify individual pads or CLEAR exposures.
+ */
+function darkPinTools(body: string) {
+  const records = body.split(/^[ \t]*APERTURES USED:[ \t]*\r?$/m);
+  if (records.length !== 2) return;
+  const header = records[0]!, lines = records[1]!.trim().split(/\r?\n/).map(s => s.trim());
+  const fields = ["Plot negative", "Draw holes only", "Suppress unconnected internal pads"];
+  const expected = ["NO", "NO", "DYNAMIC"];
+  for (const [i,key] of fields.entries()) {
+    const values = [...header.matchAll(new RegExp("^[ \\t]*"+key+"[ \\t]+(\\S+)[ \\t]*\\r?$","gm"))];
+    if (values.length !== 1 || values[0]![1] !== expected[i]) return;
+  }
+  // A truncated table, unknown row or missing completion line leaves both modes undecided.
+  if (!/^-+$/.test(lines[0]!) || lines[1]?.replace(/\s+/g," ") !== "TYPE SIZE/NAME ROT MIRROR MODE" ||
+      !/^-+$/.test(lines[2]!)) return;
+  const tools = new Set<string>();
+  for (const line of lines.slice(3)) {
+    if (!line) continue;
+    if (/^.+ created (?:with warnings|successfully)$/.test(line)) return tools.size ? tools : undefined;
+    const fields = line.split(/\s+/);
+    if (fields.at(-1) === "CLEAR") continue;
+    if (fields.at(-1) !== "DARK") return;
+    const [kind,x,sep,y] = fields;
+    if (kind!=="CIRCLE" && kind!=="SQUARE" && kind!=="OBLONG") return;
+    const size = (v?:string) => v && /^\d+\.\d{5}$/.test(v) ? Number(v.replace(".","")) : 0;
+    const w=size(x), h=kind==="OBLONG" ? size(y) : w;
+    if (!w || !h || (kind==="OBLONG" && sep!=="x")) return;
+    // Use both local dimensions. Rotation and mirror cannot alter a tool's local dimensions.
+    tools.add(kind+"/"+w+"/"+h);
+  }
 }
 
 export function readCopperPlotOptions(brdPath: string, films: (CopperFilm | undefined)[]) {

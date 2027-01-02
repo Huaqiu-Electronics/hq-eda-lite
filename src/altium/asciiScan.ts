@@ -5,7 +5,7 @@ import { projectPlotSettings } from "./plot.js";
  */
 
 import { importStackRegions } from "./stackRegions.js";
-import { appendCenterDimension, appendCopperDimension } from "./copperDimension.js";
+import { appendCenterDimension, appendCopperDimension, appendDistanceLines } from "./copperDimension.js";
 import { ProjectShelf } from "./projectShelf.js";
 import { collectComponentClass, collectPadClass } from "./classScan.js";
 import { emptyText, fillAsciiText, loadAsciiFallbackFonts } from "./asciiText.js";
@@ -244,6 +244,11 @@ function commitMeta(
       altiumLayer: 57,
       compIndex: -1,
       pts: [],
+      isExtrusion: props.get("MODEL.MODELTYPE")?.trim() === "0",
+      ...(props.get("MODEL.MODELTYPE")?.trim() === "2" && {
+        cylinderRadiusMm: asciiLenMm(props.get("MODEL.CYLINDER.RADIUS") ?? ""),
+        cylinderHeightMm: asciiLenMm(props.get("MODEL.CYLINDER.HEIGHT") ?? ""),
+      }),
       modelId: (props.get("MODELID") ?? "").replace(/[{}]/g, "").toUpperCase(),
       modelName: (props.get("MODEL.NAME") ?? "").trim(),
       heightMm: asciiLenMm(props.get("OVERALLHEIGHT") ?? ""),
@@ -438,7 +443,11 @@ function commitRecord(
     }
     return;
   }
-  // 区域可携带焊盘引用，不能只按层号分配归属。
+  // 旧式独立标注与 Embedded 的子图元表示互斥，避免重复展开。
+  if (t === "dimension" && props.get("OBJECTID") === "13") {
+    appendDistanceLines(ctx.board, props);
+    return;
+  }
   if (t === "embedded" && props.get("OBJECTID") === "13" && props.has("DIMENSIONLAYER")) {
     ctx.dimensions.push(props);
     return;

@@ -119,8 +119,11 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units"> & P
         if (view.boardLayers?.has(h >>> 16)) {
           for (const g of path(at,view.onBottom,false,view)) pending.push(g);
         }
-      } else if (pkg && (h === 0xf7090014 || h === 0xf6090014)) {
-        for (const g of path(at, h === 0xf6090014, true)) pending.push(g);
+      } else if (h === 0xf7090014 || h === 0xf6090014) {
+        // 板级 LINE 也能使用 PACKAGE 丝印子类。仅同面制片选中时投影，不能赋予实例放置用途。
+        if (pkg || films.has(h >>> 16)) {
+          for (const g of path(at, h === 0xf6090014, pkg)) pending.push(g);
+        }
       } else if (h === 0xf0010014 || h === 0xf1010014) {
         const bottom = h === 0xf0010014;
         if (!films.has(bottom ? 0xf609 : 0xf709) || films.has(h >>> 16)) {

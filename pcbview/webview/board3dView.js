@@ -387,7 +387,8 @@ export function createBoard3DView(host) {
       const mesh = new THREE.Mesh(geom, mat)
       mesh.userData.part = part
       mesh.renderOrder = isBoard ? 0 : isCu ? 2 : 1
-      if (isBody && part.pick_id) bodies.set(String(part.pick_id), mesh)
+      // 异步加载 STEP 后只移除预览占位，保留同一安装位的外壳和底座。
+      if (isBody && part.pick_id && !part.model_extrusion) bodies.set(String(part.pick_id), mesh)
       root.add(mesh)
       meshN++
     }

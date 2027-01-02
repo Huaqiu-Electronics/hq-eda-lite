@@ -368,20 +368,23 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       const flashFreePoly = (
         img as unknown as { addFlashFreePoly?: Function }
       ).addFlashFreePoly;
-      let rotDeg = ((-normAngle % 360) + 360) % 360;
-      if (Math.abs(rotDeg - 360) < 1e-9) rotDeg = 0;
+      // AD 的焊盘角是板坐标逆时针角。先旋转八个局部顶点，再由出片网格量化。
+      // KiCad 等路径仍把局部轮廓与顺时针角交给共享宏。
+      const altium = exportProfile.vendor === "altium";
+      const c = normAngle % 90 === 0 ? Math.round(cos) : cos;
+      const s = (altium ? 1 : -1) * (normAngle % 90 === 0 ? Math.round(sin) : sin);
+      const rotated = () => ptsMm.map(q => ({x: q.x*c - q.y*s, y: q.x*s + q.y*c}));
       if (typeof flashFreePoly === "function") {
-        flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg, clear);
+        const angle = altium ? 0 : (360 - normAngle) % 360;
+        flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), altium ? rotated() : ptsMm, angle, clear);
         return;
       }
       if (!clear) {
-        const rad = (normAngle * Math.PI) / 180;
-        const cos = Math.cos(rad);
-        const sin = Math.sin(rad);
+        const points = rotated();
         fillPolyPoints(
           img,
-          ptsMm.map((q) => p.x + q.x * MM_TO_DBU * cos + q.y * MM_TO_DBU * sin),
-          ptsMm.map((q) => p.y - q.x * MM_TO_DBU * sin + q.y * MM_TO_DBU * cos),
+          points.map(q => p.x + q.x * MM_TO_DBU),
+          points.map(q => p.y + q.y * MM_TO_DBU),
         );
       }
       return;

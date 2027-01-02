@@ -72,7 +72,8 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
     if (!refillZones) materializeMissingZoneFills(parsed, pair.pcbPath);
     return { board: parsed, projectName: pair.proPath && path.basename(pair.proPath) };
   }, purpose);
-  if (purpose === "gerber") normalizePlotText(board);
+  // 编辑预览与制片都从持久化标签读字。翻转坐标前按同一封装的焊盘号解析网络变量。
+  normalizePlotText(board);
   // 编辑工程同样需要网格实体。交点与孔依赖原始板坐标，在翻转 Y 前展开一次。
   expandHatching(board);
   if (purpose === "gerber") normalizePatternedFills(board);

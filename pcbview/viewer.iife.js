@@ -1695,13 +1695,13 @@ void main() {
     if (t?.designator) return opts?.showRefDes !== false;
     return opts?.showText !== false;
   }
-  function drawLabelVector(ctx, vector, minX, maxY, ppm, color) {
+  function drawLabelVector(ctx, vector2, minX, maxY, ppm, color) {
     ctx.save();
     ctx.scale(ppm, -ppm);
     ctx.translate(-minX, -maxY);
     ctx.fillStyle = ctx.strokeStyle = color;
     ctx.lineCap = "round";
-    const a = vector.lines || [];
+    const a = vector2.lines || [];
     for (let i = 0; i < a.length; i += 5) {
       if (!i || a[i + 4] !== a[i - 1]) {
         if (i) ctx.stroke();
@@ -1712,7 +1712,7 @@ void main() {
       ctx.lineTo(a[i + 2], a[i + 3]);
     }
     if (a.length) ctx.stroke();
-    for (const face of vector.faces || []) {
+    for (const face of vector2.faces || []) {
       ctx.beginPath();
       for (const ring of face) {
         ctx.moveTo(...ring[0]);
@@ -1871,8 +1871,8 @@ void main() {
     return !(maxX < doc.minX || minX > doc.maxX || maxY < doc.minY || minY > doc.maxY);
   }
   var strokeCorners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
-  function writeLabelMesh(buf, vector, size, obj) {
-    const a = vector.lines || [];
+  function writeLabelMesh(buf, vector2, size, obj) {
+    const a = vector2.lines || [];
     for (let i = 0; i < a.length; i += 5) {
       const cx = (a[i] + a[i + 2]) / 2;
       const cy = (a[i + 1] + a[i + 3]) / 2;
@@ -1882,7 +1882,7 @@ void main() {
         buf.writeVertex14(cx, cy, dx, dy, a[i + 4] / 2, size, u, v, 6, obj);
       }
     }
-    for (const [outer, ...holes] of vector.faces || []) {
+    for (const [outer, ...holes] of vector2.faces || []) {
       const tris = triangulateWithHoles(outer, holes);
       for (let i = 0; i < tris.length; i += 6) {
         writeTriangleVerts(buf, tris[i], tris[i + 1], tris[i + 2], tris[i + 3], tris[i + 4], tris[i + 5], obj);
@@ -4948,9 +4948,9 @@ void main() {
     nz /= len;
     verts.push(ax, ay, az, nx, ny, nz, bx, by, bz, nx, ny, nz, cx, cy, cz, nx, ny, nz);
   }
-  function appendConvexPrism(outer, z0, z1, verts) {
+  function appendConvexPrism(outer, z0, z1, verts, exact = false) {
     if (!outer || outer.length < 3 || !(z1 > z0)) return false;
-    const [za, zb] = ensureThick(z0, z1);
+    const [za, zb] = exact ? [z0, z1] : ensureThick(z0, z1);
     const before = verts.length;
     const n = outer.length;
     let cx = 0;
@@ -4961,7 +4961,7 @@ void main() {
     }
     cx /= n;
     cy /= n;
-    const drawSides = zb - za >= THIN;
+    const drawSides = exact || zb - za >= THIN;
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
       pushTri(verts, cx, cy, zb, outer[i][0], outer[i][1], zb, outer[j][0], outer[j][1], zb);
@@ -5017,13 +5017,13 @@ void main() {
     }
     return verts.length - before >= 18;
   }
-  function appendPrism(outer, holes, z0, z1, verts) {
+  function appendPrism(outer, holes, z0, z1, verts, exact = false) {
     if (!outer || outer.length < 3 || !(z1 > z0)) return false;
-    const [za, zb] = ensureThick(z0, z1);
+    const [za, zb] = exact ? [z0, z1] : ensureThick(z0, z1);
     const before = verts.length;
     const holeList = holes || [];
     const flat = triangulateWithHoles(outer, holeList) || [];
-    const drawSides = zb - za >= THIN;
+    const drawSides = exact || zb - za >= THIN;
     if (flat.length >= 6) {
       for (let i = 0; i + 5 < flat.length; i += 6) {
         pushTri(verts, flat[i], flat[i + 1], zb, flat[i + 2], flat[i + 3], zb, flat[i + 4], flat[i + 5], zb);
@@ -5056,7 +5056,7 @@ void main() {
       }
       return verts.length - before >= 18;
     }
-    if (!holeList.length) return appendConvexPrism(outer, z0, z1, verts);
+    if (!holeList.length) return appendConvexPrism(outer, z0, z1, verts, exact);
     return false;
   }
   function obroundRing(cx, cy, w, h, rotDeg, segs = 10) {
@@ -5603,9 +5603,21 @@ void main() {
       ].map(([x, y]) => [ox + x * ca - y * sa, oy + y * ca + x * sa]);
       const verts = [];
       for (const body of c.body_contours || []) {
-        const start = onBot ? -0.03 - body.height : thick + 0.03;
-        appendPrism(body.ring, [], start, start + body.height, verts);
+        const bottom = onBot !== (body.model_opposite === true);
+        const offset = Number.isFinite(body.standoff) ? 0.02 + body.standoff : 0.03;
+        const start = bottom ? -offset - body.height : thick + offset;
+        const first = verts.length;
+        const ring = body.radius ? circleRing(body.cx, body.cy, body.radius, 96) : body.ring;
+        appendPrism(ring, [], start, start + body.height, verts, Number.isFinite(body.standoff));
+        if (body.radius) {
+          for (let i = first; i < verts.length; i += 6) {
+            if (Math.abs(verts[i + 5]) > 0.5) continue;
+            verts[i + 3] = (verts[i] - body.cx) / body.radius;
+            verts[i + 4] = (verts[i + 1] - body.cy) / body.radius;
+          }
+        }
       }
+      const permanent = c.has_step && verts.length > 0 && c.body_contours?.some((b) => Number.isFinite(b.standoff));
       if (!verts.length && !appendConvexPrism(rect, z0, z1, verts)) continue;
       const p = packPart(
         `body_${c.refdes || c.id || bodyN}`,
@@ -5616,6 +5628,7 @@ void main() {
         { refdes: c.refdes || "", pick_id: String(c.id || "") }
       );
       if (p) {
+        if (permanent) p.model_extrusion = true;
         parts.push(p);
         expand(verts);
         bodyN++;
@@ -12542,9 +12555,9 @@ void main() {
      * @param {Vector3} vector - The vector to convert.
      * @return {Vector3} The converted vector.
      */
-    localToWorld(vector) {
+    localToWorld(vector2) {
       this.updateWorldMatrix(true, false);
-      return vector.applyMatrix4(this.matrixWorld);
+      return vector2.applyMatrix4(this.matrixWorld);
     }
     /**
      * Converts the given vector from this 3D object's world space to local space.
@@ -12552,9 +12565,9 @@ void main() {
      * @param {Vector3} vector - The vector to convert.
      * @return {Vector3} The converted vector.
      */
-    worldToLocal(vector) {
+    worldToLocal(vector2) {
       this.updateWorldMatrix(true, false);
-      return vector.applyMatrix4(_m1$1.copy(this.matrixWorld).invert());
+      return vector2.applyMatrix4(_m1$1.copy(this.matrixWorld).invert());
     }
     /**
      * Rotates the object to face a point in world space.
@@ -14768,9 +14781,9 @@ void main() {
      * @param {Vector3} vector - The vector that should expand the bounding box.
      * @return {Box3} A reference to this bounding box.
      */
-    expandByVector(vector) {
-      this.min.sub(vector);
-      this.max.add(vector);
+    expandByVector(vector2) {
+      this.min.sub(vector2);
+      this.max.add(vector2);
       return this;
     }
     /**
@@ -16123,8 +16136,8 @@ void main() {
      * @param {Vector3} vector - The target point.
      * @return {BufferGeometry} A reference to this instance.
      */
-    lookAt(vector) {
-      _obj.lookAt(vector);
+    lookAt(vector2) {
+      _obj.lookAt(vector2);
       _obj.updateMatrix();
       this.applyMatrix4(_obj.matrix);
       return this;
@@ -18525,19 +18538,19 @@ void main() {
         const gridY1 = gridY + 1;
         let vertexCounter = 0;
         let groupCount = 0;
-        const vector = new Vector3();
+        const vector2 = new Vector3();
         for (let iy = 0; iy < gridY1; iy++) {
           const y = iy * segmentHeight - heightHalf;
           for (let ix = 0; ix < gridX1; ix++) {
             const x = ix * segmentWidth - widthHalf;
-            vector[u] = x * udir;
-            vector[v] = y * vdir;
-            vector[w] = depthHalf;
-            vertices.push(vector.x, vector.y, vector.z);
-            vector[u] = 0;
-            vector[v] = 0;
-            vector[w] = depth2 > 0 ? 1 : -1;
-            normals.push(vector.x, vector.y, vector.z);
+            vector2[u] = x * udir;
+            vector2[v] = y * vdir;
+            vector2[w] = depthHalf;
+            vertices.push(vector2.x, vector2.y, vector2.z);
+            vector2[u] = 0;
+            vector2[v] = 0;
+            vector2[w] = depth2 > 0 ? 1 : -1;
+            normals.push(vector2.x, vector2.y, vector2.z);
             uvs.push(ix / gridX);
             uvs.push(1 - iy / gridY);
             vertexCounter += 1;
@@ -34162,7 +34175,7 @@ void main() {
       if (tag === "step-assembly") root = a.root;
       if (tag === "product") products.set(a.id, a.shape);
       if (tag === "shape") {
-        shape = { shells: a.shell?.trim().split(/\s+/) ?? [], children: [], inch: /^in\b/i.test(a.unit) };
+        shape = { shells: a.shell?.trim().split(/\s+/) ?? [], children: [], unit: a.unit?.trim().split(/\s+/)[0].toLowerCase() };
         shapes.set(a.id, shape);
       }
       if (tag === "child" && shape) {
@@ -34189,9 +34202,28 @@ void main() {
       for (const [ref, m] of node.children) visit(shapes.get(ref), matrix.clone().multiply(m));
       path.delete(node);
     }
-    const unit = first.inch ? 25.4 : 1;
+    const unit = first.unit === "cm" ? 10 : first.unit === "m" ? 1e3 : ["in", "inch", "inches"].includes(first.unit) ? 25.4 : 1;
     visit(first, new Matrix4().makeScale(unit, unit, unit));
     return instances;
+  }
+  function vector(text) {
+    const xyz = text?.trim().split(/\s+/).map(Number);
+    return xyz?.length === 3 && xyz.every(Number.isFinite) ? new Vector3(...xyz) : null;
+  }
+  function directions(tags, face, points, ids) {
+    const corners = [];
+    for (const [, value] of tags.matchAll(/<n\s+d="([^"]*)"\s*\/>/gi)) {
+      const n2 = vector(value);
+      if (n2?.lengthSq() > 1e-12) corners.push(n2.normalize());
+      else break;
+    }
+    if (corners.length === ids.length) return corners;
+    let n = vector(face);
+    if (!(n?.lengthSq() > 1e-12)) {
+      const [a, b, c] = ids.map((i) => points[i]);
+      n = new Vector3().subVectors(b, a).cross(new Vector3().subVectors(c, a));
+    }
+    return Array(ids.length).fill(n.normalize());
   }
   function assemblyMesh(bytes) {
     const decoder = new TextDecoder();
@@ -34200,26 +34232,37 @@ void main() {
     const instances = placements(text);
     const meshes = [];
     for (const [, attrs, shell] of text.matchAll(/<shell\b([^>]*)>([\s\S]*?)<\/shell>/gi)) {
-      const pos = [], idx = [];
-      for (const [, point] of shell.matchAll(/<v\s+p="([^"]+)"/gi)) {
-        const xyz = point.trim().split(/\s+/).map(Number);
-        if (xyz.length !== 3 || !xyz.every(Number.isFinite)) throw Error("Invalid assembly vertex");
-        pos.push(...xyz);
+      let vertex2 = function(id2, n) {
+        const key = [id2, n.x, n.y, n.z].join(",");
+        if (vertices.has(key)) return vertices.get(key);
+        const index = pos.length / 3;
+        vertices.set(key, index);
+        points[id2].toArray(pos, pos.length);
+        n.toArray(normals, normals.length);
+        return index;
+      };
+      const points = [], pos = [], normals = [], idx = [];
+      for (const [, attrs2] of shell.matchAll(/<v\b([^>]*)>/gi)) {
+        points.push(vector(attrs2.match(/\bp="([^"]*)"/i)?.[1]));
       }
+      const vertices = /* @__PURE__ */ new Map();
       const rgb = (fields) => fields.match(/\bcolor="([0-9a-f]{6})"/i)?.[1];
       const decode = (hex2) => hex2?.match(/../g).map((v2) => parseInt(v2, 16) / 255);
       const base = rgb(attrs);
       let active = base;
       const ranges = [];
-      for (const [, face, facets] of shell.matchAll(/<f\s+v="([^"]+)"|(<\/?facets\b[^>]*>)/gi)) {
+      const faces = /<f\s+v="([^"]+)"([^>]*)>((?:\s*<n\s+d="[^"]*"\s*\/>)*)|(<\/?facets\b[^>]*>)/gi;
+      for (const [, face, props, tags, facets] of shell.matchAll(faces)) {
         if (facets) {
           active = rgb(facets) ?? base;
           continue;
         }
         const ids = face.trim().split(/\s+/).map(Number);
-        if (ids.length < 3 || !ids.every((i) => Number.isInteger(i) && i >= 0 && i < pos.length / 3)) continue;
+        if (ids.length < 3 || !ids.every((i) => Number.isInteger(i) && points[i])) continue;
+        const ns = directions(tags, props.match(/\bfn="([^"]+)"/i)?.[1], points, ids);
+        const corners = ids.map((id2, i) => vertex2(id2, ns[i]));
         const first = idx.length / 3;
-        for (let i = 2; i < ids.length; ++i) idx.push(ids[0], ids[i - 1], ids[i]);
+        for (let i = 2; i < corners.length; ++i) idx.push(corners[0], corners[i - 1], corners[i]);
         const last = idx.length / 3 - 1;
         const prev = ranges[ranges.length - 1];
         if (prev && prev.hex === active) prev.last = last;
@@ -34231,9 +34274,13 @@ void main() {
       const id = attrs.match(/\bid="([^"]+)"/)?.[1];
       const v = new Vector3();
       for (const matrix of instances?.get(id) ?? (instances ? [] : [new Matrix4()])) {
-        const array = new Array(pos.length);
-        for (let i = 0; i < pos.length; i += 3) v.fromArray(pos, i).applyMatrix4(matrix).toArray(array, i);
-        meshes.push({ color, brep_faces, attributes: { position: { array } }, index: { array: idx } });
+        const array = new Array(pos.length), normal = new Array(normals.length);
+        const transform = new Matrix3().getNormalMatrix(matrix);
+        for (let i = 0; i < pos.length; i += 3) {
+          v.fromArray(pos, i).applyMatrix4(matrix).toArray(array, i);
+          v.fromArray(normals, i).applyNormalMatrix(transform).toArray(normal, i);
+        }
+        meshes.push({ color, brep_faces, attributes: { position: { array }, normal: { array: normal } }, index: { array: idx } });
       }
     }
     return { success: meshes.length > 0, meshes };
@@ -34514,7 +34561,7 @@ void main() {
           if (!bins.has(key)) bins.set(key, { color: col, indices: [] });
           const bin = bins.get(key);
           const i0 = Math.max(0, f.first | 0);
-          const i1 = Math.max(i0, f.last | 0);
+          const i1 = f.last | 0;
           for (let ti = i0; ti <= i1; ti++) {
             const o = ti * 3;
             if (o + 2 >= idx.length) break;
@@ -34541,8 +34588,76 @@ void main() {
     }
     return group;
   }
+  function spindleFaces(bytes, text) {
+    if (!/\bDEGENERATE_TOROIDAL_SURFACE\s*\(/i.test(text) || /\bPCURVE\s*\(/i.test(text)) return bytes;
+    const data = /\bDATA\s*;/i.exec(text);
+    if (!data || !/\bENDSEC\s*;/i.test(text.slice(data.index))) return bytes;
+    const entities = /* @__PURE__ */ new Map(), surfaces = [];
+    let next = 0;
+    const token = /'(?:''|[^'])*'|\/\*[\s\S]*?\*\/|#(\d+)\s*=\s*(?:(CARTESIAN_POINT|DIRECTION|AXIS2_PLACEMENT_3D|DEGENERATE_TOROIDAL_SURFACE)\s*\(\s*(?:'(?:''|[^'])*'|\$)\s*,\s*([^;']*)\)\s*;)?/gi;
+    for (const m of text.matchAll(token)) {
+      if (!m[1]) continue;
+      next = Math.max(next, Number(m[1]));
+      const type = m[2]?.toUpperCase();
+      if (type === "DEGENERATE_TOROIDAL_SURFACE") surfaces.push(m);
+      else if (type) entities.set("#" + m[1], [type, m[3]]);
+    }
+    if (!surfaces.length || next + 6 * surfaces.length > 2147483647) return bytes;
+    const vector2 = (id, type) => {
+      const rec = entities.get(id);
+      if (rec?.[0] !== type) return null;
+      const xyz = /^\s*\(([^()]*)\)\s*$/.exec(rec[1])?.[1].split(",").map(Number);
+      return xyz?.length === 3 && xyz.every(Number.isFinite) ? new Vector3(...xyz) : null;
+    };
+    const real = (n) => Number.isInteger(n) && Math.abs(n) < 1e20 ? n + "." : String(n).toUpperCase();
+    const coords = (v) => v.toArray().map(real).join(",");
+    const chunks = [];
+    let offset = 0;
+    for (const m of surfaces) {
+      const args = m[3].split(",").map((x2) => x2.trim());
+      const [frame, r, t, outer] = args;
+      const axis = entities.get(frame), major = Number(r), minor = Number(t);
+      if (args.length !== 4 || outer.toUpperCase() !== ".F." || !Number.isFinite(minor) || !(minor > major && major > 0) || axis?.[0] !== "AXIS2_PLACEMENT_3D") continue;
+      const [originId, axisId, refId] = axis[1].split(",").map((x2) => x2.trim());
+      const center = vector2(originId, "CARTESIAN_POINT"), z = vector2(axisId, "DIRECTION")?.normalize();
+      if (!center || !z?.lengthSq()) continue;
+      const x = refId === "$" ? Math.abs(z.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0) : vector2(refId, "DIRECTION");
+      if (!x) continue;
+      x.addScaledVector(z, -x.dot(z)).normalize();
+      if (!x.lengthSq()) continue;
+      center.addScaledVector(x, -major);
+      const normal = x.clone().cross(z).normalize();
+      const id = next + 1;
+      next += 6;
+      const replacement = [
+        "#" + id + "=CARTESIAN_POINT('',(" + coords(center) + "));",
+        "#" + (id + 1) + "=DIRECTION('',(" + coords(normal) + "));",
+        "#" + (id + 2) + "=DIRECTION('',(" + coords(x) + "));",
+        "#" + (id + 3) + "=AXIS2_PLACEMENT_3D('',#" + id + ",#" + (id + 1) + ",#" + (id + 2) + ");",
+        "#" + (id + 4) + "=CIRCLE('',#" + (id + 3) + "," + real(minor) + ");",
+        "#" + (id + 5) + "=AXIS1_PLACEMENT(''," + originId + "," + axisId + ");",
+        "#" + m[1] + "=SURFACE_OF_REVOLUTION('',#" + (id + 4) + ",#" + (id + 5) + ");"
+      ].join("\n");
+      chunks.push(bytes.subarray(offset, m.index), new TextEncoder().encode(replacement));
+      offset = m.index + m[0].length;
+    }
+    if (!offset) return bytes;
+    chunks.push(bytes.subarray(offset));
+    const result = new Uint8Array(chunks.reduce((sum, part) => sum + part.length, 0));
+    let pos = 0;
+    for (const part of chunks) {
+      result.set(part, pos);
+      pos += part.length;
+    }
+    return result;
+  }
   function localBrepBytes(bytes) {
-    const text = new TextDecoder("latin1").decode(bytes);
+    let text = new TextDecoder("latin1").decode(bytes);
+    const expanded = spindleFaces(bytes, text);
+    if (expanded !== bytes) {
+      bytes = expanded;
+      text = new TextDecoder("latin1").decode(bytes);
+    }
     if (/[\d.]e[+-]?\d/.test(text)) {
       const token = /'(?:''|[^'])*'|"[^"]*"|\/\*[\s\S]*?\*\/|[(,=\s][+-]?(?:\d+(?:\.\d*)?|\.\d+)(e)[+-]?\d+(?=\s*[,);])/g;
       let copy;
@@ -34581,6 +34696,88 @@ void main() {
     );
     return result;
   }
+  function retryConeFaces(occt, bytes, result) {
+    const meshes = result?.meshes || [];
+    const empty = (f) => f.last < f.first;
+    if (!meshes.some((m) => m.brep_faces?.some(empty))) return result;
+    const text = new TextDecoder("latin1").decode(bytes);
+    if (!/\bCONICAL_SURFACE\s*\(/i.test(text)) return result;
+    const point = /'(?:''|[^'])*'|"[^"]*"|\/\*[\s\S]*?\*\/|\b(?:CARTESIAN_POINT|DIRECTION)\s*\(\s*(?:'(?:''|[^'])*'|\$)\s*,\s*\(([+\-\d.,Ee\s]+)\)/gi;
+    let clean;
+    for (const m of text.matchAll(point)) {
+      if (!m[1]) continue;
+      if (/^DIRECTION/i.test(m[0]) && !m[1].split(",").some((x) => Math.abs(Number(x)) >= 1e-6)) continue;
+      const start = m.index + m[0].lastIndexOf(m[1]);
+      for (const v of m[1].matchAll(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?/g)) {
+        const n = Math.abs(Number(v[0]));
+        if (!(n > 0 && n < 1e-12)) continue;
+        clean ??= new Uint8Array(bytes);
+        const i = start + v.index;
+        clean.fill(32, i, i + v[0].length);
+        clean[i] = 48;
+        clean[i + 1] = 46;
+      }
+    }
+    if (!clean) return result;
+    try {
+      const fixed = occt.ReadStepFile(clean, null);
+      if (!fixed?.success || fixed.meshes?.length !== meshes.length) return result;
+      let recovered = false;
+      for (const [i, mesh] of meshes.entries()) {
+        const before = mesh.brep_faces || [], after = fixed.meshes[i].brep_faces || [];
+        if (before.length !== after.length) return result;
+        for (let j = 0; j < before.length; j++) {
+          if (!empty(before[j]) && empty(after[j])) return result;
+          if (empty(before[j]) && !empty(after[j])) recovered = true;
+        }
+      }
+      return recovered ? fixed : result;
+    } catch {
+      return result;
+    }
+  }
+  function coarseCurves(meshes) {
+    let count = 0;
+    for (const m of meshes) {
+      const p = m.attributes?.position?.array, n = m.attributes?.normal?.array;
+      const a = m.index?.array;
+      if (!a || !p || n?.length !== p.length) continue;
+      for (let i = 0; i < a.length; i++) {
+        const j = 3 * a[i], k = 3 * a[i % 3 === 2 ? i - 2 : i + 1];
+        if (n[j] * n[k] + n[j + 1] * n[k + 1] + n[j + 2] * n[k + 2] < 0.8) continue;
+        const x = p[k] - p[j], y = p[k + 1] - p[j + 1], z = p[k + 2] - p[j + 2];
+        const u = x * n[j] + y * n[j + 1] + z * n[j + 2], v = x * n[k] + y * n[k + 1] + z * n[k + 2];
+        const diff = Math.abs(u - v);
+        if (diff > 8 * 9e-3 && Math.abs(u + v) < diff * 0.25 && ++count >= 6) return true;
+      }
+    }
+    return false;
+  }
+  function refineCurves(occt, bytes, result) {
+    const meshes = result?.meshes || [];
+    const size = (list) => list.reduce((sum, m) => sum + (m.index?.array?.length || 0) / 3, 0);
+    const initial = size(meshes);
+    if (!result?.success || bytes.length > 8 * 1024 * 1024 || initial > 8e4 || !coarseCurves(meshes)) return result;
+    try {
+      const fine = occt.ReadStepFile(bytes, {
+        linearDeflectionType: "absolute_value",
+        linearDeflection: 3e-3,
+        angularDeflection: 0.15
+      });
+      if (!fine?.success || fine.meshes?.length !== meshes.length) return result;
+      const total = size(fine.meshes);
+      if (total <= initial || total > 4e5) return result;
+      for (const [i, m] of meshes.entries()) {
+        const next = fine.meshes[i];
+        if (!next.index?.array?.length) return result;
+        const a = m.brep_faces || [], b = next.brep_faces || [];
+        if (a.length !== b.length || a.some((f, j) => f.last >= f.first && b[j].last < b[j].first)) return result;
+      }
+      return fine;
+    } catch {
+      return result;
+    }
+  }
   function readOcctMesh(occt, bytes) {
     const local = localBrepBytes(bytes);
     if (local.length >= 48 * 1024 * 1024) {
@@ -34590,9 +34787,9 @@ void main() {
       } catch {
       }
     }
-    const result = occt.ReadStepFile(local, null);
+    const result = retryConeFaces(occt, local, occt.ReadStepFile(local, null));
     const meshes = result?.meshes || [];
-    if (!meshes.some((m) => m.index?.array?.length === 0)) return result;
+    if (!meshes.some((m) => m.index?.array?.length === 0)) return refineCurves(occt, local, result);
     const count = (list) => list.filter((m) => (m.index?.array?.length ?? m.attributes?.position?.array?.length ?? 0) > 0).length;
     try {
       const finer = occt.ReadStepFile(local, {
@@ -35484,7 +35681,7 @@ void main() {
         const mesh = new Mesh(geom, mat);
         mesh.userData.part = part;
         mesh.renderOrder = isBoard ? 0 : isCu ? 2 : 1;
-        if (isBody && part.pick_id) bodies.set(String(part.pick_id), mesh);
+        if (isBody && part.pick_id && !part.model_extrusion) bodies.set(String(part.pick_id), mesh);
         root.add(mesh);
         meshN++;
       }

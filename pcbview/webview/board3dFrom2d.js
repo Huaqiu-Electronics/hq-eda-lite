@@ -129,9 +129,9 @@ function pushTri(verts, ax, ay, az, bx, by, bz, cx, cy, cz) {
 }
 
 /** 凸包扇形挤出（焊盘/走线/过孔）：避免 earcut 在近圆/胶囊上漏三角 →「圆有缺口」。 */
-function appendConvexPrism(outer, z0, z1, verts) {
+function appendConvexPrism(outer, z0, z1, verts, exact = false) {
   if (!outer || outer.length < 3 || !(z1 > z0)) return false
-  const [za, zb] = ensureThick(z0, z1)
+  const [za, zb] = exact ? [z0, z1] : ensureThick(z0, z1)
   const before = verts.length
   const n = outer.length
   let cx = 0
@@ -142,7 +142,7 @@ function appendConvexPrism(outer, z0, z1, verts) {
   }
   cx /= n
   cy /= n
-  const drawSides = zb - za >= THIN
+  const drawSides = exact || zb - za >= THIN
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n
     pushTri(verts, cx, cy, zb, outer[i][0], outer[i][1], zb, outer[j][0], outer[j][1], zb)
@@ -210,13 +210,13 @@ function appendAnnulus(cx, cy, outerR, holeR, z0, z1, verts, segs = PAD_CIRCLE_S
  * 挤出棱柱。铺铜/板框必须走 earcut：无孔时若直接凸扇，凹口会被填成多余三角（如 182,-60 梯形铜）。
  * 走线/焊盘等凸形可另调 appendConvexPrism / appendRibbon。
  */
-function appendPrism(outer, holes, z0, z1, verts) {
+function appendPrism(outer, holes, z0, z1, verts, exact = false) {
   if (!outer || outer.length < 3 || !(z1 > z0)) return false
-  const [za, zb] = ensureThick(z0, z1)
+  const [za, zb] = exact ? [z0, z1] : ensureThick(z0, z1)
   const before = verts.length
   const holeList = holes || []
   const flat = triangulateWithHoles(outer, holeList) || []
-  const drawSides = zb - za >= THIN
+  const drawSides = exact || zb - za >= THIN
   if (flat.length >= 6) {
     for (let i = 0; i + 5 < flat.length; i += 6) {
       pushTri(verts, flat[i], flat[i + 1], zb, flat[i + 2], flat[i + 3], zb, flat[i + 4], flat[i + 5], zb)
@@ -250,7 +250,7 @@ function appendPrism(outer, holes, z0, z1, verts) {
     return verts.length - before >= 18
   }
   // earcut 失败且无孔时才凸扇回退（凹铺铜绝不走这条）
-  if (!holeList.length) return appendConvexPrism(outer, z0, z1, verts)
+  if (!holeList.length) return appendConvexPrism(outer, z0, z1, verts, exact)
   return false
 }
 
@@ -878,9 +878,23 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     const verts = []
     // 已按板坐标展开的器件体可能偏心，例如振动马达。焊盘边界仅作缺轮廓回退。
     for (const body of c.body_contours || []) {
-      const start = onBot ? -0.03 - body.height : thick + 0.03
-      appendPrism(body.ring, [], start, start + body.height, verts)
+      // 混合装配的独立体与 STEP 使用相同的板面间隙。偏移量沿贴装面法向，允许穿板。
+      const bottom = onBot !== (body.model_opposite === true)
+      const offset = Number.isFinite(body.standoff) ? 0.02 + body.standoff : 0.03
+      const start = bottom ? -offset - body.height : thick + offset
+      // 实体薄片保留真实厚度。圆柱按模型圆心重建，端面保持平法线。
+      const first = verts.length
+      const ring = body.radius ? circleRing(body.cx, body.cy, body.radius, 96) : body.ring
+      appendPrism(ring, [], start, start + body.height, verts, Number.isFinite(body.standoff))
+      if (body.radius) {
+        for (let i = first; i < verts.length; i += 6) {
+          if (Math.abs(verts[i + 5]) > 0.5) continue
+          verts[i + 3] = (verts[i] - body.cx) / body.radius
+          verts[i + 4] = (verts[i + 1] - body.cy) / body.radius
+        }
+      }
     }
+    const permanent = c.has_step && verts.length > 0 && c.body_contours?.some(b => Number.isFinite(b.standoff))
     if (!verts.length && !appendConvexPrism(rect, z0, z1, verts)) continue
     const p = packPart(
       `body_${c.refdes || c.id || bodyN}`,
@@ -891,6 +905,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
       { refdes: c.refdes || '', pick_id: String(c.id || '') }
     )
     if (p) {
+      if (permanent) p.model_extrusion = true
       parts.push(p)
       expand(verts)
       bodyN++

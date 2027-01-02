@@ -234,3 +234,44 @@ test("file roles follow logical TOP/BOTTOM without moving conductors or inspecti
   const output = buildCopperFileNameMap(saved as unknown as ProjectTables, ["0","1","2","3"], "altium");
   assert.deepEqual([...output.values()], ["CopperConductor2.G1", "CopperTop.GTL", "CopperBottom.GBL", "CopperConductor3.G2"]);
 });
+
+test("drilled stacks keep their first and last copper lands, respecting explicit removal", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "altium-ends-"));
+  try {
+    fs.writeFileSync(path.join(dir, "sample.PrjPcb"), task);
+    // 实际内层顺序与 AD 逻辑编号相反。两内层均没有走线或铺铜。
+    const plot = (top: number, bottom: number, plated: boolean, removeFirst = false) => {
+      const src = board();
+      src.sourcePath = path.join(dir, "sample.PcbDoc");
+      src.stack.copper = [1, 7, 3, 32].map(altiumIndex => ({
+        altiumIndex, name: "cu" + altiumIndex, isPlane: false, netName: "",
+      } as AltiumStackCu));
+      const props = new Map(Object.entries({
+        LAYER: "MULTILAYER", PADMODE: "1", HOLESIZE: "16mil", PLATED: String(plated).toUpperCase(),
+        TOPXSIZE: top + "mil", TOPYSIZE: top + "mil", MIDXSIZE: "40mil", MIDYSIZE: "40mil",
+        BOTXSIZE: bottom + "mil", BOTYSIZE: bottom + "mil",
+      }));
+      assert.ok(commitAsciiPad(props, [], src.pads, { maxMidIdx: 0, hasBottom: false }));
+      // 源位图以 AD 逻辑层编号寻址，物理首个内层 7 对应下标 6。
+      if (removeFirst) {
+        src.pads[0]!.removeUnusedPadShapes = true;
+        src.pads[0]!.unusedMidRemoved = Array.from({length: 32}, (_, i) => i === 6);
+      }
+      const project = reopen(src) as unknown as ProjectTables;
+      const {files} = projectToGerberFiles(project, { vendor: "altium", overrides: { altiumIncludeEmptyLayers: true } });
+      // 两层都必须真的出片，避免把缺文件误当成没有闪光。
+      return ["G1", "G2"].map(k => {
+        const file = files.find(f => f.name.endsWith("." + k));
+        assert.ok(file);
+        return (String(file.data).match(/D03\*/g) ?? []).length;
+      });
+    };
+    // 端盘只由铜盘栈决定，与孔是否金属化无关。
+    for (const plated of [true, false]) {
+      assert.deepEqual(plot(0, 40, plated), [1, 0]);
+      assert.deepEqual(plot(40, 0, plated), [0, 1]);
+      assert.deepEqual(plot(40, 40, plated), [0, 0]);
+      assert.deepEqual(plot(0, 40, plated, true), [0, 0]);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

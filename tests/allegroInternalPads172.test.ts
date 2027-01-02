@@ -4,6 +4,7 @@ import { resolveInternalPads172 } from "../src/allegro/internalPads172";
 import { readPadGeom17 } from "../src/allegro/padGeom17";
 import { placedPinDbu } from "../src/allegro/write/position";
 import { AllegroUnits } from "../src/allegro/units";
+import { copperPlotOptions } from "../src/allegro/artworkSuppress";
 import { copperFilms } from "../src/allegro/copperFilm";
 import { readTracks17, scanTrackKeys17, scanSegments17 } from "../src/allegro/trackScan17";
 import type { AllegroBoard } from "../src/allegro/types";
@@ -631,6 +632,32 @@ function via16(change?:(put:(at:number,...w:number[])=>void,board:AllegroBoard)=
   return board;
 }
 
+// 修订 3 允许混合孔跨。每个通孔独立验证，不能把整层标记为已解析。
+test("16.6 修订 3 静态信号层的普通通孔分别核对 CONTACT 和 TRACK",()=>{
+  const board=via16(put=>put(0,0x131503));
+  assert.equal(board.resolvedViaLayers,undefined);
+  assert.deepEqual(board.vias.map(v=>v.layerGeometries.map(l=>l.sizeXMm)),[[1,1,1,1],[1,0,1,1]]);
+  const slot=board.vias[1]!.layerGeometries[1]!;
+  assert.deepEqual([slot.sizeYMm,slot.clearSizeXMm,slot.thermalSizeXMm],[0,1.4,1.5]);
+  // 不相关实例的断链不能取消当前孔已核实的端点选择。
+  const mixed=via16(put=>{put(0,0x131503);put(332,0);});
+  assert.equal(mixed.vias[1]!.layerGeometries[1]!.sizeXMm,0);
+});
+
+test("16.6 修订 3 遇到保留属性、盲孔端层、断链或跨层接触不移除普通盘",()=>{
+  for (const change of [
+    put=>put(200,1<<24),put=>put(208,3<<16),put=>put(432,0),put=>put(732,32),
+    put=>put(800,0x02830003,60,0,42,0x65,0),put=>put(800,0x01060005,33,0,7,0,0,0,42),
+    put=>{put(700,0x00060009,32);put(724,42,0,0,61,0);},
+    (_,b)=>{b.vias[1]!.layerFromIndex=1;},(_,b)=>{b.vias[1]!.layerToIndex=2;},
+    (_,b)=>{b.layerTypes![1]="plane";},(_,b)=>{b.plotNegByLayer[1]=true;},
+    (_,b)=>{b.filmViaByLayer[1]=false;},(_,b)=>{b.filmViaMembers=[undefined,[1,2]];},
+  ] as NonNullable<Parameters<typeof via16>[0]>[]) {
+    const board=via16((put,b)=>{put(0,0x131503);change(put,b);});
+    assert.equal(board.vias[1]!.layerGeometries[1]!.sizeXMm,1);
+  }
+});
+
 test("16.6 修订 4 正片 YES 按端点决定普通通孔盘，保留热槽、引脚开关和 DYNAMIC 层",()=>{
   const board=via16();
   assert.deepEqual(board.resolvedViaLayers,new Set([1]));
@@ -649,5 +676,80 @@ test("16.6 修订 4 端点证据不完整、盲埋、负片、复合片不提交
     const board=via16(change);
     assert.equal(board.resolvedViaLayers,undefined);
     assert.equal(board.vias[1]!.layerGeometries[1]!.sizeXMm,1);
+  }
+});
+
+// 两个复用 PIN 定义的实例分别在顶底面。层 2 有一个受保护的圆盘，另一个长圆盘在层 1 接线。
+const dynamicPlot = `OUTPUT-UNITS MM
+SCALE 1
+PROCESSING FILM < POWER >
+Plot negative NO
+Draw holes only NO
+Suppress unconnected internal pads DYNAMIC
+APERTURES USED:
+----------------------
+TYPE SIZE/NAME ROT MIRROR MODE
+----------------------
+CIRCLE 1.00000 DARK
+POWER created with warnings`;
+
+function rev4Pins(text=dynamicPlot) {
+  const t=native166();
+  t.words(0,0x131504);
+  const {board}=t;
+  const film={name:"POWER",negative:false,width:0,etchAfterPads:false,outline:false,tooling:false,
+    composite:false,pin:true,via:true};
+  const tools=copperPlotOptions(text,[film])[0]!.tools;
+  board.filmMetric=true;
+  board.plotNegByLayer=[false,false,false,false];
+  board.filmPinByLayer=[true,true,true,true];
+  board.suppressDynamicByLayer=[false,true,true,false];
+  board.darkPinTools=[undefined,tools,tools,undefined];
+  board.pads.forEach((p,i)=>{
+    p.layerGeometries=p.layerGeometries.map(g=>({...g,figType:i ? 11 : 2,sizeYMm:i ? 2 : 1}));
+  });
+  return t;
+}
+
+test("16.6 修订 4 唯一动态 PIN 解只抑制底面未接的普通槽",()=>{
+  const t=rev4Pins();
+  const before=JSON.stringify(t.board.vias);
+  t.run();
+  assert.deepEqual(t.suppressed(0),[]);
+  assert.deepEqual(t.suppressed(1),[1]);
+  assert.equal(JSON.stringify(t.board.vias),before);
+  assert.equal(t.board.pads[1]!.layerGeometries[2]!.thermalSizeXMm,1.4);
+  const inch=rev4Pins(dynamicPlot.replace(" MM"," INCHES").replace("1.00000","0.03937"));
+  inch.board.filmMetric=false;
+  inch.run();
+  assert.deepEqual(inch.suppressed(1),[1]);
+});
+
+test("缺表、缺必需工具、全保留、片名重复和未完成的日志均不能删盘",()=>{
+  for (const log of ["",dynamicPlot.repeat(2),dynamicPlot.replace("1.00000","1.10000"),
+      dynamicPlot.replace("POWER created","OBLONG 1.00000 x 2.00000 90.000 NO DARK\nPOWER created"),
+      dynamicPlot.replace("created","failed"),dynamicPlot.replace("SCALE 1","SCALE 2"),
+      dynamicPlot.replace("Plot negative NO","Plot negative YES"),dynamicPlot.replace("DYNAMIC","YES"),
+      dynamicPlot.replace("CIRCLE","RECTANGLE"),dynamicPlot.replace("DARK","CLEAR")]) {
+    const t=rev4Pins(log);
+    t.run();
+    assert.deepEqual(t.suppressed(1),[],log);
+  }
+});
+
+test("双解、断链、实例缺失及保留引脚不改变修订 4 的普通盘",()=>{
+  for (const mode of ["shared","cut","orphan","missing","property","stack","mechanical","film"]){
+    const {board,words,run,suppressed}=rev4Pins();
+    const p=board.pads[1]!;
+    if (mode==="shared") p.layerGeometries=board.pads[0]!.layerGeometries;
+    if (mode==="cut") words(740,0);
+    if (mode==="orphan") words(628,0);
+    if (mode==="missing") words(612,99,0,0,13);
+    if (mode==="property") words(448,0x02830003,103,12,0x65);
+    if (mode==="stack") p.keepUnusedInternal=true;
+    if (mode==="mechanical") p.isMechanical=true;
+    if (mode==="film") board.filmPinByLayer[2]=false;
+    run();
+    assert.deepEqual(suppressed(1),[],mode);
   }
 });

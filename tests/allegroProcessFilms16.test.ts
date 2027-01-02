@@ -1,4 +1,4 @@
-import { drawingShapes16, placedMaskArcs16 } from "../src/allegro/drawingShapes16.js";
+import { drawingShapes16, placedMaskArcs16, nativeOpenings } from "../src/allegro/drawingShapes16.js";
 import { AllegroUnits } from "../src/allegro/units.js";
 import { drawingPlot16, plotLine16, plotText16 } from "../src/allegro/filmShapes16.js";
 import { emptyPt } from "../src/allegro/types.js";
@@ -6,7 +6,132 @@ import { manufacturingFilm16, processFilm16, silkFilm16 } from "../src/allegro/s
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { framedFilm172, standaloneSilk172 } from "../src/allegro/films172.js";
+import { cartFilm172, framedFilm172, standaloneSilk172, titledFilm172 } from "../src/allegro/films172.js";
+
+import { silkLines16 } from "../src/allegro/silkLines16.js";
+
+test("两份相同板框仅发布一次，笔宽冲突不借用任一张片", () => {
+  const b = Buffer.alloc(704);
+  const put = (at: number, ...words: number[]) =>
+    words.forEach((value, i) => b.writeUInt32LE(value >>> 0, at + i * 4));
+  put(0, 0x131504);
+  put(0xac, 60, 61);
+  // 两条独立的 FILM → GROUP → OUTLINE 成员链。
+  for (const offset of [0, 10]) {
+    const at = 192 + offset * 16;
+    put(at, 0x38, 61 + offset, offset ? 60 : 71, 62 + offset, 0, 0, 600);
+    put(at + 64, 0x39, 62 + offset, 61 + offset, 63 + offset);
+    put(at + 96, 0xfd01003a, 63 + offset, 62 + offset);
+  }
+  const board = { units: new AllegroUnits(3, 1000), comps: [], copperCount: 2,
+    plotNegByLayer: [false, false], filmOutlineByLayer: [false, false] };
+  const read = () => silkFilm16(b, 192, board, new Map()).outlineFilms;
+  assert.deepEqual(read().map(f => [f.use, f.widthMm]), [["outline", 0.6]]);
+  put(376, 500);
+  assert.equal(read().length, 0);
+});
+
+test("不带板框的定位角丝印必须同面，附加的封装机械层按名称校验", () => {
+  for (const onBottom of [false, true]) {
+    const d = onBottom ? 256 : 0;
+    const expected = { use: "silk", onBottom };
+    const read = (...extra: number[]) => processFilm16(
+      new Set([0xfa01, 0xfb0d-d, 0xf709-d, 0xf101-d, ...extra]), [], [], 4, [], ["OTHER", "ASSEMBLY_MECH"]);
+    assert.deepEqual(read(), expected);
+    assert.deepEqual(read(0x109), expected);
+    assert.equal(read(9), undefined);
+    assert.equal(read(0x109, 12), undefined);
+    assert.equal(read(0xf609+d), undefined);
+  }
+});
+
+test("板级 PACKAGE 丝印只投影完整回指且被同面制片选中的直线", () => {
+  const data = Buffer.alloc(480);
+  const put = (at: number, ...words: number[]) =>
+    words.forEach((value, i) => data.writeUInt32LE(value >>> 0, at + i * 4));
+  put(0, 0x131003);
+  put(0x5c, 90, 91);
+  put(256, 0x15, 92, 91, 91, 0, 125, 0, 0, 3000, 0);
+  const board = { units: new AllegroUnits(3, 1000) };
+  for (const bottom of [false, true]) {
+    const code = bottom ? 0xf609 : 0xf709;
+    const film = { use: "silk", onBottom: bottom, widthMm: 0.1 } as const;
+    const read = (member: number) => silkLines16(data, board, 192, new Set(), new Map(), [],
+      new Map([[member, film]]));
+    put(192, (code << 16) | 0x14, 91, 90, 90, 0, 92);
+    const lines = read(code);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0]!.onBottom, bottom);
+    assert.equal(lines[0]!.widthMm, 0.125);
+    assert.equal(lines[0]!.placeWith, undefined);
+    assert.equal(read(code ^ 0x100).length, 0);
+    // 母链断尾、LINE 错父和线段错父均不得输出残线。
+    for (const [offset, value] of [[200, 90], [204, 90], [268, 91]] as const) {
+      put(offset, 77);
+      assert.equal(read(code).length, 0);
+      put(offset, value);
+    }
+  }
+});
+
+test("17.2 定位角丝印与钢网按同面图签名称判定，拒绝混面、缺项和重复名称", () => {
+  const names=["CART_BOTTOM","CART_TOP","TEXT_ETP","TEXT_EBP","CART_TOP"];
+  const read=(...m:number[]) => cartFilm172(new Set(m),names);
+  for (const onBottom of [false,true]) {
+    const d=onBottom ? 256 : 0, cart=257-d, text=513+d;
+    const silk=[cart,0xfa01,0xfb0d-d,0xf709-d,0xf101-d];
+    const paste=[cart,text,0xfa01,0xfb0c-d,0xfb12-d];
+    assert.deepEqual(read(...silk),{use:"silk",onBottom});
+    assert.deepEqual(read(...paste),{use:"pastemask",onBottom});
+    assert.deepEqual(read(...paste,0xed09-d),{use:"pastemask",onBottom});
+    // 字典缺失、异面图签和额外的铜焊盘均不得改变目标工艺。
+    assert.equal(cartFilm172(new Set(silk)),undefined);
+    assert.equal(read(1+d,...silk.slice(1)),undefined);
+    assert.equal(read(...silk,12),undefined);
+    assert.equal(read(...silk,1025),undefined);
+    assert.equal(read(...paste.slice(0,-1)),undefined);
+    assert.equal(read(cart,769-d,...paste.slice(2)),undefined);
+    assert.equal(read(...paste,0xec09+d),undefined);
+  }
+});
+
+test("板级实填链的 16.x 封装丝印与 17.2 弧弦丝印只接受所属面的闭合轮廓", () => {
+  const data=Buffer.alloc(640);
+  const put=(at:number,...words:number[])=>words.forEach((w,i)=>data.writeUInt32LE(w>>>0,at+i*4));
+  const read=(onBottom=false)=>drawingShapes16(data,192,{units:new AllegroUnits(3,1000)},new Set(),
+    new Map([[0xf709,{use:"silk",onBottom,widthMm:0.1}]]));
+  put(0,0x131504);
+  put(0x54,100,101);
+  put(192,0xf7090028,101,100,100,0,0,0,0,110,0,1);
+  // 16.x 的 PACKAGE GEOMETRY 可以直接在板级实填链上，不能跨面复用。
+  put(288,0x15,110,111,101,0,0,0,0,900,0);
+  put(328,0x16,111,112,101,0,0,900,0,0,900);
+  put(368,0x17,112,101,101,0,0,0,900,0,0);
+  assert.equal(read()[0]?.pts.length,3);
+  assert.equal(read(true).length,0);
+  // 17.2 以有向半圆起笔，直线回到起点，独立的整圆 VOID 必须保留。
+  data.fill(0,192);
+  put(0,0x140400);
+  put(192,0xf7090028,101,100,100,0,1,0,0,0,102,110);
+  put(288,0x40000001,110,111,101,0,0,0,-1000,0,1000,0);
+  put(348,0x408f4000);
+  put(376,0x15,111,101,101,0,0,0,1000,0,-1000,0);
+  put(424,0xf7090034,102,101,101,0,0,120);
+  put(464,1,120,102,102,0,0,0,250,500,250,500);
+  put(516,0x407f4000);
+  put(524,0x406f4000);
+  const shape=read()[0]!;
+  assert.deepEqual(shape.pts.map(p=>p.isArc),[true,false]);
+  assert.equal(shape.holes?.[0]?.length,1);
+  assert.equal(shape.holes?.[0]?.[0]?.radiusMm,0.25);
+  // 退化直线、错父、断尾及非闭合几何均拒绝整组。
+  for (const [at,value] of [[288,0x15],[388,77],[384,999],[412,0],[476,33]] as const) {
+    const old=data.readUInt32LE(at);
+    put(at,value);
+    assert.equal(read().length,0);
+    put(at,old);
+  }
+});
 
 test("16.x 电镀边与板框同片时，丝印、阻焊和钢网各自校验完整成员", () => {
   for (const onBottom of [false,true]) {
@@ -20,6 +145,28 @@ test("16.x 电镀边与板框同片时，丝印、阻焊和钢网各自校验完
     assert.equal(read(0xfb0d-d,0xf709-d,0xf101-d,12),undefined);
     assert.equal(read(0xfd0c-d,0xee01-d,0xf409-d,18),undefined);
     assert.equal(read(0xfb0c-d,0xed09-d,0xfa12+d),undefined);
+  }
+});
+
+test("17.2 带标题栏的工艺片校验成员、图签名称和板级开窗", () => {
+  for (const onBottom of [false, true]) {
+    const d = onBottom ? 256 : 0;
+    const titles = onBottom ? ["TITLE_DATA_SSB","TITLE_DATA_SMB","TITLE_DATA_PMB"] :
+      ["TITLE_DATA_SST","TITLE_DATA_SMT","TITLE_DATA_PMT"];
+    const read = (title:number, ...group:number[]) => titledFilm172(
+      new Set([0xfd01,0xfd07,0xfd04,0xfc04,(title<<8)+4,...group]), titles, ["PASTEMASK_TOP","PASTEMASK_BOTTOM"]);
+    const silk = [0xf101-d,0xfd09-d,0xfd0d-d], mask = [0xee01-d,0xf409-d,0xfd0c-d,0xfd12-d];
+    const paste = [0xed09-d,0xfb0c-d,0xfb12-d];
+    assert.deepEqual(read(0,...silk),{use:"silk",onBottom});
+    assert.deepEqual(read(1,...mask),{use:"soldermask",onBottom});
+    assert.deepEqual(read(2,...paste),{use:"pastemask",onBottom});
+    assert.deepEqual(read(2,...paste,1+d),{use:"pastemask",onBottom});
+    // 错误标题、异面开窗和多余的焊盘均不能改变制片用途。
+    assert.equal(read(1,...silk), undefined);
+    assert.equal(read(0,...silk,12), undefined);
+    assert.equal(read(1,...mask.slice(0,3),0xfc12+d), undefined);
+    assert.equal(read(2,...paste,257-d), undefined);
+    assert.equal(read(2,...paste,4), undefined);
   }
 });
 
@@ -44,6 +191,11 @@ test("17.2 独立板框须完整选择设计框和开槽，不能混入铜片或
   const profile = {use:"outline",onBottom:false};
   assert.deepEqual(read(0xea01,0xe901),profile);
   assert.deepEqual(read(0xfd01,0xea01,0xe901),profile);
+  // 布线与封装范围只允许成对进入同时选择新旧板框与开槽的片。
+  assert.deepEqual(read(0xfd0e,0xfd0a,0xfd01,0xea01,0xe901),profile);
+  for (const member of [0xfd0a,0xfd0e]) assert.equal(read(member,0xfd01,0xea01,0xe901),undefined);
+  assert.equal(read(0xfd0e,0xfd0a,0xea01,0xe901),undefined);
+  assert.equal(read(0xfd0e,0xfd0a,0xfd01,0xea01,0xe901,0x06),undefined);
   // 单独的旧式 OUTLINE 仍走原路径，不能用它替代 DESIGN_OUTLINE。
   assert.equal(read(0xfd01,0xe901),undefined);
   assert.equal(read(0xea01,0xe901,0x06),undefined);
@@ -107,6 +259,18 @@ test("双面 AUTOSILK 各自选择器件类型，不能混入其他面或额外�
     const auto = 0xf407-d;
     assert.deepEqual(read(auto), {use:"silk", onBottom});
     assert.deepEqual(read(auto, 0xfb03-d), {use:"silk", onBottom});
+    assert.deepEqual(read(auto, 0xfb02-d), {use:"silk", onBottom});
+    const member = (...codes:number[]) => processFilm16(new Set(codes),[],[],4);
+    assert.deepEqual(member(auto),{use:"silk",onBottom});
+    assert.equal(member(auto, 0xf307+d),undefined);
+    // 板框阻焊仅支持本面过孔。DRC 片允许两个几何层同时选自另一面。
+    assert.deepEqual(member(0xfd01,0xfd0c-d),{use:"soldermask",onBottom});
+    assert.deepEqual(member(0xfd01,0xfd0c-d,0xfd12-d),{use:"soldermask",onBottom});
+    assert.equal(member(0xfd01,0xfd0c-d,0xfc12+d),undefined);
+    const drc = (...extra:number[]) => framedFilm172(new Set([0xea01,0xfd0c-d,0xfd12-d,...extra]));
+    assert.deepEqual(drc(0xfa05-d,0xee01,0xf409),{use:"soldermask",onBottom});
+    assert.equal(drc(0xf905+d,0xee01,0xf409),undefined);
+    assert.equal(drc(0xfa05-d,0xee01,0xf309),undefined);
     assert.equal(read(0xf307+d), undefined);
     assert.equal(read(auto, 0xfa03+d), undefined);
     assert.equal(read(auto, 0xfb03-d, 12+d), undefined);
@@ -120,6 +284,11 @@ test("自动丝印的自定义文字层和双图签按完整成员取用", () =>
     const read = (...cs:number[]) => processFilm16(new Set([auto,...cs]),names,[],4);
     const key = {use:"silk",onBottom:bottom};
     // 子类的编号顺序无约定，另一面、其他自定义名称都不表示本面文字。
+    // 原板选择三类丝印而未选位号。少选一类或混入反面时不认作该组合。
+    assert.deepEqual(read(silk,0xf709-d),key);
+    assert.equal(read(silk,0xf609+d),undefined);
+    assert.equal(read(silk),undefined);
+    assert.equal(read(silk,0xf709-d,12),undefined);
     assert.deepEqual(read(0x101+d),key);
     assert.deepEqual(read(0x101+d,silk),key);
     assert.equal(read(0x201-d,silk),undefined);
@@ -351,6 +520,44 @@ test("16.6 独立制造图签不能替代放置实例的原生丝印", () => {
   }
 });
 
+test("16.6 仅存两张外铜片时补板级阻焊，17.2 无片时只补已放置实例的原生工艺面", () => {
+  for (const code of [0xed01,0xf409,0xec09]) {
+    const modern = (code & 255) === 9;
+    const data = Buffer.alloc(1024);
+    const put = (at:number,...words:number[]) => words.forEach((v,i)=>data.writeUInt32LE(v>>>0,at+4*i));
+    put(0,modern ? 0x140400 : 0x131503);
+    // 17.2 只读已放置实例的实填链，16.6 只读板级实填链。
+    if (modern) {
+      put(192,0x2d,90,0,79);
+      put(252,91);
+    } else put(0x54,90,91);
+    put(288,(code<<16)|0x28,91,90,90);
+    put(modern ? 308 : 328,1);
+    put(modern ? 328 : 320,120);
+    const xy=[0,0,900,0,0,900,0,0];
+    for (let i=0;i<3;i++) {
+      const at=400+64*i;
+      put(at,0x15,120+i,i===2 ? 91 : 121+i,91);
+      put(at+(modern ? 28 : 24),...xy.slice(2*i,2*i+4));
+    }
+    const board = {units:new AllegroUnits(3,1000),gfx:[] as import("../src/allegro/types.js").AllegroGfx[]};
+    const run=()=>nativeOpenings(data,192,board,new Set(modern ? [90] : []),new Map([[90,79]]));
+    run();
+    assert.equal(board.gfx.length,1);
+    const g=board.gfx[0]!;
+    assert.equal(g.use,code===0xec09 ? "pastemask" : "soldermask");
+    assert.equal(g.onBottom,code!==0xf409);
+    assert.ok(g.filled && g.filmMember16 && g.pts.length===3);
+    // 已有实例开窗不可重复发布，错误父键、错定义、未闭合的边均应拒绝。
+    if (modern) { run(); assert.equal(board.gfx.length,1); }
+    board.gfx.length=0;
+    for (const off of modern ? [204,300,412,536] : [300,412,536]) {
+      const old=data.readUInt32LE(off);
+      put(off,99); run(); assert.equal(board.gfx.length,0); put(off,old);
+    }
+  }
+});
+
 test("仅含完整同层铜片时使用双面原生丝印，不为缺片、跨层或断链猜测成员", () => {
   const data = Buffer.alloc(1024);
   const put = (at:number, ...words:number[]) =>
@@ -369,6 +576,15 @@ test("仅含完整同层铜片时使用双面原生丝印，不为缺片、跨�
     plotNegByLayer:[false,false], filmOutlineByLayer:[false,false] };
   const read = (input:Buffer) => silkFilm16(input,192,board,new Map());
   const film = read(data);
+  // 四层板的两张片须正好为首末两层。顶层与内层的组合不能补绘。
+  const outer = Buffer.from(data);
+  const four = () => silkFilm16(outer,192,{...board,copperCount:4},new Map());
+  assert.ok(!four().outerPair);
+  for (const [i,cls] of [6,12,18].entries()) outer.writeUInt32LE(((768+cls)<<16)|0x3a,640+i*16);
+  assert.equal(four().outerPair,true);
+  assert.equal(four().silkFaces.size,2);
+  outer.writeUInt32LE(63,520);
+  assert.ok(!four().outerPair);
   assert.deepEqual([...film.silkFaces], [[false,true],[true,true]]);
   // 丝印与铜片不共享笔宽。铜片的 140 个源单位不应覆盖 0.1 mm 的默认丝印笔。
   assert.equal(film.drawingFilms.get(0xf709)?.widthMm, 0.1);

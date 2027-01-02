@@ -389,7 +389,7 @@ function projectToBoardItems(proj) {
     }
     if (xs.length < 2) continue;
     const body = meta.figure_type === 5 && !emitted.has(figId), owner = owners.get(figId)?.id;
-    if (body && owner) bodies.add(owner, meta.diameter, xs, ys);
+    if (body && owner) bodies.add(owner, meta.diameter, xs, ys, meta);
     items.push({
       kind, layer_id: lid, xs, ys,
       // 独立机械体没有器件主键，沿原轮廓传递高度，不能借用最近的器件。

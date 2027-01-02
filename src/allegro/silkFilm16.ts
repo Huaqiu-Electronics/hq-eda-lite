@@ -142,6 +142,12 @@ export function processFilm16(codes: ReadonlySet<number>, names: readonly string
         only(paste,pastePkg,0xfb12-shift,0xf911-shift)) return { use:"pastemask", onBottom };
     // 自定义 CTEXT 编号由当前板定义。仅接受同面自动丝印，可同时选择板级丝印。
     const auto = 0xf407-shift;
+    // 独立 AUTOSILK 只绘制源制造层。板框与 PIN 组成的阻焊片可再包括本面 VIA。
+    // 无位号的组合片必须同时选中本面板级和封装丝印，不能补画未选中的 REF DES。
+    if (codes.has(auto) && (codes.size === 1 || (codes.size === 3 && codes.has(silk) && codes.has(pkg))))
+      return { use:"silk", onBottom };
+    if (outline && codes.has(mask) && (codes.size === 2 || (codes.size === 3 && codes.has(0xfd12-shift))))
+      return { use:"soldermask", onBottom };
     const ctext = onBottom ? "CTEXT_BOTTOM" : "CTEXT_TOP";
     if (codes.has(auto) && (codes.size === 2 || (codes.size === 3 && codes.has(silk))) &&
         [...codes].some(c => (c&255) === 1 && c !== silk && c !== 0xfd01 && names?.[c>>>8] === ctext))
@@ -151,8 +157,8 @@ export function processFilm16(codes: ReadonlySet<number>, names: readonly string
         codes.has(0xfb04) && codes.has(0xfc04) &&
         (codes.size === 7 || (codes.size === 8 && codes.has(0xfb03-shift))))
       return { use:"silk", onBottom };
-    // OUTLINE 加本面 AUTOSILK 允许可选 DEVICE TYPE。与含 BOARD 或 PIN 的片分开匹配。
-    if (outline && (codes.size === 4 || (codes.size === 5 && codes.has(0xfb03-shift))) &&
+    // OUTLINE 加本面 AUTOSILK 可选 DEVICE TYPE 或 COMPONENT VALUE。与含 BOARD 或 PIN 的片分开匹配。
+    if (outline && (codes.size === 4 || (codes.size === 5 && (codes.has(0xfb03-shift) || codes.has(0xfb02-shift)))) &&
         codes.has(ref) && codes.has(pkg) && codes.has(0xf407-shift))
       return { use:"silk", onBottom };
     // 自动丝印片使用 DISPLAY 和 AUTOSILK，两者均须与板级丝印及位号同面。
@@ -169,6 +175,11 @@ export function processFilm16(codes: ReadonlySet<number>, names: readonly string
       return { use:"silk", onBottom };
     // TOOLING_CORNERS 是独立的板级成员。保留其原始层号参与绘图。
     if (tooling && outline && exact(ref,pkg,silk)) return { use:"silk", onBottom };
+    // 无板框时，定位角与同面三项丝印可另选一个具名封装机械子类。
+    if (tooling && !outline && codes.has(ref) && codes.has(pkg) && codes.has(silk) &&
+        (codes.size === 4 || (codes.size === 5 && [...codes].some(c =>
+          c !== pkg && (c & 255) === 9 && packages?.[c >>> 8] === "ASSEMBLY_MECH"))))
+      return { use:"silk", onBottom };
     if (tooling && outline && exact(designator,assy,0xfb01)) return { use:"assembly", onBottom };
     if (tooling) continue;
     // 独立丝印可以不带板框。PIN 必须指向对应的物理外层，禁止混入 ETCH 或 VIA。
@@ -368,7 +379,11 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
       // 独立板框使用本片零宽笔。内嵌名称布局的 +24 仍在名称内部。
       const off = use === "outline" ? penOffset : widthOffset;
       if (!off || film+off+4 > data.length) return;
-      selected.set(id, { use, onBottom, layerIndex, codes, raw: selected.has(id) ? -1 : i32(data,film+off) });
+      const raw = i32(data, film + off);
+      const prior = selected.get(id);
+      // 纯板框被钻孔图复用时，同一成员和同一笔宽只投影一次。异宽冲突始终保留。
+      if (use === "outline" && prior?.raw === raw) return;
+      selected.set(id, { use, onBottom, layerIndex, codes, raw: prior ? -1 : raw });
     }
     if (!withOutline) {
       // Separate positive silk and mask films without a board outline.
@@ -402,8 +417,11 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   // 实例链保留弧和孔，并排除未放置的封装定义。不能借用制造片的笔宽或附加成员。
   const autoPair = layout === 0x131500 && nativeFree === filmList.length && autoTop === 1 && autoBottom === 1;
   const onlyCopper = plainCopper.size && plainCopper.size === filmList.length && plainCopper.size === board.copperCount;
+  // 16.6 可以仅保存两张外层纯铜片。必须一顶一底，不接受两张同面片、内层片或断链。
+  const outerPair = layout === 0x131500 && filmList.length === 2 && plainCopper.size === 2 &&
+    plainCopper.has(0) && plainCopper.has(board.copperCount - 1);
   // 缺省显示笔宽与无制片定义一致，按原板格点量化。制片宽度和显式段宽仍优先。
-  if ((onlyCopper || autoPair) &&
+  if ((onlyCopper || outerPair || autoPair) &&
       (layout0 >>> 16) === 0x13 && board.units.rawToMm(1) > 0) {
     const raw = Math.max(1, Math.round(0.1 / board.units.rawToMm(1)));
     for (const onBottom of [false,true]) {
@@ -496,5 +514,5 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
     }
     if (plot) film.plot = plot;
   }
-  return { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms, placementFilm, processFilms };
+  return { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms, placementFilm, processFilms, outerPair };
 }

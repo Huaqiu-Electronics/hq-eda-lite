@@ -522,6 +522,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   // BOARD LINE 的 OUTLINE / DESIGN_OUTLINE 是金标板框源；SHAPE 扫描收不到这类记录。
   const lineOutlines = nativeIndex ? readFilmShapes16(data, nativeIndex.objectStart, units) : [];
   const hasBoardShapes = lineOutlines.length > 0;
+  let openOutline172 = false;
   for (let i = 0; i + kLineSize <= data.length; i++) {
     if (data[i] !== kTypeLine || data[i + 1] !== 0 || data[i + 2] !== kClassBoard) continue;
     const subclass = data[i + 3]!;
@@ -562,7 +563,12 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       pts: makePolyPts(ring.xs, ring.ys, ring.arcs, units, false),
       lineWidthMm: firstNode && firstNode.width > 0 ? units.rawToMm(firstNode.width) : 0,
     };
-    if (poly.pts.length >= 2) lineOutlines.push(poly);
+    if (poly.pts.length >= 2) {
+      lineOutlines.push(poly);
+      // 17.2 在此用实际的 FD01 记录匹配板级 SHAPE，不能把 EA01 的独立设计框混进来。
+      if (native172 && data.length >= 0x7c && !closed && subclass === 0xfd && u32(data,0x5c) &&
+          u32(data,i+12) === u32(data,0x5c)) openOutline172 = true;
+    }
     if (closed && area > official.score) {
       official = {
         score: area,
@@ -575,6 +581,11 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     }
   }
   // 板框与实际铜形分别发布，板框范围不裁切已验证的源岛。
+  // 仍由原来的评分选择机械主环，仅在制片路径中保留同层的线和面边界。
+  if (openOutline172) {
+    const shapes = readFilmShapes16(data,readStringTable(data).objectStart,units);
+    for (const shape of shapes) lineOutlines.push(shape);
+  }
   const outline = official.poly && official.poly.pts.length >= 3
     ? official
     : (boardPick.poly && boardPick.poly.pts.length >= 3 ? boardPick : anyPick);

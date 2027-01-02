@@ -65,14 +65,29 @@ export function writeModels(edit: BoardEdit, data: Buffer) {
   const blobs = assemblies(data, new Set(meta.map(m => m.size)));
   const models = meta.filter(m => m.key && blobs.has(m.size));
   const ids = new Map<string, string>();
+  let pins: Set<string> | undefined;
   for (const row of edit.rows("component_instance")) {
     const pkg = stem(row.package_name || "");
     if (!pkg) continue;
     // 名称不完全相同时仅接受唯一长名称匹配，短缩写和歧义保留封装体。
     const exact = models.filter(m => m.pkg === pkg);
     const named = models.filter(m => m.key === pkg);
-    const candidates = exact.length ? exact : named.length ? named : models.filter(m => Math.min(m.key.length, pkg.length) >= 5 &&
+    let candidates = exact.length ? exact : named.length ? named : models.filter(m => Math.min(m.key.length, pkg.length) >= 5 &&
       (m.key.includes(pkg) || pkg.includes(m.key)));
+    // 明确的引脚数优先于姿态。SOT23-3 的数字是脚数，C0603-0.8MM 的后缀则是尺寸。
+    if (!exact.length && !named.length && candidates.length) {
+      const pinSpec = (key: string) => /(?:^|_)(\d+)p(?:_|$)/.exec(key)?.[1] ??
+        (pkg === "sot23" ? /(?:^|[ _])sot23_(\d+)(?:_|$)/.exec(key)?.[1] : undefined);
+      if (candidates.some(m => pinSpec(m.key))) {
+        pins ??= new Set(edit.rows("component_pin").filter(p => p.is_mechanical !== "1").map(p => p.id));
+        let count = 0;
+        for (const id of edit.children(row.id)) if (pins.has(id)) count++;
+        if (count) candidates = candidates.filter(m => !pinSpec(m.key) || Number(pinSpec(m.key)) === count);
+      }
+      // 独立的首段封装名优先，避免 C0603 被 RESC0603 或 CAPC0603 的片段抢占。
+      const prefix = candidates.filter(m => m.key.startsWith(pkg + "_"));
+      if (prefix.length) candidates = prefix;
+    }
     // BRD 会重复登记同一个模型。不同尺寸或姿态仍应视为歧义。
     const posed = candidates.filter(m => m.pose);
     const hits = new Map((posed.length ? posed : candidates).map(m => [JSON.stringify([m.key, m.size, m.pose]), m]));

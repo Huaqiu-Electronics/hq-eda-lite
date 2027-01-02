@@ -13,11 +13,12 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { u32 } from "./buf.js";
-import { drawingShapes16, placedMaskArcs16 } from "./drawingShapes16.js";
+import { nativeOpenings, drawingShapes16, placedMaskArcs16 } from "./drawingShapes16.js";
 import { resolveFilmFrames } from "./filmFrames.js";
 import { projectFilms172 } from "./films172.js";
 import { silkFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
+import { allRouteKeepouts16 } from "./ring16.js";
 import { readGfx } from "./gfxScan.js";
 import {
   readEtchLayerEntries,
@@ -164,6 +165,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     filmViaMembers: films.map(f => f?.viaMembers),
     etchAfterPadsByLayer: films.map(f => !!f?.etchAfterPads),
     filmOutlineByLayer: films.map(f => !!f?.outline),
+    outlineAfterPadsByLayer: films.map(f => !!f?.outlineAfterPads),
     filmUndefZeroByLayer: films.map(f => !!f?.outline && f.width === 0),
     filmToolingByLayer: films.map(f => !!f?.tooling),
     filmMetric: false,
@@ -249,6 +251,11 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     board.notes.push("16.0 大端板无制片定义，零宽丝印使用 0.1 mm 显示笔宽并对齐板格");
   }
   board.gfx = readGfx(board, data, widths, film?.silkFaces);
+  // 全层布线禁布不属于制片成员。层号和使用范围都由源 SHAPE 决定。
+  if (nativeIndex) {
+    // 机械放置实例可以没有位号，仍须从定义的放置链可达。定义自身不能成为图形宿主。
+    for (const g of allRouteKeepouts16(data, objectStart, units, nativeIndex.owners)) board.gfx.push(g);
+  }
   // 17.2 的零笔宽铜字取当前铜胶片的未定义线宽，不能套用丝印或其它层的制片笔。
   if (masked === 0x140400) films.forEach((film,layer) => {
     if (film) widths.set(`ETCH/${layer}`, film.width / units.unitsDiv);
@@ -260,6 +267,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     const { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms } = film;
     // 放置实例的原生阻焊开窗与装配视图分开发布。禁止把板级或定义侧图形重复投影。
     for (const opening of placedMaskArcs16(data, objectStart, board, film)) board.gfx.push(opening);
+    // 仅有两张外层纯铜片时，板级阻焊实填区域独立于放置实例开窗。
+    if (film.outerPair) nativeOpenings(data,objectStart,board,new Set());
     const view = film.placementFilm;
     if (view?.boardLayers) {
       board.explicitPlacementTop = true;
@@ -394,6 +403,9 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   // 同目录出片日志按原始片名和极性绑定。毫米出片保持毫米网格，负片无热闪时用普通盘清除。
   const plot = readCopperPlotOptions(absolute, films);
   board.filmMetric = plot.metricOutput;
+  // 仅有板内动态声明和本次制片表同时成立时，才能消除旧布局的 PIN 两解。
+  if (magic===0x131504)
+    board.darkPinTools=plot.layers.map((layer,i)=>films[i]?.suppressDynamic ? layer.tools : undefined);
   // 坐标格式只作用于出片网格，不改动导入后的设计坐标。
   board.filmInchDigits = plot.inchDigits;
   // 金标按本次出片日志的 YES / NO / DYNAMIC 闪光。片名和极性都对上时，覆盖胶片静态字节。

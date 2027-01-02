@@ -385,12 +385,14 @@ export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly
   return poly.pts.length >= 3;
 }
 
-export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPad[], notes: string[] | null, nativeGrid = false): void {
+export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPad[], notes: string[] | null,
+  nativeGrid = false, customMasks?: Map<number, Set<number>>): void {
   // 工程声明了相对英制制片时，光圈保持源长度到 DBU，避免先过 X45。
   const axis = nativeGrid ? auToMmRaw : altiumPlotMmFromAu;
   if (!data.length) return;
   let pos = 0;
   let bad = 0;
+  let streamIndex = 0;
   while (pos < data.length) {
     if (pos + 1 > data.length) break;
     const type = data[pos]!;
@@ -419,6 +421,8 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       bad++;
       break;
     }
+    // 短记录仍占 Pads6 的流序号，不能用已写入的焊盘数索引。
+    const customMaskLayers = customMasks?.get(streamIndex++);
     const body = subs[4]!;
     if (body.length < 49) {
       bad++;
@@ -608,6 +612,7 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     // 主外形跟 Top shape；Mid/Bot 在 write 时按层单独套用（金标 In* 常 ROUND、Top/Bot 矩形）。
     if (pad.shapeTop === 1) applyRoundShape(pad);
     if (!pad.name) pad.name = `P${pads.length + 1}`;
+    if (customMaskLayers) pad.customMaskLayers = customMaskLayers;
     pads.push(pad);
   }
   if (bad > 0 && notes) notes.push(`Pads6 有 ${bad} 处记录未完整解析。`);
